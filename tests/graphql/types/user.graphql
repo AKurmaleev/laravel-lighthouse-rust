@@ -1,0 +1,19 @@
+type User {
+    id: ID!
+    name: String!
+    displayName: String! @rename(attribute: "name")
+    email: String!
+    shout: String! @method(name: "shout")
+    created_at: DateTime
+    posts(orderBy: _ @orderBy(columns: ["votes"]), first: Int @limit): [Post!]! @hasMany
+    pagedPosts: [Post!]! @hasMany(relation: "posts", type: PAGINATOR, defaultCount: 2)
+    latestPost: Post @hasOne(relation: "posts")
+    roles: [Role!]! @belongsToMany
+    postsCount: Int! @count(relation: "posts")
+    totalVotes: Int @aggregate(relation: "posts", column: "votes", function: SUM)
+}
+
+type Role {
+    id: ID!
+    name: String!
+}

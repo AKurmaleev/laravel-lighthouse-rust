@@ -1,0 +1,260 @@
+//! Converting rows and resolver results into GraphQL values, with Lighthouse's scalar formats.
+
+use std::collections::HashMap;
+
+use async_graphql::dynamic::FieldValue;
+use async_graphql::{Name, Value};
+use serde_json::Value as Json;
+
+use crate::datasource::Row;
+use crate::error::{Error, Result};
+use crate::schema::{Document, HasDirectives, Kind, Ty};
+
+/// A record that object fields resolve their attributes from.
+#[derive(Debug, Clone)]
+pub struct Record(pub Row);
+
+/// Enum name and internal value mappings, from `@enum(value: ...)`.
+#[derive(Debug, Default)]
+pub(crate) struct Enums {
+    by_type: HashMap<String, Vec<(String, Json)>>,
+}
+
+impl Enums {
+    pub(crate) fn from_document(document: &Document) -> Self {
+        let mut by_type = HashMap::new();
+
+        for ty in document.types.values() {
+            if let Kind::Enum { values } = &ty.kind {
+                by_type.insert(
+                    ty.name.clone(),
+                    values
+                        .iter()
+                        .map(|value| {
+                            let internal = value
+                                .directive("enum")
+                                .and_then(|directive| directive.args.get("value"))
+                                .and_then(|value| value.clone().into_json().ok())
+                                .unwrap_or_else(|| Json::String(value.name.clone()));
+
+                            (value.name.clone(), internal)
+                        })
+                        .collect(),
+                );
+            }
+        }
+
+        Self { by_type }
+    }
+
+    /// The internal value for an enum name sent by a client.
+    pub(crate) fn internal(&self, ty: &str, name: &str) -> Option<Json> {
+        self.by_type
+            .get(ty)?
+            .iter()
+            .find(|(candidate, _)| candidate == name)
+            .map(|(_, internal)| internal.clone())
+    }
+
+    /// The enum name for an internal value read from a record.
+    pub(crate) fn name(&self, ty: &str, internal: &Json) -> Option<String> {
+        let values = self.by_type.get(ty)?;
+
+        values
+            .iter()
+            .find(|(_, candidate)| loosely_equal(candidate, internal))
+            .or_else(|| values.iter().find(|(name, _)| internal.as_str() == Some(name.as_str())))
+            .map(|(name, _)| name.clone())
+    }
+}
+
+fn loosely_equal(left: &Json, right: &Json) -> bool {
+    match (left, right) {
+        (Json::Number(a), Json::Number(b)) => a.as_f64() == b.as_f64(),
+        (Json::String(a), Json::Number(b)) | (Json::Number(b), Json::String(a)) => a == &b.to_string(),
+        (Json::Bool(a), Json::Number(b)) | (Json::Number(b), Json::Bool(a)) => b.as_i64() == Some(i64::from(*a)),
+        _ => left == right,
+    }
+}
+
+/// A JSON value as a GraphQL value.
+pub(crate) fn to_value(json: Json) -> Value {
+    Value::from_json(json).unwrap_or(Value::Null)
+}
+
+/// A GraphQL value as a JSON value.
+pub(crate) fn to_json(value: Value) -> Json {
+    value.into_json().unwrap_or(Json::Null)
+}
+
+/// Format a date-time string like Lighthouse's `DateTime` scalar (`Y-m-d H:i:s`).
+fn format_datetime(value: &str, scalar: &str) -> Option<String> {
+    let timestamp: Option<jiff::Timestamp> = value.parse().ok();
+    let civil: Option<jiff::civil::DateTime> = value.parse().ok();
+
+    match scalar {
+        "Date" => civil
+            .map(|datetime| datetime.date().to_string())
+            .or_else(|| timestamp.map(|ts| ts.to_zoned_datetime(jiff::tz::TimeZone::UTC).date().to_string()))
+            .or_else(|| value.parse::<jiff::civil::Date>().ok().map(|date| date.to_string())),
+        "DateTimeTz" => timestamp
+            .map(|ts| ts.strftime("%Y-%m-%dT%H:%M:%S%:z").to_string())
+            .or_else(|| civil.map(|datetime| datetime.strftime("%Y-%m-%dT%H:%M:%S+00:00").to_string())),
+        "DateTimeUtc" => timestamp
+            .map(|ts| ts.strftime("%Y-%m-%dT%H:%M:%S.%6fZ").to_string())
+            .or_else(|| civil.map(|datetime| datetime.strftime("%Y-%m-%dT%H:%M:%S.%6fZ").to_string())),
+        _ => timestamp
+            .map(|ts| ts.strftime("%Y-%m-%d %H:%M:%S").to_string())
+            .or_else(|| civil.map(|datetime| datetime.strftime("%Y-%m-%d %H:%M:%S").to_string()))
+            .or_else(|| {
+                value
+                    .parse::<jiff::civil::Date>()
+                    .ok()
+                    .map(|date| format!("{date} 00:00:00"))
+            }),
+    }
+}
+
+/// Whether a value is acceptable input for one of the date scalars.
+pub(crate) fn valid_date_input(scalar: &str, value: &Value) -> bool {
+    let Value::String(text) = value else {
+        return false;
+    };
+
+    match scalar {
+        "Date" => text.parse::<jiff::civil::Date>().is_ok(),
+        "DateTimeTz" | "DateTimeUtc" => text.parse::<jiff::Timestamp>().is_ok(),
+        _ => {
+            text.parse::<jiff::civil::DateTime>().is_ok()
+                || text.replacen(' ', "T", 1).parse::<jiff::civil::DateTime>().is_ok()
+        }
+    }
+}
+
+/// The date scalar behavior a scalar name has, through its name or `@scalar(class: ...)`.
+pub(crate) fn date_scalar(document: &Document, name: &str) -> Option<&'static str> {
+    let class = document
+        .get(name)
+        .and_then(|ty| ty.directive("scalar"))
+        .and_then(|directive| directive.string("class"))
+        .map(|class| class.rsplit(['\\', '/', ':']).next().unwrap_or(class).to_owned())
+        .unwrap_or_else(|| name.to_owned());
+
+    match class.as_str() {
+        "DateTime" => Some("DateTime"),
+        "Date" => Some("Date"),
+        "DateTimeTz" => Some("DateTimeTz"),
+        "DateTimeUtc" => Some("DateTimeUtc"),
+        _ => None,
+    }
+}
+
+fn coerce_scalar(document: &Document, scalar: &str, json: Json) -> Value {
+    match (scalar, json) {
+        ("Boolean", Json::Number(number)) => Value::Boolean(number.as_f64().is_some_and(|n| n != 0.0)),
+        ("Boolean", Json::String(text)) => Value::Boolean(matches!(text.as_str(), "1" | "true" | "t")),
+        ("ID", Json::Number(number)) => Value::String(number.to_string()),
+        ("String", Json::Number(number)) => Value::String(number.to_string()),
+        ("String", Json::Bool(flag)) => Value::String(if flag { "1" } else { "" }.to_owned()),
+        ("Int", Json::Bool(flag)) => Value::from(i64::from(flag)),
+        ("Int", Json::String(text)) => text.trim().parse::<i64>().map_or(Value::String(text), Value::from),
+        ("Int", Json::Number(number)) if number.as_i64().is_none() => number
+            .as_f64()
+            .filter(|n| n.fract() == 0.0)
+            .map_or_else(|| to_value(Json::Number(number.clone())), |n| Value::from(n as i64)),
+        ("Float", Json::String(text)) => text.trim().parse::<f64>().map_or(Value::String(text), Value::from),
+        (other, Json::String(text)) => match date_scalar(document, other) {
+            Some(kind) => Value::String(format_datetime(&text, kind).unwrap_or(text)),
+            None => Value::String(text),
+        },
+        (_, json) => to_value(json),
+    }
+}
+
+/// Convert a resolver result into a field value of the given type.
+pub(crate) fn to_field_value(
+    document: &Document,
+    enums: &Enums,
+    ty: &Ty,
+    json: Json,
+) -> Result<Option<FieldValue<'static>>> {
+    if json.is_null() {
+        return Ok(None);
+    }
+
+    match ty.nullable() {
+        Ty::List(item) => {
+            let Json::Array(items) = json else {
+                return Err(Error::internal(format!("expected a list for a field of type {ty}")));
+            };
+
+            let mut values = Vec::with_capacity(items.len());
+            for item_json in items {
+                values.push(to_field_value(document, enums, item, item_json)?.unwrap_or(FieldValue::NULL));
+            }
+
+            Ok(Some(FieldValue::list(values)))
+        }
+        Ty::Named(name) => {
+            if let Some(def) = document.get(name) {
+                match &def.kind {
+                    Kind::Object { .. } => {
+                        return match json {
+                            Json::Object(row) => Ok(Some(FieldValue::owned_any(Record(row)))),
+                            other => Err(Error::internal(format!("expected an object for {name}, got {other}"))),
+                        };
+                    }
+                    Kind::Interface { .. } | Kind::Union { .. } => {
+                        return match json {
+                            Json::Object(row) => {
+                                let type_name = row
+                                    .get("__typename")
+                                    .and_then(Json::as_str)
+                                    .map(str::to_owned)
+                                    .ok_or_else(|| {
+                                        Error::internal(format!(
+                                            "a record of the abstract type {name} needs a __typename attribute"
+                                        ))
+                                    })?;
+                                Ok(Some(FieldValue::owned_any(Record(row)).with_type(type_name)))
+                            }
+                            other => Err(Error::internal(format!("expected an object for {name}, got {other}"))),
+                        };
+                    }
+                    Kind::Enum { .. } => {
+                        let enum_name = enums
+                            .name(name, &json)
+                            .ok_or_else(|| Error::internal(format!("the value {json} is not in the enum {name}")))?;
+                        return Ok(Some(FieldValue::value(Value::Enum(Name::new(enum_name)))));
+                    }
+                    _ => {}
+                }
+            }
+
+            Ok(Some(FieldValue::value(coerce_scalar(document, name, json))))
+        }
+        Ty::NonNull(_) => Err(Error::internal("unexpected nested non-null type")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_datetime;
+
+    #[test]
+    fn formats_dates_like_lighthouse() {
+        assert_eq!(
+            format_datetime("2026-12-02T10:11:12Z", "DateTime").unwrap(),
+            "2026-12-02 10:11:12"
+        );
+        assert_eq!(
+            format_datetime("2026-12-02 10:11:12", "DateTime").unwrap(),
+            "2026-12-02 10:11:12"
+        );
+        assert_eq!(format_datetime("2026-12-02T10:11:12.5Z", "Date").unwrap(), "2026-12-02");
+        assert_eq!(
+            format_datetime("2026-12-02", "DateTime").unwrap(),
+            "2026-12-02 00:00:00"
+        );
+    }
+}

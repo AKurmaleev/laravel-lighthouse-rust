@@ -1,0 +1,309 @@
+//! The [`Lighthouse`] builder: where the schema comes from, the settings, and the Rust code that directives call.
+
+use std::collections::HashMap;
+use std::fmt;
+use std::future::Future;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use futures_util::future::BoxFuture;
+use serde_json::Value as Json;
+
+use crate::datasource::{AuthUser, Context, Row};
+use crate::error::Result;
+use crate::query::QuerySpec;
+
+/// Engine settings. The `laravel` feature fills them from the `lighthouse` config section.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Settings {
+    /// Reject introspection queries.
+    pub disable_introspection: bool,
+    /// The maximum query complexity, `None` for no limit.
+    pub max_query_complexity: Option<usize>,
+    /// The maximum query depth, `None` for no limit.
+    pub max_query_depth: Option<usize>,
+    /// The page size when a client does not send `first` and the directive sets no `defaultCount`.
+    pub pagination_default_count: Option<u64>,
+    /// The largest page a client may request, unless the directive sets `maxCount`.
+    pub pagination_max_count: Option<u64>,
+    /// Show internal error messages to clients in `extensions.debugMessage`.
+    pub debug: bool,
+    /// Trim every string argument, like Lighthouse's default `TrimDirective` field middleware.
+    pub trim_strings: bool,
+    /// Turn empty string arguments into `null`, like Lighthouse's default `ConvertEmptyStringsToNull` middleware.
+    pub convert_empty_strings_to_null: bool,
+    /// Batch relation queries per request (the N+1 dataloader).
+    pub batchload_relations: bool,
+    /// The application environment, for `@show` and `@hide`.
+    pub environment: String,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            disable_introspection: false,
+            max_query_complexity: None,
+            max_query_depth: None,
+            pagination_default_count: None,
+            pagination_max_count: None,
+            debug: false,
+            trim_strings: true,
+            convert_empty_strings_to_null: true,
+            batchload_relations: true,
+            environment: "production".to_owned(),
+        }
+    }
+}
+
+/// What a `@field` resolver receives.
+#[derive(Debug, Clone)]
+pub struct ResolveInfo {
+    /// The parent record, `None` on root fields.
+    pub root: Option<Row>,
+    /// The processed arguments: sanitized, validated, transformed, spread and renamed.
+    pub args: Row,
+    /// The request context.
+    pub context: Context,
+    /// The parent type name.
+    pub parent_type: String,
+    /// The field name.
+    pub field_name: String,
+}
+
+/// What a gate or policy receives from `@can`.
+#[derive(Debug, Clone)]
+pub struct GateCheck {
+    /// The ability.
+    pub ability: String,
+    /// The model type the check is about.
+    pub model: Option<String>,
+    /// The model instance, for `find`, `root`, `query` and `resolved` checks.
+    pub subject: Option<Row>,
+    /// The static `args` and, with `injectArgs`, the client's arguments first.
+    pub args: Vec<Json>,
+    /// The signed-in user.
+    pub user: Option<AuthUser>,
+}
+
+impl GateCheck {
+    /// The signed-in user as a `U`.
+    #[must_use]
+    pub fn user<U: std::any::Any + Send + Sync>(&self) -> Option<Arc<U>> {
+        self.user.as_ref().and_then(AuthUser::downcast::<U>)
+    }
+}
+
+pub(crate) type ResolverFn = Arc<dyn Fn(ResolveInfo) -> BoxFuture<'static, Result<Json>> + Send + Sync>;
+pub(crate) type MethodFn = Arc<dyn Fn(&Row, &Row) -> Result<Json> + Send + Sync>;
+pub(crate) type ScopeFn = Arc<dyn Fn(&mut QuerySpec, &Json) + Send + Sync>;
+pub(crate) type BuilderFn = Arc<dyn Fn(&mut QuerySpec, &Row) + Send + Sync>;
+pub(crate) type GateFn = Arc<dyn Fn(GateCheck) -> BoxFuture<'static, Result<bool>> + Send + Sync>;
+pub(crate) type SearchFn = Arc<dyn Fn(String) -> BoxFuture<'static, Result<Vec<Json>>> + Send + Sync>;
+pub(crate) type ScalarFn = Arc<dyn Fn(&Json) -> bool + Send + Sync>;
+
+/// Where a model type's rows live.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelInfo {
+    /// The table.
+    pub table: String,
+    /// The primary key column.
+    pub key: String,
+}
+
+/// Where the schema SDL comes from.
+#[derive(Debug, Clone)]
+pub enum SchemaSource {
+    /// A file, with `#import` support.
+    Path(PathBuf),
+    /// SDL text.
+    Sdl(String),
+}
+
+/// The engine configuration: schema source, settings, and the Rust functions that directives reference.
+///
+/// ```
+/// use laravel_lighthouse::Lighthouse;
+/// use serde_json::json;
+///
+/// let lighthouse = Lighthouse::new()
+///     .schema_sdl("type Query { hello(name: String!): String! @field(resolver: \"Hello\") }")
+///     .resolver("Hello", |info| async move {
+///         Ok(json!(format!("Hello, {}!", info.args["name"].as_str().unwrap_or("world"))))
+///     });
+/// # let _ = lighthouse;
+/// ```
+#[derive(Clone, Default)]
+pub struct Lighthouse {
+    pub(crate) source: Option<SchemaSource>,
+    pub(crate) settings: Settings,
+    pub(crate) resolvers: HashMap<String, ResolverFn>,
+    pub(crate) methods: HashMap<(String, String), MethodFn>,
+    pub(crate) scopes: HashMap<(String, String), ScopeFn>,
+    pub(crate) builders: HashMap<String, BuilderFn>,
+    pub(crate) gates: HashMap<String, GateFn>,
+    pub(crate) searches: HashMap<String, SearchFn>,
+    pub(crate) models: HashMap<String, ModelInfo>,
+    pub(crate) scalars: HashMap<String, ScalarFn>,
+}
+
+impl fmt::Debug for Lighthouse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Lighthouse")
+            .field("source", &self.source)
+            .field("settings", &self.settings)
+            .field("resolvers", &self.resolvers.keys().collect::<Vec<_>>())
+            .field("models", &self.models)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Lighthouse {
+    /// An empty configuration.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Load the schema from a file. `#import` lines are resolved relative to it.
+    #[must_use]
+    pub fn schema_path(mut self, path: impl Into<PathBuf>) -> Self {
+        self.source = Some(SchemaSource::Path(path.into()));
+        self
+    }
+
+    /// Use SDL text as the schema, such as `include_str!("../graphql/schema.graphql")`.
+    #[must_use]
+    pub fn schema_sdl(mut self, sdl: impl Into<String>) -> Self {
+        self.source = Some(SchemaSource::Sdl(sdl.into()));
+        self
+    }
+
+    /// Replace the settings.
+    #[must_use]
+    pub fn settings(mut self, settings: Settings) -> Self {
+        self.settings = settings;
+        self
+    }
+
+    /// The current settings, to change single fields.
+    pub fn settings_mut(&mut self) -> &mut Settings {
+        &mut self.settings
+    }
+
+    /// Register a `@field(resolver: "name")` resolver. The name is matched as written, so both `"Hello"` and
+    /// Lighthouse-style `"App\\GraphQL\\Queries\\Hello@__invoke"` work.
+    #[must_use]
+    pub fn resolver<F, Fut>(mut self, name: impl Into<String>, resolver: F) -> Self
+    where
+        F: Fn(ResolveInfo) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Json>> + Send + 'static,
+    {
+        self.resolvers
+            .insert(name.into(), Arc::new(move |info| Box::pin(resolver(info))));
+        self
+    }
+
+    /// Register a `@method(name: "...")` for a type: a computed attribute of the parent record.
+    #[must_use]
+    pub fn method<F>(mut self, type_name: impl Into<String>, name: impl Into<String>, method: F) -> Self
+    where
+        F: Fn(&Row, &Row) -> Result<Json> + Send + Sync + 'static,
+    {
+        self.methods.insert((type_name.into(), name.into()), Arc::new(method));
+        self
+    }
+
+    /// Register a query scope for a model type, used by `@scope` arguments and `scopes: [...]` directive arguments.
+    #[must_use]
+    pub fn scope<F>(mut self, type_name: impl Into<String>, name: impl Into<String>, scope: F) -> Self
+    where
+        F: Fn(&mut QuerySpec, &Json) + Send + Sync + 'static,
+    {
+        self.scopes.insert((type_name.into(), name.into()), Arc::new(scope));
+        self
+    }
+
+    /// Register a query builder for `@all(builder: "name")` and `@paginate(builder: "name")`.
+    #[must_use]
+    pub fn builder<F>(mut self, name: impl Into<String>, builder: F) -> Self
+    where
+        F: Fn(&mut QuerySpec, &Row) + Send + Sync + 'static,
+    {
+        self.builders.insert(name.into(), Arc::new(builder));
+        self
+    }
+
+    /// Register a gate for `@can(ability: "name")`, checked for every model type.
+    #[must_use]
+    pub fn gate<F, Fut>(mut self, ability: impl Into<String>, gate: F) -> Self
+    where
+        F: Fn(GateCheck) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<bool>> + Send + 'static,
+    {
+        self.gates
+            .insert(ability.into(), Arc::new(move |check| Box::pin(gate(check))));
+        self
+    }
+
+    /// Register a policy ability for one model type; it takes precedence over a [`gate`](Self::gate) of the same
+    /// name.
+    #[must_use]
+    pub fn policy<F, Fut>(mut self, type_name: &str, ability: &str, policy: F) -> Self
+    where
+        F: Fn(GateCheck) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<bool>> + Send + 'static,
+    {
+        self.gates.insert(
+            format!("{type_name}.{ability}"),
+            Arc::new(move |check| Box::pin(policy(check))),
+        );
+        self
+    }
+
+    /// Register the search for `@search` on a model type: it returns the keys of the matching rows.
+    #[must_use]
+    pub fn search<F, Fut>(mut self, type_name: impl Into<String>, search: F) -> Self
+    where
+        F: Fn(String) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Vec<Json>>> + Send + 'static,
+    {
+        self.searches
+            .insert(type_name.into(), Arc::new(move |terms| Box::pin(search(terms))));
+        self
+    }
+
+    /// Map a model type (or a `@model(class: "...")` name) to its table and key. Unmapped types use Laravel's
+    /// conventions: `BlogPost` lives in `blog_posts` with the key `id`.
+    #[must_use]
+    pub fn model_table(
+        mut self,
+        type_name: impl Into<String>,
+        table: impl Into<String>,
+        key: impl Into<String>,
+    ) -> Self {
+        self.models.insert(
+            type_name.into(),
+            ModelInfo {
+                table: table.into(),
+                key: key.into(),
+            },
+        );
+        self
+    }
+
+    /// Register a custom scalar for `@scalar(class: "name")`: the function accepts or rejects input values.
+    #[must_use]
+    pub fn scalar<F>(mut self, name: impl Into<String>, validate: F) -> Self
+    where
+        F: Fn(&Json) -> bool + Send + Sync + 'static,
+    {
+        self.scalars.insert(name.into(), Arc::new(validate));
+        self
+    }
+
+    pub(crate) fn gate_for(&self, model: Option<&str>, ability: &str) -> Option<&GateFn> {
+        model
+            .and_then(|model| self.gates.get(&format!("{model}.{ability}")))
+            .or_else(|| self.gates.get(ability))
+    }
+}

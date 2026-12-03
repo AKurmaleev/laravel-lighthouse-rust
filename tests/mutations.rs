@@ -1,0 +1,211 @@
+//! Mutation directives: @create, @createMany, @update, @updateMany, @upsert, @delete with @spread, @rename, @hash,
+//! @drop, @inject and @rules, all in transactions.
+#![cfg(all(feature = "laravel", feature = "search"))]
+
+mod common;
+
+use laravel::db::{self, col};
+use laravel::testing::prelude::*;
+use laravel_lighthouse::{AssertsGraphQL, MakesGraphQLRequests};
+use serde_json::Value;
+
+async fn password_of(app: &Application, email: &str) -> String {
+    app.scope(async || {
+        Ok::<_, laravel::Error>(
+            db::table("users")
+                .filter(col("email").eq(email))
+                .value::<String>("password")
+                .await?
+                .unwrap_or_default(),
+        )
+    })
+    .await
+    .unwrap()
+}
+
+#[laravel::test]
+async fn create_spreads_input_hashes_passwords_and_sets_timestamps() {
+    let app = common::app().await;
+
+    let response = app
+        .graphql(
+            r#"mutation { createUser(input: { name: "  Jess  ", email: "jess@example.com", password: "secret" }) {
+                id name email created_at
+            } }"#,
+        )
+        .await;
+    response
+        .assert_graphql_ok()
+        .assert_json_path("data.createUser.id", "4")
+        .assert_json_path("data.createUser.name", "Jess");
+    assert!(response.json()["data"]["createUser"]["created_at"].is_string());
+
+    let hash = password_of(&app, "jess@example.com").await;
+    assert!(hash.starts_with("$2"), "the password should be hashed, got {hash}");
+
+    app.assert_database_has("users", json!({ "email": "jess@example.com", "name": "Jess" }))
+        .await;
+}
+
+#[laravel::test]
+async fn validation_errors_use_paths_attributes_and_custom_messages() {
+    let app = common::app().await;
+
+    let response = app
+        .graphql(
+            r#"mutation { createUser(input: { name: "A name that is far too long", email: "nope", password: "x" }) { id } }"#,
+        )
+        .await;
+    response
+        .assert_ok()
+        .assert_graphql_error_message("Validation failed for the field [createUser].")
+        .assert_graphql_validation_keys(&["input.name", "input.email"])
+        .assert_graphql_validation_error("input.email", "Give us a real email.");
+
+    let name_message = response.json()["errors"][0]["extensions"]["validation"]["input.name"][0]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    assert!(name_message.contains("full name"), "{name_message}");
+    assert_eq!(response.json()["data"]["createUser"], Value::Null);
+
+    app.assert_database_missing("users", json!({ "email": "nope" })).await;
+}
+
+#[laravel::test]
+async fn create_many_update_many_and_rename() {
+    let app = common::app().await;
+
+    app.graphql(
+        r#"mutation { createUsers(inputs: [
+            { name: "One", email: "one@example.com", password: "a" },
+            { name: "Two", email: "two@example.com", password: "b" }
+        ]) { id name } }"#,
+    )
+    .await
+    .assert_graphql_ok()
+    .assert_json_path(
+        "data.createUsers",
+        json!([{ "id": "4", "name": "One" }, { "id": "5", "name": "Two" }]),
+    );
+
+    app.graphql(r#"mutation { updateUser(id: 1, displayName: "Otwell") { id name } }"#)
+        .await
+        .assert_graphql_ok()
+        .assert_json_path("data.updateUser", json!({ "id": "1", "name": "Otwell" }));
+
+    app.graphql(r#"mutation { updateUser(id: 42, displayName: "Nobody") { id } }"#)
+        .await
+        .assert_graphql_error_message("No query results for model [User] 42");
+
+    app.graphql(r#"mutation { updateUsers(inputs: [{ id: 2, name: "Abby" }, { id: 3, name: "Root" }]) { name } }"#)
+        .await
+        .assert_graphql_ok()
+        .assert_json_path("data.updateUsers", json!([{ "name": "Abby" }, { "name": "Root" }]));
+}
+
+#[laravel::test]
+async fn failed_batches_roll_back() {
+    let app = common::app().await;
+
+    // The second row reuses a unique email, so the whole mutation rolls back.
+    app.graphql(
+        r#"mutation { createUsers(inputs: [
+            { name: "Kept", email: "kept@example.com", password: "a" },
+            { name: "Dup", email: "taylor@example.com", password: "b" }
+        ]) { id } }"#,
+    )
+    .await
+    .assert_graphql_error_message("Internal server error");
+
+    app.assert_database_missing("users", json!({ "email": "kept@example.com" }))
+        .await;
+}
+
+#[laravel::test]
+async fn upsert_by_key_and_by_identifying_columns() {
+    let app = common::app().await;
+
+    app.graphql(
+        r#"mutation { upsertUser(id: 2, name: "Abigail O", email: "abigail@example.com", password: "p") { id name } }"#,
+    )
+    .await
+    .assert_graphql_ok()
+    .assert_json_path("data.upsertUser", json!({ "id": "2", "name": "Abigail O" }));
+
+    app.graphql(r#"mutation { upsertUser(name: "New", email: "new@example.com", password: "p") { id } }"#)
+        .await
+        .assert_json_path("data.upsertUser.id", "4");
+
+    app.graphql(
+        r#"mutation { upsertByEmail(name: "Admin 2", email: "admin@example.com", password: "p") { id name } }"#,
+    )
+    .await
+    .assert_graphql_ok()
+    .assert_json_path("data.upsertByEmail", json!({ "id": "3", "name": "Admin 2" }));
+}
+
+#[laravel::test]
+async fn delete_by_where_key_and_by_id_list() {
+    let app = common::app().await;
+
+    app.graphql("mutation { deleteUser(id: 3) { id name } }")
+        .await
+        .assert_graphql_ok()
+        .assert_json_path("data.deleteUser", json!({ "id": "3", "name": "Admin" }));
+    app.assert_database_missing("users", json!({ "id": 3 })).await;
+
+    app.graphql("mutation { deleteUser(id: 3) { id } }")
+        .await
+        .assert_graphql_ok()
+        .assert_json_path("data.deleteUser", Value::Null);
+
+    app.graphql("mutation { deletePosts(ids: [1, 2]) { id } }")
+        .await
+        .assert_graphql_ok()
+        .assert_json_path("data.deletePosts", json!([{ "id": "1" }, { "id": "2" }]));
+    app.assert_database_count("posts", 2).await;
+}
+
+#[laravel::test]
+async fn guarded_create_injects_the_user_and_drops_arguments() {
+    let app = common::app().await;
+
+    app.graphql(r#"mutation { createPost(title: "Hello") { id } }"#)
+        .await
+        .assert_graphql_error_message("Unauthenticated.")
+        .assert_json_path("errors.0.extensions.guards", json!([]));
+
+    let user = common::user(&app, 2).await;
+    app.graphql(r#"mutation { createPost(title: "Hello", ignored: "not a column") { id title author { name } } }"#)
+        .acting_as(&user)
+        .await
+        .assert_graphql_ok()
+        .assert_json_path(
+            "data.createPost",
+            json!({ "id": "5", "title": "Hello", "author": { "name": "Abigail" } }),
+        );
+
+    app.graphql(r#"mutation { createPost(title: "Hi") { id } }"#)
+        .acting_as(&user)
+        .await
+        .assert_graphql_validation_keys(&["title"]);
+}
+
+#[laravel::test]
+async fn upsert_many_updates_and_creates_in_one_transaction() {
+    let app = common::app().await;
+
+    app.graphql(
+        r#"mutation { upsertUsers(inputs: [
+            { id: 1, name: "Taylor O", email: "taylor@example.com", password: "a" },
+            { name: "Fresh", email: "fresh@example.com", password: "b" }
+        ]) { id name } }"#,
+    )
+    .await
+    .assert_graphql_ok()
+    .assert_json_path(
+        "data.upsertUsers",
+        json!([{ "id": "1", "name": "Taylor O" }, { "id": "4", "name": "Fresh" }]),
+    );
+}

@@ -1,0 +1,105 @@
+#import types/*.graphql
+
+"A datetime string with format `Y-m-d H:i:s`, e.g. `2018-05-23 13:43:32`."
+scalar DateTime @scalar(class: "Nuwave\\Lighthouse\\Schema\\Types\\Scalars\\DateTime")
+
+"An email address, checked by a scalar registered in Rust."
+scalar Email @scalar(class: "App\\GraphQL\\Scalars\\Email")
+
+type Query {
+    "Find a single user by an identifying attribute."
+    user(
+        id: ID @eq @rules(apply: ["prohibits:email", "required_without:email"])
+        email: String @eq @rules(apply: ["prohibits:id", "required_without:id", "email"])
+    ): User @find
+
+    "List multiple users."
+    users(
+        name: String @where(operator: "like")
+        orderBy: _ @orderBy(columns: ["id", "name"])
+    ): [User!]! @paginate(defaultCount: 10, maxCount: 50)
+
+    usersSimple: [User!]! @paginate(type: SIMPLE) @orderBy(column: "id")
+    usersConnection: [User!]! @paginate(type: CONNECTION) @orderBy(column: "id")
+
+    allUsers(ids: [ID!] @in(key: "id"), notName: String @neq(key: "name"), except: [ID!] @notIn(key: "id")): [User!]!
+        @all
+        @orderBy(column: "id", direction: DESC)
+
+    firstPost(status: PostStatus @eq): Post @first @orderBy(column: "id")
+    postsBetween(votes: VoteRange @whereBetween, outside: VoteRange @whereNotBetween(key: "votes")): [Post!]!
+        @all
+        @orderBy(column: "id")
+    postsWithoutBody(missing: Boolean @whereNull(key: "body")): [Post!]! @all @orderBy(column: "id")
+    postsLike(title: String @like(template: "%{}%")): [Post!]! @all @orderBy(column: "id")
+    postsByKey(ids: [ID!]! @whereKey, first: Int @limit): [Post!]! @all @orderBy(column: "id")
+    postsSince(year: Int @where(key: "created_at", clause: "whereYear")): [Post!]! @all @orderBy(column: "id")
+    publishedPosts: [Post!]! @all(scopes: ["published"]) @orderBy(column: "id")
+    postsByStatus(status: String @scope(name: "status")): [Post!]! @all @orderBy(column: "id")
+    searchPosts(term: String! @search): [Post!]! @all @orderBy(column: "id")
+    builtPosts(minVotes: Int): [Post!]! @all(builder: "MinVotes")
+    trimmed(title: String @trim @eq): Post @first
+    postCount: Int! @count(model: "Post")
+    voteSum: Int @aggregate(model: "Post", column: "votes", function: SUM)
+    draftCount: Int! @count(model: "Post") @eq(key: "status", value: "draft")
+
+    me: User @auth
+    secret: String @guard @field(resolver: "Secret")
+    hello(name: String!): String! @field(resolver: "App\\GraphQL\\Queries\\Hello")
+    limited: String! @throttle(maxAttempts: 2) @field(resolver: "Ping")
+    adminOnly: String @can(ability: "admin") @field(resolver: "Ping")
+    viewPost(id: ID! @eq): Post @find @can(ability: "view", find: "id")
+    userByEmail(email: Email! @eq): User @find
+    postsWithBody(present: Boolean @whereNotNull(key: "body")): [Post!]! @all @orderBy(column: "id")
+    resolvedPost(id: ID! @eq): Post @find @can(ability: "view", resolved: true)
+    queriedPosts(status: PostStatus @eq): [Post!]! @all @can(ability: "view", query: true)
+    postsTagged(tag: String @whereJsonContains(key: "tags"), tags: [String!] @whereJsonContains(key: "tags")): [Post!]!
+        @all
+        @orderBy(column: "id")
+    findPost(id: ID! @eq): Post @find @canFind(ability: "view", find: "id", action: EXCEPTION_NOT_AUTHORIZED)
+    canQueryPosts(status: PostStatus @eq): [Post!]! @all @canQuery(ability: "view") @orderBy(column: "id")
+    canResolvedPost(id: ID! @eq): Post @find @canResolved(ability: "view")
+    canModelOnly: String @canModel(ability: ["admin"]) @field(resolver: "Ping")
+    hiddenInProduction: String @hide(env: ["testing"]) @field(resolver: "Ping")
+}
+
+type Mutation {
+    createUser(input: CreateUserInput! @spread): User! @create
+    createUsers(inputs: [CreateUserInput!]!): [User!]! @createMany
+    updateUser(id: ID!, displayName: String @rename(attribute: "name")): User @update
+    updateUsers(inputs: [UpdateUserInput!]!): [User!]! @updateMany
+    upsertUser(id: ID, name: String!, email: String!, password: String! @hash): User! @upsert
+    upsertByEmail(name: String!, email: String!, password: String! @hash): User! @upsert(identifyingColumns: ["email"])
+    upsertUsers(inputs: [UpsertUserInput!]!): [User!]! @upsertMany
+    deleteUser(id: ID! @whereKey): User @delete
+    deletePosts(ids: [ID!]!): [Post!]! @delete
+    createPost(title: String! @rules(apply: ["min:3"]), body: String, ignored: String @drop): Post!
+        @guard
+        @inject(context: "user.id", name: "user_id")
+        @create
+    updatePost(id: ID!, title: String): Post @update @can(ability: "update", find: "id")
+    publishPost(id: ID!): Post @update @can(ability: "update", find: "id", injectArgs: true)
+}
+
+input CreateUserInput {
+    name: String! @rules(apply: ["required", "max:20"], attribute: "full name")
+    email: String! @rules(apply: ["email"], messages: [{ rule: "email", message: "Give us a real email." }])
+    password: String! @hash
+}
+
+input UpdateUserInput {
+    id: ID!
+    name: String
+}
+
+input UpsertUserInput {
+    id: ID
+    name: String!
+    email: String!
+    password: String! @hash
+}
+
+input VoteRange {
+    from: Int!
+    to: Int!
+}
