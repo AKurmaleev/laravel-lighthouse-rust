@@ -49,10 +49,32 @@ pub enum Mutation {
         /// The column values.
         values: Row,
     },
-    /// Delete the rows that match and return them as they were.
+    /// Delete the rows that match and return them as they were. On a table with a `deleted_at` column this is a
+    /// soft delete unless `force` is set.
     Delete {
         /// The rows to delete.
         query: QuerySpec,
+        /// Remove the rows even from a soft-deleting table (`@forceDelete`).
+        force: bool,
+    },
+    /// Clear `deleted_at` on the soft-deleted rows that match and return them (`@restore`).
+    Restore {
+        /// The rows to restore.
+        query: QuerySpec,
+    },
+    /// Insert a row without reading it back, such as a pivot row.
+    Insert {
+        /// The table.
+        table: String,
+        /// The column values.
+        values: Row,
+    },
+    /// Set columns on every row that matches, such as a foreign key when connecting relations.
+    UpdateWhere {
+        /// The rows to change.
+        query: QuerySpec,
+        /// The column values.
+        values: Row,
     },
 }
 
@@ -61,8 +83,10 @@ pub enum Mutation {
 pub enum MutationOutput {
     /// The written row, or `None` when an update found nothing.
     One(Option<Row>),
-    /// The deleted rows.
+    /// The deleted or restored rows.
     Many(Vec<Row>),
+    /// The number of rows an insert or bulk update touched.
+    Affected(u64),
 }
 
 /// Runs queries and writes for the GraphQL engine. The `laravel` feature implements it on the framework's query
@@ -84,6 +108,51 @@ pub trait DataSource: Send + Sync + 'static {
 
     /// Perform writes atomically, in order.
     fn mutate(&self, mutations: Vec<Mutation>) -> BoxFuture<'_, Result<Vec<MutationOutput>>>;
+
+    /// Run `work` atomically: every query it sends through this data source commits or rolls back together. The
+    /// default runs it as is.
+    fn transaction<'a>(&'a self, work: BoxFuture<'a, Result<Json>>) -> BoxFuture<'a, Result<Json>> {
+        work
+    }
+
+    /// Learn about the tables a schema uses (timestamps, soft deletes) before any request needs them. The default
+    /// does nothing.
+    fn prepare(&self, tables: Vec<String>) -> BoxFuture<'_, Result<()>> {
+        let _ = tables;
+        Box::pin(async { Ok(()) })
+    }
+
+    /// Read a value from the cache for `@cache`. The default caches nothing.
+    fn cache_get(&self, key: String) -> BoxFuture<'_, Result<Option<Json>>> {
+        let _ = key;
+        Box::pin(async { Ok(None) })
+    }
+
+    /// Store a value in the cache for `@cache`; `ttl` of `None` keeps it for a long time. The default does nothing.
+    fn cache_put(&self, key: String, value: Json, ttl: Option<Duration>) -> BoxFuture<'_, Result<()>> {
+        let _ = (key, value, ttl);
+        Box::pin(async { Ok(()) })
+    }
+
+    /// Increment a cache counter, creating it, and return the new value; `@clearCache` bumps versions this way. The
+    /// default returns 0.
+    fn cache_increment(&self, key: String) -> BoxFuture<'_, Result<i64>> {
+        let _ = key;
+        Box::pin(async { Ok(0) })
+    }
+
+    /// Store an uploaded file (from a GraphQL multipart request) on a disk for `@upload` and return its path. The
+    /// default fails.
+    fn store_upload(
+        &self,
+        upload: Arc<dyn Any + Send + Sync>,
+        disk: Option<String>,
+        path: String,
+        public: bool,
+    ) -> BoxFuture<'_, Result<String>> {
+        let _ = (upload, disk, path, public);
+        Box::pin(async { Err(Error::internal("@upload needs a data source that stores files")) })
+    }
 
     /// Validate input against `@rules`. The default accepts everything.
     fn validate(&self, rules: Vec<FieldRules>, input: Row) -> BoxFuture<'_, Result<()>> {
@@ -161,6 +230,7 @@ pub struct Context {
     pub(crate) user: Option<AuthUser>,
     pub(crate) ip: Option<String>,
     pub(crate) spawner: Option<Spawner>,
+    pub(crate) uploads: Vec<Arc<dyn Any + Send + Sync>>,
 }
 
 impl Context {
@@ -171,7 +241,22 @@ impl Context {
             user: None,
             ip: None,
             spawner: None,
+            uploads: Vec::new(),
         }
+    }
+
+    /// Attach the files of a GraphQL multipart request. Variables refer to them with
+    /// `{"__lighthouse_upload": index}`, which the `Upload` scalar accepts and `@upload` stores.
+    #[must_use]
+    pub fn with_uploads(mut self, uploads: Vec<Arc<dyn Any + Send + Sync>>) -> Self {
+        self.uploads = uploads;
+        self
+    }
+
+    /// An uploaded file by its index in the multipart request.
+    #[must_use]
+    pub fn upload(&self, index: usize) -> Option<&Arc<dyn Any + Send + Sync>> {
+        self.uploads.get(index)
     }
 
     /// Set how batch loads run in the background; the default is `tokio::spawn`. Frameworks that keep state in

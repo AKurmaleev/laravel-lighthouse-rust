@@ -15,7 +15,7 @@ use serde_json::Value as Json;
 
 use super::config::LighthouseConfig;
 use super::server::{LighthouseServer, UserResolver, graphql};
-use super::source::{LaravelSource, Timestamps};
+use super::source::{LaravelSource, TableInfo};
 use crate::datasource::AuthUser;
 use crate::error::Error;
 use crate::execution::GraphQL;
@@ -39,7 +39,7 @@ use crate::registry::{GateCheck, Lighthouse, SchemaSource};
 pub struct LighthouseServiceProvider {
     lighthouse: Lighthouse,
     user: Option<UserResolver>,
-    tables: HashMap<String, Timestamps>,
+    tables: HashMap<String, TableInfo>,
 }
 
 impl std::fmt::Debug for LighthouseServiceProvider {
@@ -138,11 +138,17 @@ impl LighthouseServiceProvider {
             .model_table(type_name, M::META.table, M::META.key.name());
         self.tables.insert(
             M::META.table.to_owned(),
-            Timestamps {
+            TableInfo {
                 created_at: M::META.created_at.map(|stamp| stamp.name.to_owned()),
                 updated_at: M::META.updated_at.map(|stamp| stamp.name.to_owned()),
+                deleted_at: M::META
+                    .columns
+                    .iter()
+                    .find(|column| column.name == "deleted_at")
+                    .map(|column| column.name.to_owned()),
             },
         );
+        self.lighthouse = self.lighthouse.clone().morph_map(type_name, M::META.morph);
         self
     }
 

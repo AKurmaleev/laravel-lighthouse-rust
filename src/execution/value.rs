@@ -6,6 +6,7 @@ use async_graphql::dynamic::FieldValue;
 use async_graphql::{Name, Value};
 use serde_json::Value as Json;
 
+use super::resolve::Shared;
 use crate::datasource::Row;
 use crate::error::{Error, Result};
 use crate::schema::{Document, HasDirectives, Kind, Ty};
@@ -171,13 +172,56 @@ fn coerce_scalar(document: &Document, scalar: &str, json: Json) -> Value {
     }
 }
 
+/// The object type of a record of an interface or union: its `__typename`, the type resolver named by
+/// `@interface(resolveType: ...)` or `@union(resolveType: ...)`, or the member type of the model it was read from.
+fn resolve_type(
+    shared: &Shared,
+    abstract_type: &crate::schema::TypeDef,
+    row: &Row,
+    model: Option<&str>,
+) -> Option<String> {
+    if let Some(name) = row.get("__typename").and_then(Json::as_str) {
+        return Some(name.to_owned());
+    }
+
+    let resolver = abstract_type
+        .directive("interface")
+        .or_else(|| abstract_type.directive("union"))
+        .and_then(|directive| directive.string("resolveType"))
+        .and_then(|name| shared.lighthouse.type_resolvers.get(name));
+    if let Some(resolve) = resolver {
+        return resolve(row);
+    }
+
+    let model = model?;
+    let members: Vec<String> = match &abstract_type.kind {
+        Kind::Union { members } => members.clone(),
+        _ => shared
+            .document
+            .types
+            .values()
+            .filter(
+                |ty| matches!(&ty.kind, Kind::Object { implements, .. } if implements.contains(&abstract_type.name)),
+            )
+            .map(|ty| ty.name.clone())
+            .collect(),
+    };
+
+    members.into_iter().find(|member| {
+        member == model || super::plan::model_for_type(&shared.document, &shared.lighthouse, member).name == model
+    })
+}
+
 /// Convert a resolver result into a field value of the given type.
 pub(crate) fn to_field_value(
-    document: &Document,
-    enums: &Enums,
+    shared: &Shared,
     ty: &Ty,
     json: Json,
+    model: Option<&str>,
 ) -> Result<Option<FieldValue<'static>>> {
+    let document = &shared.document;
+    let enums = &shared.enums;
+
     if json.is_null() {
         return Ok(None);
     }
@@ -190,7 +234,7 @@ pub(crate) fn to_field_value(
 
             let mut values = Vec::with_capacity(items.len());
             for item_json in items {
-                values.push(to_field_value(document, enums, item, item_json)?.unwrap_or(FieldValue::NULL));
+                values.push(to_field_value(shared, item, item_json, model)?.unwrap_or(FieldValue::NULL));
             }
 
             Ok(Some(FieldValue::list(values)))
@@ -207,15 +251,11 @@ pub(crate) fn to_field_value(
                     Kind::Interface { .. } | Kind::Union { .. } => {
                         return match json {
                             Json::Object(row) => {
-                                let type_name = row
-                                    .get("__typename")
-                                    .and_then(Json::as_str)
-                                    .map(str::to_owned)
-                                    .ok_or_else(|| {
-                                        Error::internal(format!(
-                                            "a record of the abstract type {name} needs a __typename attribute"
-                                        ))
-                                    })?;
+                                let type_name = resolve_type(shared, def, &row, model).ok_or_else(|| {
+                                    Error::internal(format!(
+                                        "the object type of a {name} record is unknown: give it a __typename or register a type resolver"
+                                    ))
+                                })?;
                                 Ok(Some(FieldValue::owned_any(Record(row)).with_type(type_name)))
                             }
                             other => Err(Error::internal(format!("expected an object for {name}, got {other}"))),

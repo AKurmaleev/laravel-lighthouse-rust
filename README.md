@@ -15,8 +15,7 @@ types, config keys and error format, so a Lighthouse schema usually works unchan
 > code in this crate lives in the `integration` module behind the `laravel` feature, so a framework change only
 > touches that layer. The schema loader and the directive engine do not depend on the framework.
 
-This is a core release (0.1.0). It covers the directives most applications use; see
-[Coverage](#coverage) for what is missing.
+It covers 92 of Lighthouse's 97 applicable directives; see [Coverage](#coverage) for what is missing.
 
 ## Installation
 
@@ -233,30 +232,113 @@ See [`examples/plain.rs`](examples/plain.rs).
 
 `default-features = false, features = ["postgres"]` builds for PostgreSQL only.
 
+## Soft deletes, polymorphism and nested mutations
+
+```graphql
+type Query {
+    posts: [Post!]! @all @softDeletes            # adds trashed: Trashed (ONLY, WITH, WITHOUT)
+    everything(all: Boolean @withoutGlobalScopes(names: ["SoftDeletingScope"])): [Post!]! @all
+}
+
+type Mutation {
+    deletePost(id: ID! @whereKey): Post @delete        # soft deletes when the table has deleted_at
+    restorePost(id: ID! @whereKey): Post @restore
+    destroyPost(id: ID! @whereKey): Post @forceDelete
+    createPost(input: CreatePostInput! @spread): Post! @create
+}
+
+input CreatePostInput {
+    title: String!
+    author: CreateUserBelongsTo                       # named like the relation field on Post
+    tags: PostTagsMorphToMany
+}
+
+input CreateUserBelongsTo { connect: ID, create: CreateUserInput }
+input PostTagsMorphToMany { connect: [ID!], sync: [ID!], create: [CreateTagInput!] }
+
+type Post {
+    comments: [Comment!]! @morphMany                  # comments.commentable_id / commentable_type
+    tags: [Tag!]! @morphToMany(morphName: "taggable") # pivot table taggables
+}
+
+type Comment { commentable: Commentable @morphTo }
+union Commentable = Post | Video
+
+type Country { posts: [Post!]! @hasManyThrough(through: "User") }
+```
+
+A soft-deleting table is one with a `deleted_at` column (or a registered model with a `deleted_at` field). Morph
+type columns hold each model's morph value: `Model::META.morph` for registered models (`post`), the snake case model
+name otherwise, or what `Lighthouse::morph_map` sets. The morph name defaults to the singular field name plus `able`
+(`comments` to `commentable`); pass `morphName` when it differs, as with `taggable`. Nested operations follow
+Lighthouse: `connect`, `create`, `update`, `upsert`, `disconnect` and `delete` on `belongsTo`; `create`, `update`,
+`upsert`, `delete`, `connect` and `disconnect` on `hasOne`, `hasMany` and the morph relations; and `connect`, `sync`,
+`syncWithoutDetaching`, `disconnect`, `create`, `update`, `upsert` and `delete` on the many-to-many relations.
+
+## More hooks
+
+| Directive | Register with |
+| --- | --- |
+| `@interface(resolveType: "X")`, `@union(resolveType: "X")` | `Lighthouse::type_resolver("X", \|row\| Some("Post".into()))` |
+| `@event(dispatch: "X")` | `Lighthouse::event("X", \|result, context\| async { ... })`; dispatch your framework event there |
+| `@builder(method: "X")` | `Lighthouse::builder_method("X", \|query, value\| ...)` |
+| `@validator(class: "X")` | `Lighthouse::validator("X", \|input\| vec![("email".into(), vec!["email".into()])])` |
+| `@complexity(resolver: "X")` | `Lighthouse::complexity("X", \|children, args\| children * 2)` |
+| global scopes for `@withoutGlobalScopes` | `Lighthouse::global_scope("Post", "published", \|query\| ...)` |
+
+`@cache`, `@cacheKey` and `@clearCache` use the application cache; `@cacheControl` sets the `Cache-Control`
+header. `@node` adds the Relay `Node` interface and `Query.node(id:)`, and `@globalId` encodes and decodes
+`base64("Type:id")` IDs. Uploads follow the GraphQL multipart request specification: declare
+`scalar Upload @scalar(class: "...\\Upload")` and store files with `@upload(disk: "local", path: "avatars")`.
+
 ## Differences from Lighthouse
 
-- Resolvers, scopes, builders, gates, scalars and searches are Rust functions registered by name, not PHP classes.
+- Resolvers, scopes, builders, gates, scalars, validators, type resolvers, events and searches are Rust functions
+  registered by name, not PHP classes.
 - Records are JSON rows from the query builder; relations follow Eloquent's key conventions (or directive arguments)
-  instead of model relation methods. `@count(relation:)` and `@aggregate(relation:)` need the relation as a field
-  with a relation directive on the same type.
+  instead of model relation methods. `@count(relation:)`, `@aggregate(relation:)`, `@with`, `@withCount`,
+  `@lazyLoad`, `@whereAuth`, `HAS` conditions and nested mutations name a relation field of the type.
+- `@hasOneThrough` and `@hasManyThrough` need the `through` model; irregular morph names need `morphName`.
 - `@find` needs at least one argument with a query directive (`@eq`, `@whereKey`, ...).
 - Paginated relations run one query per parent; plain relations are batched.
 - `@guard` checks the one user type you register; the `with` guard names are reported, not selected.
-- Fields of interfaces and unions resolve when a record has a `__typename` attribute (from a `@field` resolver);
-  `@interface` and `@union` resolver classes are not supported.
+- `@throttle(name:)` (named limiters) is not supported. `@upload` ignores `public`, and a multipart request carries at
+  most ten files, named `0` to `9`. Nested mutations do not create through relations or `@morphTo` targets.
+- `@cache` retires entries by version counters instead of cache tags, so it works with every cache store.
+- Errors on non-null fields have no `path` (an async-graphql limitation); nullable fields resolve to `null` with a
+  path, as in Lighthouse.
 
 ## Coverage
 
-Of the 98 directives in Lighthouse's directive reference, 58 are implemented, 1 does not apply (`@namespace`) and
-39 are not implemented yet: `@async`, `@bind`, `@broadcast`, `@builder`, `@cache`, `@cacheControl`, `@cacheKey`,
-`@clearCache`, `@complexity`, `@event`, `@feature`, `@forceDelete`, `@globalId`, `@hasManyThrough`,
-`@hasOneThrough`, `@interface`, `@lazyLoad`, `@morphMany`, `@morphOne`, `@morphTo`, `@morphToMany`,
-`@morphedByMany`, `@namespaced`, `@nest`, `@node`, `@restore`, `@rulesForArray`, `@softDeletes`, `@subscription`,
-`@trashed`, `@union`, `@upload`, `@validator`, `@whereAuth`, `@whereConditions`, `@whereHasConditions`, `@with`,
-`@withCount`, `@withoutGlobalScopes`. A schema that uses one fails to build with a message naming it.
+Lighthouse's directive reference lists 98 directives (93 plus the five `@can*` variants). `@namespace` does not
+apply to Rust. Of the other 97, 92 are implemented (95%). Not implemented: `@async`, `@bind`, `@broadcast`,
+`@feature` and `@subscription`; a schema that uses one fails to build with a message naming it.
 
-Also not implemented: subscriptions, Apollo federation, query and validation caches, persisted queries, file
-uploads, `@defer`, tracing, nested mutations, custom PHP-style directive classes and the code generator commands.
+| Feature | Status |
+| --- | --- |
+| SDL schema, `#import`, `extend type` | done |
+| Route, GET/POST, batched queries, route group | done |
+| Introspection toggle, depth limit, complexity limit with `@complexity` | done |
+| Pagination config and the three paginator styles | done |
+| Error formatting (validation, authentication, authorization, rate limit, debug) | done |
+| Transactional mutations, nested mutations | done |
+| N+1 batching of relations and aggregates | done |
+| Soft deletes, global scopes | done |
+| Polymorphic and through relations | done |
+| Relay global IDs and `Query.node` | done |
+| Field cache and `Cache-Control` | done |
+| File uploads (multipart) | done |
+| `lighthouse:print-schema`, `lighthouse:validate-schema` | done |
+| `MakesGraphQLRequests` test helper | done |
+| Subscriptions and broadcasting | not done: needs a WebSocket subscription transport |
+| Apollo federation | not done |
+| Query cache, validation cache, persisted queries | not done |
+| `@defer`, tracing | not done |
+| Lifecycle events (`StartRequest`, `ManipulateAST`, ...) | not done |
+| Custom directive classes, code generators, IDE helper | not done |
+| Schema cache | not applicable: the schema is built once per process |
+
+Counting directives and the features above together, about 91% of Lighthouse's applicable surface is covered (106 of 117 items).
 
 ## OzSuite packages
 

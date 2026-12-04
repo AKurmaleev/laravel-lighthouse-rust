@@ -6,7 +6,8 @@ use serde_json::{Map, Value as Json};
 use super::value::Enums;
 use crate::datasource::{Context, DataSource, Row};
 use crate::error::{Error, Result};
-use crate::query::{Condition, DatePart, Operator, Order, TextPosition};
+use crate::query::{Condition, DatePart, Operator, Order, TextPosition, Trashed};
+use crate::registry::{Lighthouse, ValidatorFn};
 use crate::rules::{FieldRules, RuleSpec, ValueKind};
 use crate::schema::{Directive, Document, HasDirectives, InputValueDef, Kind, Ty};
 
@@ -31,10 +32,35 @@ pub(crate) fn prepare(
 ) {
     for def in defs {
         if let Some(value) = args.get_mut(&def.name) {
+            if let Some(directive) = def.directive("globalId") {
+                decode_global_ids(value, directive.string("decode").unwrap_or("ARRAY"));
+                continue;
+            }
             let trim = trim || def.has_directive("trim");
             let empty = empty || def.has_directive("convertEmptyStringsToNull");
             prepare_value(document, enums, &def.ty, value, trim, empty);
         }
+    }
+}
+
+fn decode_global_ids(value: &mut Json, mode: &str) {
+    match value {
+        Json::Array(items) => {
+            for item in items {
+                decode_global_ids(item, mode);
+            }
+        }
+        Json::String(text) => {
+            if let Some((type_name, id)) = super::resolve::decode_global_id(text) {
+                let id = id.parse::<i64>().map_or_else(|_| Json::String(id.clone()), Json::from);
+                *value = match mode {
+                    "TYPE" => Json::String(type_name),
+                    "ID" => id,
+                    _ => Json::Array(vec![Json::String(type_name), id]),
+                };
+            }
+        }
+        _ => {}
     }
 }
 
@@ -107,7 +133,14 @@ pub(crate) type RuleSet = (Vec<RuleSpec>, Option<String>, Vec<(String, String)>)
 ///
 /// A message for an unknown rule.
 pub(crate) fn parse_rules(def: &InputValueDef) -> std::result::Result<Vec<RuleSet>, String> {
-    def.directives_named("rules")
+    let mut sets = parse_rules_named(def, "rules")?;
+    sets.extend(parse_rules_named(def, "rulesForArray")?);
+    Ok(sets)
+}
+
+/// Parse the `@rules` or `@rulesForArray` directives of an argument.
+pub(crate) fn parse_rules_named(def: &InputValueDef, name: &str) -> std::result::Result<Vec<RuleSet>, String> {
+    def.directives_named(name)
         .map(|directive| {
             let rules = directive
                 .strings("apply")
@@ -150,6 +183,7 @@ pub(crate) fn parse_rules(def: &InputValueDef) -> std::result::Result<Vec<RuleSe
 
 /// Collect the `@rules` that apply to the given arguments, at concrete paths.
 pub(crate) fn collect_rules(
+    lighthouse: &Lighthouse,
     document: &Document,
     defs: &[InputValueDef],
     args: &Row,
@@ -162,16 +196,44 @@ pub(crate) fn collect_rules(
         } else {
             format!("{prefix}.{}", def.name)
         };
+        let value = args.get(&def.name);
 
-        // Rules were checked when the schema was built.
-        if let Ok(sets) = parse_rules(def) {
+        // Rules were checked when the schema was built. `@rules` on a list checks each item, like Lighthouse;
+        // `@rulesForArray` checks the list itself.
+        let item_type = def.ty.item();
+        if let Ok(sets) = parse_rules_named(def, "rules") {
+            for (rules, attribute, messages) in sets {
+                match (item_type, value) {
+                    (Some(item), Some(Json::Array(items))) => {
+                        for index in 0..items.len() {
+                            out.push(FieldRules {
+                                path: format!("{path}.{index}"),
+                                rules: rules.clone(),
+                                attribute: attribute.clone(),
+                                messages: messages.clone(),
+                                kind: value_kind(item),
+                            });
+                        }
+                    }
+                    (Some(_), _) => {}
+                    (None, _) => out.push(FieldRules {
+                        path: path.clone(),
+                        rules,
+                        attribute,
+                        messages,
+                        kind: value_kind(&def.ty),
+                    }),
+                }
+            }
+        }
+        if let Ok(sets) = parse_rules_named(def, "rulesForArray") {
             for (rules, attribute, messages) in sets {
                 out.push(FieldRules {
                     path: path.clone(),
                     rules,
                     attribute,
                     messages,
-                    kind: value_kind(&def.ty),
+                    kind: ValueKind::List,
                 });
             }
         }
@@ -179,19 +241,70 @@ pub(crate) fn collect_rules(
         let Some(fields) = input_fields(document, &def.ty) else {
             continue;
         };
+        let validator = input_validator(lighthouse, document, def.ty.base());
 
-        match args.get(&def.name) {
-            Some(Json::Object(row)) => collect_rules(document, fields, row, &path, out),
+        let nested = |row: &Row, path: &str, out: &mut Vec<FieldRules>| {
+            if let Some(validator) = validator {
+                out.extend(validator_rules(validator.as_ref(), row, path));
+            }
+            collect_rules(lighthouse, document, fields, row, path, out);
+        };
+
+        match value {
+            Some(Json::Object(row)) => nested(row, &path, out),
             Some(Json::Array(items)) => {
                 for (index, item) in items.iter().enumerate() {
                     if let Json::Object(row) = item {
-                        collect_rules(document, fields, row, &format!("{path}.{index}"), out);
+                        nested(row, &format!("{path}.{index}"), out);
                     }
                 }
             }
             _ => {}
         }
     }
+}
+
+/// The validator of an input type with `@validator`.
+fn input_validator<'a>(lighthouse: &'a Lighthouse, document: &Document, type_name: &str) -> Option<&'a ValidatorFn> {
+    let directive = document.get(type_name)?.directive("validator")?;
+    let name = directive
+        .string("class")
+        .map_or_else(|| format!("{type_name}Validator"), str::to_owned);
+    lighthouse.validators.get(&name)
+}
+
+/// A registered validator function.
+pub(crate) type ValidatorFnRef = dyn Fn(&Row) -> Vec<(String, Vec<String>)> + Send + Sync;
+
+/// The rules a `@validator` returns, at paths under `prefix`.
+pub(crate) fn validator_rules(validator: &ValidatorFnRef, input: &Row, prefix: &str) -> Vec<FieldRules> {
+    validator(input)
+        .into_iter()
+        .filter_map(|(field, rules)| {
+            let rules = rules
+                .iter()
+                .map(|rule| RuleSpec::parse(rule))
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .ok()?;
+            let kind = match input.get(&field) {
+                Some(Json::Number(_)) => ValueKind::Number,
+                Some(Json::Array(_)) => ValueKind::List,
+                Some(Json::String(_)) => ValueKind::String,
+                _ => ValueKind::Other,
+            };
+            Some(FieldRules {
+                path: if prefix.is_empty() {
+                    field
+                } else {
+                    format!("{prefix}.{field}")
+                },
+                rules,
+                attribute: None,
+                messages: Vec::new(),
+                kind,
+            })
+        })
+        .collect()
 }
 
 /// The paths of the values that `@hash` transforms.
@@ -403,6 +516,12 @@ pub(crate) struct BuilderArgs {
     pub(crate) scopes: Vec<(String, Json)>,
     pub(crate) searches: Vec<String>,
     pub(crate) keys: Vec<Json>,
+    pub(crate) trashed: Option<Trashed>,
+    pub(crate) without_scopes: Vec<String>,
+    /// `@whereConditions` values, and `@whereHasConditions` values with their relation.
+    pub(crate) where_conditions: Vec<(Json, Option<String>)>,
+    /// `@builder(method: ...)` calls with the argument value.
+    pub(crate) builder_methods: Vec<(String, Json)>,
 }
 
 impl BuilderArgs {
@@ -413,11 +532,13 @@ impl BuilderArgs {
             && self.scopes.is_empty()
             && self.searches.is_empty()
             && self.keys.is_empty()
+            && self.where_conditions.is_empty()
+            && self.builder_methods.is_empty()
     }
 }
 
 /// The names of the builder directives on arguments.
-pub(crate) const ARG_BUILDERS: [&str; 16] = [
+pub(crate) const ARG_BUILDERS: [&str; 21] = [
     "eq",
     "neq",
     "in",
@@ -434,6 +555,11 @@ pub(crate) const ARG_BUILDERS: [&str; 16] = [
     "scope",
     "search",
     "orderBy",
+    "trashed",
+    "withoutGlobalScopes",
+    "whereConditions",
+    "whereHasConditions",
+    "builder",
 ];
 
 /// Whether any argument (or nested input field) carries a builder directive.
@@ -599,6 +725,36 @@ pub(crate) fn builder_args(
                 "like" => {
                     if let Some(condition) = like_condition(column, directive.string("template"), value) {
                         out.conditions.push(condition);
+                    }
+                }
+                "trashed" => {
+                    out.trashed = match value.as_str() {
+                        Some("ONLY" | "only") => Some(Trashed::Only),
+                        Some("WITH" | "with") => Some(Trashed::With),
+                        Some("WITHOUT" | "without") => Some(Trashed::Without),
+                        _ => out.trashed,
+                    };
+                }
+                "withoutGlobalScopes" => {
+                    if value.as_bool() == Some(true) {
+                        out.without_scopes
+                            .extend(directive.strings("names").unwrap_or_default());
+                    }
+                }
+                "whereConditions" => {
+                    if !value.is_null() {
+                        out.where_conditions.push((value.clone(), None));
+                    }
+                }
+                "whereHasConditions" => {
+                    if !value.is_null() {
+                        let relation = directive.string("relation").unwrap_or(&def.name).to_owned();
+                        out.where_conditions.push((value.clone(), Some(relation)));
+                    }
+                }
+                "builder" => {
+                    if let Some(method) = directive.string("method") {
+                        out.builder_methods.push((method.to_owned(), value.clone()));
                     }
                 }
                 "limit" => {

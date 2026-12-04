@@ -260,7 +260,7 @@ fn build_error(sdl: &str) -> String {
 #[test]
 fn rejects_invalid_schemas_with_clear_messages() {
     assert!(build_error("type Query { a: String @nope }").contains("No directive found for `nope`"));
-    assert!(build_error("type Query { a: String @cache }").contains("not supported"));
+    assert!(build_error("type Query { a: String @async }").contains("not supported"));
     assert!(build_error("type Query { a: String @field(resolver: \"Missing\") }").contains("no resolver [Missing]"));
     assert!(build_error("type Query { a: Missing }").contains("[Missing]"));
     assert!(build_error("type Query { a: String @eq }").contains("needs a `key`"));
@@ -288,6 +288,20 @@ fn loads_imports_relative_to_the_schema_file() {
             .resolver("Ping", |_| async { Ok(json!(null)) })
             .method("User", "shout", |_, _| Ok(json!(null)))
             .scalar("Email", |_| true)
+            .method("User", "postTitles", |_, _| Ok(json!(null)))
+            .method("User", "postsTotal", |_, _| Ok(json!(null)))
+            .resolver("Counter", |_| async { Ok(json!(null)) })
+            .resolver("EchoFile", |_| async { Ok(json!(null)) })
+            .resolver("AllNamed", |_| async { Ok(json!(null)) })
+            .resolver("SearchAll", |_| async { Ok(json!(null)) })
+            .type_resolver("NamedResolver", |_| None)
+            .type_resolver("SearchResultType", |_| None)
+            .complexity("Ten", |_, _| 10)
+            .builder_method("minVotes", |_, _| {})
+            .builder_method("orderById", |_, _| {})
+            .validator("ValidatedInputValidator", |_| Vec::new())
+            .validator("FieldValidator", |_| Vec::new())
+            .event("PostCreated", |_, _| async { Ok(()) })
             .scope("Post", "published", |_, _| {})
             .scope("Post", "status", |_, _| {})
             .builder("MinVotes", |_, _| {})

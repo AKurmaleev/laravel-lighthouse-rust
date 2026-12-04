@@ -12,7 +12,7 @@ use serde_json::{Map, Value as Json};
 
 use crate::datasource::{DataSource, Mutation, MutationOutput, Row};
 use crate::error::{Error, Result};
-use crate::query::{Aggregate, Condition, DatePart, Operator, QuerySpec, TextPosition};
+use crate::query::{Aggregate, Condition, DatePart, Operator, QuerySpec, TextPosition, Trashed};
 use crate::rules::{FieldRules, RuleSpec, ValueKind};
 
 /// A row decoded without a struct: every column becomes a JSON value.
@@ -99,7 +99,43 @@ fn binds(values: &[Json]) -> Vec<db::Value<'static>> {
     values.iter().map(bind).collect()
 }
 
-fn to_condition(condition: &Condition) -> db::Condition {
+/// What the data source knows about a table.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct TableInfo {
+    pub(crate) created_at: Option<String>,
+    pub(crate) updated_at: Option<String>,
+    pub(crate) deleted_at: Option<String>,
+}
+
+type Tables = HashMap<String, TableInfo>;
+
+fn compare(expr: db::Expr, operator: Operator, value: db::Value<'static>) -> db::Condition {
+    match operator {
+        Operator::Eq => expr.eq(value),
+        Operator::Ne => expr.ne(value),
+        Operator::Lt => expr.lt(value),
+        Operator::Le => expr.le(value),
+        Operator::Gt => expr.gt(value),
+        Operator::Ge => expr.ge(value),
+        Operator::Like => expr.like(value),
+        Operator::NotLike => !expr.like(value),
+    }
+}
+
+/// Whether a count of zero satisfies `count <op> amount`.
+fn zero_satisfies(operator: Operator, amount: i64) -> bool {
+    match operator {
+        Operator::Eq => amount == 0,
+        Operator::Ne => amount != 0,
+        Operator::Lt => 0 < amount,
+        Operator::Le => 0 <= amount,
+        Operator::Gt => 0 > amount,
+        Operator::Ge => 0 >= amount,
+        Operator::Like | Operator::NotLike => false,
+    }
+}
+
+fn to_condition(condition: &Condition, tables: &Tables) -> db::Condition {
     match condition {
         Condition::Compare {
             column,
@@ -120,14 +156,7 @@ fn to_condition(condition: &Condition) -> db::Condition {
             match (operator, value) {
                 (Operator::Eq, Json::Null) => expr.is_null(),
                 (Operator::Ne, Json::Null) => expr.is_not_null(),
-                (Operator::Eq, value) => expr.eq(bind(value)),
-                (Operator::Ne, value) => expr.ne(bind(value)),
-                (Operator::Lt, value) => expr.lt(bind(value)),
-                (Operator::Le, value) => expr.le(bind(value)),
-                (Operator::Gt, value) => expr.gt(bind(value)),
-                (Operator::Ge, value) => expr.ge(bind(value)),
-                (Operator::Like, value) => expr.like(bind(value)),
-                (Operator::NotLike, value) => !expr.like(bind(value)),
+                (operator, value) => compare(expr, *operator, bind(value)),
             }
         }
         Condition::In { column, values, negate } => {
@@ -173,18 +202,61 @@ fn to_condition(condition: &Condition) -> db::Condition {
             ),
             other => col(column).json_contains(bind(other)),
         },
-        Condition::All(conditions) => db::all(conditions.iter().map(to_condition).collect::<Vec<_>>()),
-        Condition::Any(conditions) => db::any(conditions.iter().map(to_condition).collect::<Vec<_>>()),
-        Condition::Not(inner) => !to_condition(inner),
+        Condition::JsonHasKey { column } => col(column).json_has_key(),
+        Condition::JsonLength {
+            column,
+            operator,
+            value,
+        } => compare(col(column).json_length(), *operator, bind(value)),
+        Condition::Has(has) => {
+            let related = builder(&has.related, tables, false);
+            let (subquery, group) = match &has.pivot {
+                None => (related.select([has.foreign.as_str()]), has.foreign.as_str()),
+                Some(pivot) => {
+                    let keys = related.select([pivot.related_key.as_str()]);
+                    let pivot_query = builder(&pivot.query, tables, false)
+                        .filter(col(&pivot.related_pivot_key).is_in(keys))
+                        .select([pivot.foreign_pivot_key.as_str()]);
+                    (pivot_query, pivot.foreign_pivot_key.as_str())
+                }
+            };
+            let counted = compare(col("*").count(), has.operator, db::Value::BigInteger(Some(has.amount)));
+            if zero_satisfies(has.operator, has.amount) {
+                col(&has.column).is_not_in(subquery.group_by([group]).having(!counted))
+            } else {
+                col(&has.column).is_in(subquery.group_by([group]).having(counted))
+            }
+        }
+        Condition::All(conditions) => db::all(
+            conditions
+                .iter()
+                .map(|item| to_condition(item, tables))
+                .collect::<Vec<_>>(),
+        ),
+        Condition::Any(conditions) => db::any(
+            conditions
+                .iter()
+                .map(|item| to_condition(item, tables))
+                .collect::<Vec<_>>(),
+        ),
+        Condition::Not(inner) => !to_condition(inner, tables),
     }
 }
 
-/// The query builder for a spec: conditions, and optionally ordering and paging.
-fn builder(spec: &QuerySpec, with_order: bool) -> Builder {
+/// The query builder for a spec: soft deletes, conditions, and optionally ordering and paging.
+fn builder(spec: &QuerySpec, tables: &Tables, with_order: bool) -> Builder {
     let mut query = db::table(spec.table.as_str());
 
+    if let Some(deleted_at) = tables.get(&spec.table).and_then(|info| info.deleted_at.as_deref()) {
+        query = match spec.trashed {
+            Trashed::Without => query.filter(col(deleted_at).is_null()),
+            Trashed::Only => query.filter(col(deleted_at).is_not_null()),
+            Trashed::With => query,
+        };
+    }
+
     for item in &spec.conditions {
-        query = query.filter(to_condition(item));
+        query = query.filter(to_condition(item, tables));
     }
 
     if with_order {
@@ -209,22 +281,35 @@ fn builder(spec: &QuerySpec, with_order: bool) -> Builder {
     query
 }
 
-/// The timestamp columns a table has.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct Timestamps {
-    pub(crate) created_at: Option<String>,
-    pub(crate) updated_at: Option<String>,
+/// The tables a query and its `has` conditions touch.
+fn tables_of(spec: &QuerySpec, out: &mut Vec<String>) {
+    fn walk(condition: &Condition, out: &mut Vec<String>) {
+        match condition {
+            Condition::Has(has) => {
+                tables_of(&has.related, out);
+                if let Some(pivot) = &has.pivot {
+                    tables_of(&pivot.query, out);
+                }
+            }
+            Condition::All(items) | Condition::Any(items) => items.iter().for_each(|item| walk(item, out)),
+            Condition::Not(inner) => walk(inner, out),
+            _ => {}
+        }
+    }
+
+    out.push(spec.table.clone());
+    spec.conditions.iter().for_each(|condition| walk(condition, out));
 }
 
 /// The data source behind the `/graphql` route.
 pub(crate) struct LaravelSource {
-    known: HashMap<String, Timestamps>,
-    discovered: Mutex<HashMap<String, Timestamps>>,
+    known: Tables,
+    discovered: Mutex<Tables>,
     transactional: bool,
 }
 
 impl LaravelSource {
-    pub(crate) fn new(known: HashMap<String, Timestamps>, transactional: bool) -> Self {
+    pub(crate) fn new(known: Tables, transactional: bool) -> Self {
         Self {
             known,
             discovered: Mutex::new(HashMap::new()),
@@ -232,28 +317,57 @@ impl LaravelSource {
         }
     }
 
-    async fn timestamps(&self, table: &str) -> Result<Timestamps> {
-        if let Some(known) = self.known.get(table) {
-            return Ok(known.clone());
+    fn cached(&self, table: &str) -> Option<TableInfo> {
+        self.known
+            .get(table)
+            .cloned()
+            .or_else(|| self.discovered.lock().ok().and_then(|cache| cache.get(table).cloned()))
+    }
+
+    /// Read a table's columns once. A table that cannot be inspected counts as plain.
+    async fn info(&self, table: &str) -> TableInfo {
+        if let Some(found) = self.cached(table) {
+            return found;
         }
 
-        if let Some(found) = self.discovered.lock().ok().and_then(|cache| cache.get(table).cloned()) {
-            return Ok(found);
-        }
-
-        let connection = db::default_connection().map_err(internal)?;
-        let columns = connection.schema().columns(table).await.map_err(internal)?;
-        let has = |name: &str| columns.iter().any(|column| column.name == name);
-        let found = Timestamps {
-            created_at: has("created_at").then(|| "created_at".to_owned()),
-            updated_at: has("updated_at").then(|| "updated_at".to_owned()),
+        let columns = match db::default_connection() {
+            Ok(connection) => connection.schema().columns(table).await.unwrap_or_default(),
+            Err(_) => Vec::new(),
+        };
+        let has = |name: &str| {
+            columns
+                .iter()
+                .any(|column| column.name == name)
+                .then(|| name.to_owned())
+        };
+        let found = TableInfo {
+            created_at: has("created_at"),
+            updated_at: has("updated_at"),
+            deleted_at: has("deleted_at"),
         };
 
         if let Ok(mut cache) = self.discovered.lock() {
             cache.insert(table.to_owned(), found.clone());
         }
 
-        Ok(found)
+        found
+    }
+
+    /// The table information for every table of these queries.
+    async fn tables(&self, specs: &[&QuerySpec]) -> Tables {
+        let mut names = Vec::new();
+        for spec in specs {
+            tables_of(spec, &mut names);
+        }
+
+        let mut tables = HashMap::new();
+        for name in names {
+            if let std::collections::hash_map::Entry::Vacant(entry) = tables.entry(name) {
+                let info = self.info(entry.key()).await;
+                entry.insert(info);
+            }
+        }
+        tables
     }
 }
 
@@ -271,8 +385,8 @@ async fn find(table: &str, key: &str, id: &Json) -> ::laravel::Result<Option<Row
     Ok(row.map(|row| row.0))
 }
 
-async fn create(table: &str, key: &str, mut row: Row, stamps: &Timestamps) -> ::laravel::Result<Option<Row>> {
-    for column in [&stamps.created_at, &stamps.updated_at].into_iter().flatten() {
+async fn create(table: &str, key: &str, mut row: Row, info: &TableInfo) -> ::laravel::Result<Option<Row>> {
+    for column in [&info.created_at, &info.updated_at].into_iter().flatten() {
         row.entry(column.clone()).or_insert_with(now);
     }
 
@@ -288,19 +402,19 @@ async fn create(table: &str, key: &str, mut row: Row, stamps: &Timestamps) -> ::
     }
 }
 
-async fn update(
-    table: &str,
-    key: &str,
-    id: &Json,
-    mut row: Row,
-    stamps: &Timestamps,
-) -> ::laravel::Result<Option<Row>> {
-    if find(table, key, id).await?.is_none() {
+async fn update(table: &str, key: &str, id: &Json, mut row: Row, info: &TableInfo) -> ::laravel::Result<Option<Row>> {
+    let existing = find(table, key, id).await?;
+    let trashed = existing.as_ref().is_some_and(|existing| {
+        info.deleted_at
+            .as_ref()
+            .is_some_and(|column| existing.get(column).is_some_and(|value| !value.is_null()))
+    });
+    if existing.is_none() || trashed {
         return Ok(None);
     }
 
     row.remove(key);
-    if let Some(column) = &stamps.updated_at {
+    if let Some(column) = &info.updated_at {
         row.entry(column.clone()).or_insert_with(now);
     }
 
@@ -314,27 +428,24 @@ async fn update(
     find(table, key, id).await
 }
 
-async fn run(mutation: &Mutation, stamps: &HashMap<String, Timestamps>) -> ::laravel::Result<MutationOutput> {
-    let empty = Timestamps::default();
+async fn run(mutation: &Mutation, tables: &Tables) -> ::laravel::Result<MutationOutput> {
+    let empty = TableInfo::default();
+    let info = |table: &str| tables.get(table).unwrap_or(&empty).clone();
 
     match mutation {
-        Mutation::Create { table, key, values } => {
-            let stamps = stamps.get(table).unwrap_or(&empty);
-            Ok(MutationOutput::One(create(table, key, values.clone(), stamps).await?))
-        }
-        Mutation::Update { table, key, id, values } => {
-            let stamps = stamps.get(table).unwrap_or(&empty);
-            Ok(MutationOutput::One(
-                update(table, key, id, values.clone(), stamps).await?,
-            ))
-        }
+        Mutation::Create { table, key, values } => Ok(MutationOutput::One(
+            create(table, key, values.clone(), &info(table)).await?,
+        )),
+        Mutation::Update { table, key, id, values } => Ok(MutationOutput::One(
+            update(table, key, id, values.clone(), &info(table)).await?,
+        )),
         Mutation::Upsert {
             table,
             key,
             identifying,
             values,
         } => {
-            let stamps = stamps.get(table).unwrap_or(&empty);
+            let table_info = info(table);
             let columns: Vec<&String> = if identifying.is_empty() {
                 vec![key]
             } else {
@@ -357,17 +468,67 @@ async fn run(mutation: &Mutation, stamps: &HashMap<String, Timestamps>) -> ::lar
 
             match existing.and_then(|row| row.get(key).cloned()) {
                 Some(id) => Ok(MutationOutput::One(
-                    update(table, key, &id, values.clone(), stamps).await?,
+                    update(table, key, &id, values.clone(), &table_info).await?,
                 )),
-                None => Ok(MutationOutput::One(create(table, key, values.clone(), stamps).await?)),
+                None => Ok(MutationOutput::One(
+                    create(table, key, values.clone(), &table_info).await?,
+                )),
             }
         }
-        Mutation::Delete { query } => {
-            let rows: Vec<DynRow> = builder(query, true).get().await?;
+        Mutation::Delete { query, force } => {
+            let rows: Vec<DynRow> = builder(query, tables, true).get().await?;
             if !rows.is_empty() {
-                builder(query, false).delete().await?;
+                let soft = info(&query.table).deleted_at.filter(|_| !force);
+                match soft {
+                    Some(column) => {
+                        let stamp = now();
+                        builder(query, tables, false)
+                            .update(Values::new().set(column.as_str(), bind(&stamp)))
+                            .await?;
+                        return Ok(MutationOutput::Many(
+                            rows.into_iter()
+                                .map(|row| {
+                                    let mut row = row.0;
+                                    row.insert(column.clone(), stamp.clone());
+                                    row
+                                })
+                                .collect(),
+                        ));
+                    }
+                    None => {
+                        builder(query, tables, false).delete().await?;
+                    }
+                }
             }
             Ok(MutationOutput::Many(rows.into_iter().map(|row| row.0).collect()))
+        }
+        Mutation::Restore { query } => {
+            let Some(column) = info(&query.table).deleted_at else {
+                return Ok(MutationOutput::Many(Vec::new()));
+            };
+            let rows: Vec<DynRow> = builder(query, tables, true).get().await?;
+            if !rows.is_empty() {
+                builder(query, tables, false)
+                    .update(Values::new().set(column.as_str(), db::Value::Text(None)))
+                    .await?;
+            }
+            Ok(MutationOutput::Many(
+                rows.into_iter()
+                    .map(|row| {
+                        let mut row = row.0;
+                        row.insert(column.clone(), Json::Null);
+                        row
+                    })
+                    .collect(),
+            ))
+        }
+        Mutation::Insert { table, values: row } => {
+            let affected = db::table(table.as_str()).insert(values(row)).await?;
+            Ok(MutationOutput::Affected(affected))
+        }
+        Mutation::UpdateWhere { query, values: row } => {
+            let affected = builder(query, tables, false).update(values(row)).await?;
+            Ok(MutationOutput::Affected(affected))
         }
     }
 }
@@ -384,10 +545,16 @@ fn aggregate_expr(function: Aggregate, column: &str) -> db::Expr {
     }
 }
 
+/// An error that rolls the transaction back and carries the resolver's error out of it.
+#[derive(Debug, thiserror::Error)]
+#[error("lighthouse: the mutation failed")]
+struct Rollback;
+
 impl DataSource for LaravelSource {
     fn select(&self, query: QuerySpec) -> BoxFuture<'_, Result<Vec<Row>>> {
         Box::pin(async move {
-            let rows: Vec<DynRow> = builder(&query, true).get().await.map_err(internal)?;
+            let tables = self.tables(&[&query]).await;
+            let rows: Vec<DynRow> = builder(&query, &tables, true).get().await.map_err(internal)?;
             Ok(rows.into_iter().map(|row| row.0).collect())
         })
     }
@@ -400,7 +567,8 @@ impl DataSource for LaravelSource {
         group_by: Option<String>,
     ) -> BoxFuture<'_, Result<Vec<(Json, Json)>>> {
         Box::pin(async move {
-            let base = builder(&query, false);
+            let tables = self.tables(&[&query]).await;
+            let base = builder(&query, &tables, false);
             let expr = aggregate_expr(function, &column).alias("lighthouse_aggregate");
 
             let rows: Vec<DynRow> = match &group_by {
@@ -429,35 +597,115 @@ impl DataSource for LaravelSource {
 
     fn mutate(&self, mutations: Vec<Mutation>) -> BoxFuture<'_, Result<Vec<MutationOutput>>> {
         Box::pin(async move {
-            // Read the table columns before the transaction holds the connection.
-            let mut stamps = HashMap::new();
+            let mut specs: Vec<QuerySpec> = Vec::new();
             for mutation in &mutations {
-                let table = match mutation {
+                specs.push(match mutation {
                     Mutation::Create { table, .. }
                     | Mutation::Update { table, .. }
-                    | Mutation::Upsert { table, .. } => table,
-                    Mutation::Delete { .. } => continue,
-                };
-                if !stamps.contains_key(table) {
-                    stamps.insert(table.clone(), self.timestamps(table).await?);
-                }
+                    | Mutation::Upsert { table, .. }
+                    | Mutation::Insert { table, .. } => QuerySpec::table(table.clone()),
+                    Mutation::Delete { query, .. }
+                    | Mutation::Restore { query }
+                    | Mutation::UpdateWhere { query, .. } => query.clone(),
+                });
             }
+            let tables = self.tables(&specs.iter().collect::<Vec<_>>()).await;
 
-            let stamps = &stamps;
+            let tables = &tables;
             let mutations = &mutations;
             let work = async move || {
                 let mut outputs = Vec::with_capacity(mutations.len());
                 for mutation in mutations {
-                    outputs.push(run(mutation, stamps).await?);
+                    outputs.push(run(mutation, tables).await?);
                 }
                 Ok::<_, ::laravel::Error>(outputs)
             };
 
-            if self.transactional {
+            if self.transactional && mutations.len() > 1 {
                 db::transaction(async |_| work().await).await.map_err(internal)
             } else {
                 work().await.map_err(internal)
             }
+        })
+    }
+
+    fn transaction<'a>(&'a self, work: BoxFuture<'a, Result<Json>>) -> BoxFuture<'a, Result<Json>> {
+        Box::pin(async move {
+            if !self.transactional {
+                return work.await;
+            }
+
+            let failure: Mutex<Option<Error>> = Mutex::new(None);
+            let outcome = db::transaction(async |_| match work.await {
+                Ok(value) => Ok(value),
+                Err(error) => {
+                    if let Ok(mut slot) = failure.lock() {
+                        *slot = Some(error);
+                    }
+                    Err(::laravel::Error::msg(Rollback.to_string()))
+                }
+            })
+            .await;
+
+            match outcome {
+                Ok(value) => Ok(value),
+                Err(error) => Err(failure
+                    .lock()
+                    .ok()
+                    .and_then(|mut slot| slot.take())
+                    .unwrap_or_else(|| internal(error))),
+            }
+        })
+    }
+
+    fn prepare(&self, tables: Vec<String>) -> BoxFuture<'_, Result<()>> {
+        Box::pin(async move {
+            for table in tables {
+                self.info(&table).await;
+            }
+            Ok(())
+        })
+    }
+
+    fn cache_get(&self, key: String) -> BoxFuture<'_, Result<Option<Json>>> {
+        Box::pin(async move { ::laravel::cache::get::<Json>(&key).await.map_err(internal) })
+    }
+
+    fn cache_put(&self, key: String, value: Json, ttl: Option<Duration>) -> BoxFuture<'_, Result<()>> {
+        Box::pin(async move {
+            let ttl = ttl.unwrap_or(Duration::from_secs(60 * 60 * 24 * 365));
+            let span = jiff::SignedDuration::try_from(ttl).map_err(internal)?;
+            ::laravel::cache::put(&key, value, span).await.map_err(internal)
+        })
+    }
+
+    fn cache_increment(&self, key: String) -> BoxFuture<'_, Result<i64>> {
+        Box::pin(async move {
+            let span = jiff::SignedDuration::from_secs(60 * 60 * 24 * 365);
+            ::laravel::cache::increment_or_add(&key, 1, span)
+                .await
+                .map_err(internal)
+        })
+    }
+
+    fn store_upload(
+        &self,
+        upload: std::sync::Arc<dyn std::any::Any + Send + Sync>,
+        disk: Option<String>,
+        path: String,
+        public: bool,
+    ) -> BoxFuture<'_, Result<String>> {
+        let _ = public;
+        Box::pin(async move {
+            let file = upload
+                .downcast::<::laravel::http::UploadedFile>()
+                .map_err(|_| Error::internal("the upload is not a file"))?;
+            let pending = file.store(path);
+            let pending = match disk {
+                Some(disk) => pending.disk(disk),
+                None => pending,
+            };
+            pending.await.map_err(internal)
         })
     }
 

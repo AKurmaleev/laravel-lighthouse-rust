@@ -4,6 +4,40 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project follows
 [Semantic Versioning](https://semver.org/) (0.x releases may change the API between minor versions).
 
+## [0.2.0] - 2026-12-04
+
+### Added
+
+- Soft deletes: `@softDeletes` (adds the `trashed: Trashed` argument), `@trashed`, `@forceDelete` and `@restore`.
+  `@delete` soft deletes rows of tables with a `deleted_at` column, and every query hides soft-deleted rows.
+- Global scopes with `Lighthouse::global_scope` and `@withoutGlobalScopes(names: [...])`, which also turns off the
+  soft delete scope (`SoftDeletingScope`).
+- Relations: `@hasOneThrough` and `@hasManyThrough` (with the `through` model), `@morphTo`, `@morphOne`,
+  `@morphMany`, `@morphToMany` and `@morphedByMany`, all batched. `Lighthouse::morph_map` and registered models set
+  the morph type values.
+- Eager loading: `@with`, `@withCount` and `@lazyLoad`.
+- Condition trees: `@whereConditions` and `@whereHasConditions` with the generated inputs, `SQLOperator` and `Mixed`,
+  including `AND`, `OR`, `HAS` with amounts and the JSON operators.
+- Nested mutations: `create`, `connect`, `update`, `upsert`, `delete`, `disconnect`, `sync` and
+  `syncWithoutDetaching` on `belongsTo`, `hasOne`, `hasMany`, `belongsToMany` and the morph relations, `@nest`, and
+  `@create`, `@update`, `@upsert` and `@delete` as argument resolvers. Each mutation field runs in one transaction.
+- Abstract types: `@interface(resolveType:)` and `@union(resolveType:)` with `Lighthouse::type_resolver`, and member
+  types resolved from the model of a record.
+- Relay: `@node`, the `Node` interface, `Query.node(id:)` and `@globalId` on fields and arguments.
+- `@event` with `Lighthouse::event`, `@builder` with `Lighthouse::builder_method`, `@rulesForArray`, `@validator`
+  with `Lighthouse::validator`, `@namespaced` and `@complexity` with `Lighthouse::complexity`.
+- Caching: `@cache`, `@cacheKey` and `@clearCache` on the application cache, and `@cacheControl` for the
+  `Cache-Control` header.
+- File uploads: the GraphQL multipart request specification, the `Upload` scalar and `@upload`.
+
+### Changed
+
+- `LIGHTHOUSE_SECURITY_MAX_QUERY_COMPLEXITY` uses Lighthouse's complexity (paginated fields count their children
+  times `first`) and message: `Max query complexity should be N but got M.`
+- `@rules` on a list argument checks each item, as in Lighthouse; use `@rulesForArray` for the list itself.
+- The `DataSource` trait gains `transaction`, `prepare`, cache, upload and soft delete support (with defaults), and
+  `Mutation` gains `Restore`, `Insert` and `UpdateWhere`.
+
 ## [0.1.0] - 2026-12-03
 
 ### Added

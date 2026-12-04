@@ -164,7 +164,11 @@ async fn delete_by_where_key_and_by_id_list() {
         .await
         .assert_graphql_ok()
         .assert_json_path("data.deletePosts", json!([{ "id": "1" }, { "id": "2" }]));
-    app.assert_database_count("posts", 2).await;
+    // Posts soft delete: the rows stay, and queries no longer see them.
+    app.assert_database_count("posts", 4).await;
+    app.graphql("{ postsByKey(ids: [1, 2, 3, 4]) { id } }")
+        .await
+        .assert_json_path("data.postsByKey", json!([{ "id": "3" }, { "id": "4" }]));
 }
 
 #[laravel::test]

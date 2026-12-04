@@ -37,8 +37,11 @@ pub struct Pagination {
 /// [`SchemaError::Definition`] for an invalid pagination or ordering setup, or a reference to an unknown type.
 pub fn manipulate(document: &mut Document, settings: &Settings) -> Result<(), SchemaError> {
     apply_visibility(document, &settings.environment);
+    apply_soft_deletes(document);
+    apply_nodes(document);
     apply_pagination(document, settings)?;
     apply_order_by(document)?;
+    apply_where_conditions(document)?;
     check_references(document)
 }
 
@@ -322,7 +325,7 @@ fn apply_order_by(document: &mut Document) -> Result<(), SchemaError> {
 
                 if directive.has("relations") {
                     return Err(SchemaError::definition(format!(
-                        "@orderBy(relations: ...) on [{type_name}.{field_name}] is not supported by laravel-lighthouse 0.1."
+                        "@orderBy(relations: ...) on [{type_name}.{field_name}] is not supported by laravel-lighthouse yet."
                     )));
                 }
 
@@ -474,6 +477,353 @@ fn check_references(document: &Document) -> Result<(), SchemaError> {
             }
             _ => {}
         }
+    }
+
+    Ok(())
+}
+
+fn enum_type(name: &str, description: &str, values: &[(&str, Option<&str>, &str)]) -> TypeDef {
+    TypeDef {
+        name: name.to_owned(),
+        description: Some(description.to_owned()),
+        directives: Vec::new(),
+        kind: Kind::Enum {
+            values: values
+                .iter()
+                .map(|(value, internal, description)| EnumValueDef {
+                    name: (*value).to_owned(),
+                    description: Some((*description).to_owned()),
+                    directives: internal
+                        .map(|internal| vec![Directive::new("enum").arg("value", internal)])
+                        .unwrap_or_default(),
+                })
+                .collect(),
+        },
+    }
+}
+
+/// `@softDeletes` adds a `trashed: Trashed @trashed` argument and the `Trashed` enum.
+fn apply_soft_deletes(document: &mut Document) {
+    let mut used = false;
+
+    for ty in document.types.values_mut() {
+        let Some(fields) = ty.fields_mut() else { continue };
+        for field in fields.iter_mut() {
+            if field.has_directive("softDeletes") && field.arg("trashed").is_none() {
+                let mut trashed = InputValueDef::new("trashed", Ty::named("Trashed"));
+                trashed.description = Some("Allows to filter if trashed elements should be fetched.".to_owned());
+                trashed.directives.push(Directive::new("trashed"));
+                field.args.push(trashed);
+                used = true;
+            }
+            used |= field.args.iter().any(|arg| arg.has_directive("trashed"));
+        }
+    }
+
+    if used {
+        document.ensure(enum_type(
+            "Trashed",
+            "Specify if you want to include or exclude trashed results from a query.",
+            &[
+                ("ONLY", Some("only"), "Only return trashed results."),
+                ("WITH", Some("with"), "Return both trashed and non-trashed results."),
+                ("WITHOUT", Some("without"), "Only return non-trashed results."),
+            ],
+        ));
+    }
+}
+
+/// `@node` makes a type implement `Node` and adds `Query.node(id:)`.
+fn apply_nodes(document: &mut Document) {
+    let mut any = false;
+
+    for ty in document.types.values_mut() {
+        if ty.has_directive("node")
+            && let Kind::Object { implements, .. } = &mut ty.kind
+        {
+            if !implements.iter().any(|name| name == "Node") {
+                implements.push("Node".to_owned());
+            }
+            any = true;
+        }
+    }
+
+    if !any {
+        return;
+    }
+
+    let mut id = FieldDef::new("id", Ty::named_nn("ID"));
+    id.description = Some("Global identifier that can be used to resolve any Node implementation.".to_owned());
+    document.ensure(TypeDef {
+        name: "Node".to_owned(),
+        description: Some("Any object implementing this type can be found by ID through `Query.node`.".to_owned()),
+        directives: Vec::new(),
+        kind: Kind::Interface {
+            implements: Vec::new(),
+            fields: vec![id],
+        },
+    });
+
+    if let Some(query) = document.types.get_mut("Query")
+        && let Some(fields) = query.fields_mut()
+        && !fields.iter().any(|field| field.name == "node")
+    {
+        let mut node = FieldDef::new("node", Ty::named("Node"));
+        node.args.push(InputValueDef::new("id", Ty::named_nn("ID")));
+        node.directives.push(Directive::new("lighthouseNodeField"));
+        fields.push(node);
+    }
+}
+
+fn condition_input(name: &str, description: &str, column_type: &str, relation: &str) -> TypeDef {
+    let mut column = InputValueDef::new("column", Ty::named(column_type));
+    column.description = Some("The column that is used for the condition.".to_owned());
+    let mut operator = InputValueDef::new("operator", Ty::named("SQLOperator"));
+    operator.description = Some("The operator that is used for the condition.".to_owned());
+    operator.default = Some(async_graphql::Value::Enum(async_graphql::Name::new("EQ")));
+    let mut value = InputValueDef::new("value", Ty::named("Mixed"));
+    value.description = Some("The value that is used for the condition.".to_owned());
+    let mut and = InputValueDef::new("AND", Ty::List(Box::new(Ty::named_nn(name))));
+    and.description = Some("A set of conditions that requires all conditions to match.".to_owned());
+    let mut or = InputValueDef::new("OR", Ty::List(Box::new(Ty::named_nn(name))));
+    or.description = Some("A set of conditions that requires at least one condition to match.".to_owned());
+    let mut has = InputValueDef::new("HAS", Ty::named(relation));
+    has.description =
+        Some("Check whether a relation exists. Extra conditions or a minimum amount can be applied.".to_owned());
+
+    TypeDef {
+        name: name.to_owned(),
+        description: Some(description.to_owned()),
+        directives: Vec::new(),
+        kind: Kind::Input {
+            fields: vec![column, operator, value, and, or, has],
+        },
+    }
+}
+
+fn has_relation_input(name: &str, description: &str, condition: &str) -> TypeDef {
+    let mut relation = InputValueDef::new("relation", Ty::named_nn("String"));
+    relation.description = Some("The relation that is checked.".to_owned());
+    let mut operator = InputValueDef::new("operator", Ty::named("SQLOperator"));
+    operator.description = Some("The comparison operator to test against the amount.".to_owned());
+    operator.default = Some(async_graphql::Value::Enum(async_graphql::Name::new("GTE")));
+    let mut amount = InputValueDef::new("amount", Ty::named("Int"));
+    amount.description = Some("The amount to test.".to_owned());
+    amount.default = Some(async_graphql::Value::from(1));
+    let mut condition_field = InputValueDef::new("condition", Ty::named(condition));
+    condition_field.description = Some("Additional condition logic.".to_owned());
+
+    TypeDef {
+        name: name.to_owned(),
+        description: Some(description.to_owned()),
+        directives: Vec::new(),
+        kind: Kind::Input {
+            fields: vec![relation, operator, amount, condition_field],
+        },
+    }
+}
+
+/// The inputs, operator enum and scalar of the condition types named after `name`.
+fn condition_types(name: &str, column_type: &str, description: &str) -> Vec<TypeDef> {
+    let relation = format!("{name}Relation");
+    let condition = format!("{name}HasCondition");
+
+    vec![
+        condition_input(name, description, column_type, &relation),
+        condition_input(
+            &condition,
+            "Dynamic WHERE conditions for HAS conditions.",
+            column_type,
+            &relation,
+        ),
+        has_relation_input(
+            &relation,
+            "Dynamic HAS conditions for WHERE condition queries.",
+            &condition,
+        ),
+    ]
+}
+
+fn sql_operator() -> TypeDef {
+    enum_type(
+        "SQLOperator",
+        "The available SQL operators that are used to filter query results.",
+        &[
+            ("EQ", Some("="), "Equal operator (`=`)"),
+            ("NEQ", Some("!="), "Not equal operator (`!=`)"),
+            ("GT", Some(">"), "Greater than operator (`>`)"),
+            ("GTE", Some(">="), "Greater than or equal operator (`>=`)"),
+            ("LT", Some("<"), "Less than operator (`<`)"),
+            ("LTE", Some("<="), "Less than or equal operator (`<=`)"),
+            ("LIKE", Some("LIKE"), "Simple pattern matching (`LIKE`)"),
+            (
+                "NOT_LIKE",
+                Some("NOT LIKE"),
+                "Negation of simple pattern matching (`NOT LIKE`)",
+            ),
+            ("IN", Some("In"), "Whether a value is within a set of values (`IN`)"),
+            (
+                "NOT_IN",
+                Some("NotIn"),
+                "Whether a value is not within a set of values (`NOT IN`)",
+            ),
+            (
+                "BETWEEN",
+                Some("Between"),
+                "Whether a value is within a range of values (`BETWEEN`)",
+            ),
+            (
+                "NOT_BETWEEN",
+                Some("NotBetween"),
+                "Whether a value is not within a range of values (`NOT BETWEEN`)",
+            ),
+            ("IS_NULL", Some("Null"), "Whether a value is null (`IS NULL`)"),
+            (
+                "IS_NOT_NULL",
+                Some("NotNull"),
+                "Whether a value is not null (`IS NOT NULL`)",
+            ),
+            (
+                "JSON_CONTAINS_KEY",
+                Some("JsonContainsKey"),
+                "Whether the JSON path given in `column` exists.",
+            ),
+            (
+                "JSON_DOESNT_CONTAIN_KEY",
+                Some("JsonDoesntContainKey"),
+                "Whether the JSON path given in `column` does not exist.",
+            ),
+            ("JSON_CONTAINS", Some("JsonContains"), "Whether a value is in the JSON."),
+            (
+                "JSON_DOESNT_CONTAIN",
+                Some("JsonDoesntContain"),
+                "Whether a value is not in the JSON.",
+            ),
+            (
+                "JSON_LENGTH_EQ",
+                Some("JsonLengthEq"),
+                "Whether the length of the JSON array equals the value.",
+            ),
+            (
+                "JSON_LENGTH_NEQ",
+                Some("JsonLengthNeq"),
+                "Whether the length of the JSON array does not equal the value.",
+            ),
+            (
+                "JSON_LENGTH_LT",
+                Some("JsonLengthLt"),
+                "Whether the length of the JSON array is less than the value.",
+            ),
+            (
+                "JSON_LENGTH_GT",
+                Some("JsonLengthGt"),
+                "Whether the length of the JSON array is greater than the value.",
+            ),
+            (
+                "JSON_LENGTH_LTE",
+                Some("JsonLengthLte"),
+                "Whether the length of the JSON array is less than or equal to the value.",
+            ),
+            (
+                "JSON_LENGTH_GTE",
+                Some("JsonLengthGte"),
+                "Whether the length of the JSON array is greater than or equal to the value.",
+            ),
+        ],
+    )
+}
+
+/// `@whereConditions` and `@whereHasConditions` generate their condition inputs, like Lighthouse.
+fn apply_where_conditions(document: &mut Document) -> Result<(), SchemaError> {
+    let mut generated = Vec::new();
+
+    for ty in document.types.values_mut() {
+        let type_name = ty.name.clone();
+        let Some(fields) = ty.fields_mut() else { continue };
+
+        for field in fields.iter_mut() {
+            let field_name = field.name.clone();
+
+            for arg in &mut field.args {
+                let Some(directive) = arg
+                    .directive("whereConditions")
+                    .or_else(|| arg.directive("whereHasConditions"))
+                    .cloned()
+                else {
+                    continue;
+                };
+
+                let suffix = if directive.name == "whereConditions" {
+                    "WhereConditions"
+                } else {
+                    "WhereHasConditions"
+                };
+                let prefix = format!("{}{}{}", studly(&type_name), studly(&field_name), studly(&arg.name));
+                let column_type = if let Some(columns) = directive.strings("columns") {
+                    let enum_name = format!("{prefix}Column");
+                    generated.push(TypeDef {
+                        name: enum_name.clone(),
+                        description: Some(format!(
+                            "Allowed column names for {type_name}.{field_name}.{}.",
+                            arg.name
+                        )),
+                        directives: Vec::new(),
+                        kind: Kind::Enum {
+                            values: columns
+                                .iter()
+                                .map(|column| EnumValueDef {
+                                    name: enum_value_name(column),
+                                    description: None,
+                                    directives: vec![Directive::new("enum").arg("value", column.as_str())],
+                                })
+                                .collect(),
+                        },
+                    });
+                    Some(enum_name)
+                } else {
+                    directive.string("columnsEnum").map(str::to_owned)
+                };
+
+                let name = match column_type {
+                    Some(column_type) => {
+                        let name = format!("{prefix}{suffix}");
+                        generated.extend(condition_types(
+                            &name,
+                            &column_type,
+                            &format!(
+                                "Dynamic WHERE conditions for the `{}` argument of the query `{field_name}`.",
+                                arg.name
+                            ),
+                        ));
+                        name
+                    }
+                    None => {
+                        generated.extend(condition_types(
+                            "WhereConditions",
+                            "String",
+                            "Dynamic WHERE conditions for queries.",
+                        ));
+                        "WhereConditions".to_owned()
+                    }
+                };
+
+                arg.ty = Ty::named(name);
+                generated.push(sql_operator());
+                generated.push(TypeDef {
+                    name: "Mixed".to_owned(),
+                    description: Some(
+                        "Loose type that allows any value. Be careful when passing in large `Int` or `Float` literals."
+                            .to_owned(),
+                    ),
+                    directives: Vec::new(),
+                    kind: Kind::Scalar,
+                });
+            }
+        }
+    }
+
+    for ty in generated {
+        document.ensure(ty);
     }
 
     Ok(())

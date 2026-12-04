@@ -1,0 +1,168 @@
+scalar Upload @scalar(class: "Nuwave\\Lighthouse\\Schema\\Types\\Scalars\\Upload")
+
+interface Named @interface(resolveType: "NamedResolver") {
+    name: String!
+}
+
+union Commentable = Post | User
+
+union SearchResult @union(resolveType: "SearchResultType") = Post | User
+
+type Country implements Named @node {
+    id: ID! @globalId
+    name: String! @cacheKey
+    cachedUserCount: Int! @count(relation: "users") @cache
+    users: [User!]! @hasMany
+    posts: [Post!]! @hasManyThrough(through: "User")
+    latestPost: Post @hasOneThrough(relation: "posts", through: "User")
+    postsCount: Int! @count(relation: "posts")
+}
+
+type Comment {
+    id: ID!
+    body: String!
+    commentable: Commentable @morphTo
+}
+
+type Image {
+    id: ID!
+    url: String!
+}
+
+type Tag implements Named {
+    id: ID!
+    name: String!
+    posts: [Post!]! @morphedByMany(morphName: "taggable")
+}
+
+type AdminQueries {
+    userCount: Int! @count(model: "User")
+    countries: [Country!]! @all
+}
+
+extend type Post {
+    comments: [Comment!]! @morphMany
+    image: Image @morphOne
+    tags: [Tag!]! @morphToMany(morphName: "taggable")
+    commentsCount: Int! @count(relation: "comments")
+}
+
+extend type User {
+    postTitles: String! @method(name: "postTitles") @with(relation: "posts")
+    postsTotal: Int! @method(name: "postsTotal") @withCount(relation: "posts")
+    cachedShout: String! @method(name: "shout") @cache(maxAge: 60)
+}
+
+extend type Query {
+    myPosts: [Post!]! @all @whereAuth(relation: "author") @orderBy(column: "id")
+    trashedPosts: [Post!]! @all @softDeletes @orderBy(column: "id")
+    unscopedPosts(all: Boolean @withoutGlobalScopes(names: ["SoftDeletingScope"])): [Post!]! @all @orderBy(column: "id")
+    tagsAll(all: Boolean @withoutGlobalScopes(names: ["visible"])): [Tag!]! @all @orderBy(column: "id")
+    countries: [Country!]! @all @orderBy(column: "id")
+    comments: [Comment!]! @all @orderBy(column: "id")
+    usersWhere(where: _ @whereConditions(columns: ["id", "name"])): [User!]! @all @orderBy(column: "id")
+    usersAnyWhere(where: _ @whereConditions): [User!]! @all @orderBy(column: "id")
+    usersHaving(hasPost: _ @whereHasConditions(relation: "posts", columns: ["votes"])): [User!]! @all @orderBy(column: "id")
+    lazyUsers: [User!]! @all @lazyLoad(relations: ["posts"]) @orderBy(column: "id")
+    postsBuilt(min: Int @builder(method: "minVotes")): [Post!]! @all @builder(method: "orderById")
+    admin: AdminQueries! @namespaced
+    counter(name: String!): Int! @cache(maxAge: 60) @field(resolver: "Counter")
+    publicPosts: [Post!]! @all @cacheControl(maxAge: 60) @orderBy(column: "id")
+    privateMe: User @auth @cacheControl(maxAge: 30, scope: PRIVATE)
+    named: [Named!]! @field(resolver: "AllNamed")
+    searchAll: [SearchResult!]! @field(resolver: "SearchAll")
+    expensive: String @complexity(resolver: "Ten") @field(resolver: "Ping")
+    checkTags(tags: [String!] @rules(apply: ["min:3"]) @rulesForArray(apply: ["max:2"])): String @field(resolver: "Ping")
+    validated(input: ValidatedInput!): String @field(resolver: "Ping")
+    validatedField(email: String): String @validator(class: "FieldValidator") @field(resolver: "Ping")
+    countryByGlobalId(id: ID! @globalId(decode: ID) @eq): Country @find
+}
+
+extend type Mutation {
+    softDeletePost(id: ID! @whereKey): Post @delete
+    forceDeletePost(id: ID! @whereKey): Post @forceDelete
+    restorePost(id: ID! @whereKey): Post @restore
+    createPostNested(input: CreatePostNestedInput! @spread): Post! @create
+    updateUserNested(id: ID!, posts: UpdateUserPostsHasMany, roles: UserRolesBelongsToMany): User @update
+    createUserWithNest(name: String!, email: String!, password: String!, ops: UserNestedOps @nest): User! @create
+    createPostEvent(title: String!, user_id: ID!): Post! @create @event(dispatch: "PostCreated")
+    bumpCache: String @field(resolver: "Ping") @clearCache(type: "Query")
+    touchCountry(name: String!): String @field(resolver: "Ping") @clearCache(type: "Country", idSource: { argument: "name" })
+    renameUser(id: ID!, name: String): User @update @clearCache(type: "User", idSource: { argument: "id" })
+    uploadAvatar(file: Upload! @upload(disk: "local", path: "avatars")): String @field(resolver: "EchoFile")
+    commentOnPost(body: String!, commentable: CommentCommentableMorphTo): Comment! @create
+}
+
+input CommentCommentableMorphTo {
+    connect: CommentableConnect
+}
+
+input CommentableConnect {
+    type: String!
+    id: ID!
+}
+
+input CreatePostNestedInput {
+    title: String!
+    author: CreateUserBelongsTo
+    tags: PostTagsMorphToMany
+    comments: PostCommentsMorphMany
+}
+
+input CreateUserBelongsTo {
+    connect: ID
+    create: CreateUserInput
+}
+
+input PostTagsMorphToMany {
+    connect: [ID!]
+    create: [CreateTagInput!]
+}
+
+input CreateTagInput {
+    name: String!
+}
+
+input PostCommentsMorphMany {
+    create: [CreateCommentInput!]
+}
+
+input CreateCommentInput {
+    body: String!
+}
+
+input UpdateUserPostsHasMany {
+    create: [CreatePostSimpleInput!]
+    update: [UpdatePostSimpleInput!]
+    delete: [ID!]
+    connect: [ID!]
+    disconnect: [ID!]
+}
+
+input CreatePostSimpleInput {
+    title: String!
+}
+
+input UpdatePostSimpleInput {
+    id: ID!
+    title: String
+}
+
+input UserRolesBelongsToMany {
+    sync: [ID!]
+    connect: [ID!]
+    disconnect: [ID!]
+    create: [CreateRoleInput!]
+}
+
+input CreateRoleInput {
+    name: String!
+}
+
+input UserNestedOps {
+    newPosts: [CreatePostSimpleInput!] @create(relation: "posts")
+}
+
+input ValidatedInput @validator(class: "ValidatedInputValidator") {
+    email: String
+}

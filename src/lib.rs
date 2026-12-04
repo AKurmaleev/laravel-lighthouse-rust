@@ -39,3 +39,9 @@ pub use async_graphql::{Request, Response, Variables};
 pub use integration::{
     AssertsGraphQL, LighthouseConfig, LighthouseServer, LighthouseServiceProvider, MakesGraphQLRequests, graphql,
 };
+
+/// The key of the placeholder object that stands for an uploaded file in GraphQL variables.
+#[cfg(feature = "laravel")]
+pub(crate) const fn execution_upload_key() -> &'static str {
+    "__lighthouse_upload"
+}

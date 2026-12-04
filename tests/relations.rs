@@ -115,6 +115,8 @@ async fn relations_are_batched_instead_of_one_query_per_parent() {
     .await
     .unwrap();
 
+    // The first request reads the table columns once; count the queries of a warm request.
+    app.graphql("{ allUsers { id } }").await.assert_graphql_ok();
     counting.store(true, Ordering::SeqCst);
     app.graphql("{ allUsers { posts { author { roles { name } } } postsCount } }")
         .await

@@ -18,9 +18,18 @@ pub enum Location {
     EnumValue,
     /// On a scalar.
     Scalar,
+    /// On an interface.
+    Interface,
+    /// On a union.
+    Union,
+    /// On an input object type.
+    InputObject,
 }
 
-use Location::{Argument as A, EnumValue as V, Field as F, InputField as I, Object as O, Scalar as S};
+use Location::{
+    Argument as A, EnumValue as V, Field as F, InputField as I, InputObject as IO, Interface as IF, Object as O,
+    Scalar as S, Union as U,
+};
 
 /// A supported directive: name, locations and argument names.
 pub struct Spec {
@@ -98,13 +107,145 @@ pub const SUPPORTED: &[Spec] = &[
         &[],
     ),
     // Mutations.
-    spec("create", &[F], &["model"], &[]),
+    spec("create", &[F, A, I], &["model", "relation"], &[]),
     spec("createMany", &[F], &["model"], &[]),
-    spec("update", &[F], &["model"], &[]),
+    spec("update", &[F, A, I], &["model", "relation"], &[]),
     spec("updateMany", &[F], &["model"], &[]),
-    spec("upsert", &[F], &["model", "identifyingColumns"], &[]),
+    spec("upsert", &[F, A, I], &["model", "identifyingColumns", "relation"], &[]),
     spec("upsertMany", &[F], &["model", "identifyingColumns"], &[]),
-    spec("delete", &[F], &["model", "scopes"], &[]),
+    spec("delete", &[F, A, I], &["model", "scopes", "relation"], &[]),
+    spec("forceDelete", &[F], &["model", "scopes"], &[]),
+    spec("restore", &[F], &["model", "scopes"], &[]),
+    spec("softDeletes", &[F], &[], &[]),
+    spec("trashed", &[A, I], &[], &[]),
+    spec("withoutGlobalScopes", &[A, I], &["names"], &["names"]),
+    spec("nest", &[A, I], &[], &[]),
+    spec(
+        "hasManyThrough",
+        &[F],
+        &[
+            "relation",
+            "scopes",
+            "type",
+            "defaultCount",
+            "maxCount",
+            "through",
+            "firstKey",
+            "secondKey",
+            "localKey",
+            "secondLocalKey",
+        ],
+        &[],
+    ),
+    spec(
+        "hasOneThrough",
+        &[F],
+        &[
+            "relation",
+            "scopes",
+            "through",
+            "firstKey",
+            "secondKey",
+            "localKey",
+            "secondLocalKey",
+        ],
+        &[],
+    ),
+    spec(
+        "morphOne",
+        &[F],
+        &["relation", "scopes", "morphName", "morphType", "foreignKey", "localKey"],
+        &[],
+    ),
+    spec(
+        "morphMany",
+        &[F],
+        &[
+            "relation",
+            "scopes",
+            "type",
+            "defaultCount",
+            "maxCount",
+            "morphName",
+            "morphType",
+            "foreignKey",
+            "localKey",
+        ],
+        &[],
+    ),
+    spec("morphTo", &[F], &["relation", "scopes", "id", "type"], &[]),
+    spec(
+        "morphToMany",
+        &[F],
+        &[
+            "relation",
+            "scopes",
+            "type",
+            "defaultCount",
+            "maxCount",
+            "morphName",
+            "table",
+            "foreignPivotKey",
+            "relatedPivotKey",
+            "parentKey",
+            "relatedKey",
+        ],
+        &[],
+    ),
+    spec(
+        "morphedByMany",
+        &[F],
+        &[
+            "relation",
+            "scopes",
+            "type",
+            "defaultCount",
+            "maxCount",
+            "morphName",
+            "table",
+            "foreignPivotKey",
+            "relatedPivotKey",
+            "parentKey",
+            "relatedKey",
+        ],
+        &[],
+    ),
+    spec("with", &[F], &["relation", "scopes"], &["relation"]),
+    spec("withCount", &[F], &["relation", "scopes"], &["relation"]),
+    spec("lazyLoad", &[F], &["relations"], &["relations"]),
+    spec("whereConditions", &[A], &["columns", "columnsEnum", "handler"], &[]),
+    spec(
+        "whereHasConditions",
+        &[A],
+        &["relation", "columns", "columnsEnum", "handler"],
+        &[],
+    ),
+    spec("interface", &[IF], &["resolveType"], &[]),
+    spec("union", &[U], &["resolveType"], &[]),
+    spec("node", &[O], &["resolver", "model"], &[]),
+    spec("globalId", &[F, A, I], &["decode"], &[]),
+    spec("event", &[F], &["dispatch"], &["dispatch"]),
+    spec("builder", &[F, A, I], &["method", "value"], &["method"]),
+    spec(
+        "rulesForArray",
+        &[A, I],
+        &["apply", "attribute", "messages"],
+        &["apply"],
+    ),
+    spec("validator", &[F, IO], &["class"], &[]),
+    spec("namespaced", &[F], &[], &[]),
+    spec("whereAuth", &[F], &["relation", "guards"], &["relation"]),
+    spec("complexity", &[F], &["resolver"], &["resolver"]),
+    spec("cache", &[F], &["maxAge", "private"], &[]),
+    spec("cacheKey", &[F], &[], &[]),
+    spec("clearCache", &[F], &["type", "idSource", "field"], &["type"]),
+    spec(
+        "cacheControl",
+        &[F, O, IF, U],
+        &["maxAge", "scope", "inheritMaxAge"],
+        &[],
+    ),
+    spec("upload", &[A, I], &["disk", "path", "public"], &[]),
     // Custom resolvers.
     spec("field", &[F], &["resolver"], &["resolver"]),
     spec("method", &[F], &["name"], &[]),
@@ -234,48 +375,7 @@ const fn spec(
 }
 
 /// Lighthouse directives this crate does not implement yet; using one fails the schema with a clear message.
-pub const NOT_SUPPORTED: &[&str] = &[
-    "async",
-    "bind",
-    "broadcast",
-    "builder",
-    "cache",
-    "cacheControl",
-    "cacheKey",
-    "clearCache",
-    "complexity",
-    "event",
-    "feature",
-    "forceDelete",
-    "globalId",
-    "hasManyThrough",
-    "hasOneThrough",
-    "interface",
-    "lazyLoad",
-    "morphMany",
-    "morphOne",
-    "morphTo",
-    "morphToMany",
-    "morphedByMany",
-    "namespace",
-    "namespaced",
-    "nest",
-    "node",
-    "restore",
-    "rulesForArray",
-    "softDeletes",
-    "subscription",
-    "trashed",
-    "union",
-    "upload",
-    "validator",
-    "whereAuth",
-    "whereConditions",
-    "whereHasConditions",
-    "with",
-    "withCount",
-    "withoutGlobalScopes",
-];
+pub const NOT_SUPPORTED: &[&str] = &["async", "bind", "broadcast", "feature", "subscription"];
 
 /// The spec of a supported directive.
 #[must_use]
@@ -293,7 +393,7 @@ fn check(directive: &Directive, location: Location, place: &str, document: &Docu
     let Some(spec) = spec_of(&directive.name) else {
         if NOT_SUPPORTED.contains(&directive.name.as_str()) {
             return Err(SchemaError::definition(format!(
-                "The Lighthouse directive @{} on {place} is not supported by laravel-lighthouse 0.1.",
+                "The Lighthouse directive @{} on {place} is not supported by laravel-lighthouse yet.",
                 directive.name
             )));
         }
@@ -342,7 +442,10 @@ pub fn validate(document: &Document) -> Result<(), SchemaError> {
         let location = match ty.kind {
             Kind::Object { .. } => Location::Object,
             Kind::Scalar => Location::Scalar,
-            _ => Location::Object,
+            Kind::Interface { .. } => Location::Interface,
+            Kind::Union { .. } => Location::Union,
+            Kind::Input { .. } => Location::InputObject,
+            Kind::Enum { .. } => Location::Object,
         };
 
         for directive in ty.directives() {

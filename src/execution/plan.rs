@@ -5,10 +5,10 @@ use serde_json::Value as Json;
 use super::args::{has_builder_args, like_condition, parse_rules, where_condition};
 use super::value::to_json;
 use crate::error::SchemaError;
-use crate::naming::{singular, snake, table_for};
+use crate::naming::{plural, singular, snake, table_for};
 use crate::query::{Aggregate, Condition, Order};
 use crate::registry::{Lighthouse, ResolverFn};
-use crate::schema::{Directive, Document, FieldDef, HasDirectives, InputValueDef, Pagination, TypeDef};
+use crate::schema::{Directive, Document, FieldDef, HasDirectives, InputValueDef, Kind, Pagination, TypeDef};
 
 /// The model a type maps to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,16 +57,55 @@ pub(crate) enum RelationKind {
     HasOne,
     HasMany,
     BelongsToMany,
+    HasOneThrough,
+    HasManyThrough,
+    MorphOne,
+    MorphMany,
+    MorphToMany,
+    MorphedByMany,
 }
 
-/// The pivot table of a many-to-many relation.
+impl RelationKind {
+    /// Whether the relation returns a list.
+    pub(crate) fn is_many(self) -> bool {
+        matches!(
+            self,
+            Self::HasMany
+                | Self::BelongsToMany
+                | Self::HasManyThrough
+                | Self::MorphMany
+                | Self::MorphToMany
+                | Self::MorphedByMany
+        )
+    }
+
+    pub(crate) fn from_directive(name: &str) -> Option<Self> {
+        Some(match name {
+            "belongsTo" => Self::BelongsTo,
+            "hasOne" => Self::HasOne,
+            "hasMany" => Self::HasMany,
+            "belongsToMany" => Self::BelongsToMany,
+            "hasOneThrough" => Self::HasOneThrough,
+            "hasManyThrough" => Self::HasManyThrough,
+            "morphOne" => Self::MorphOne,
+            "morphMany" => Self::MorphMany,
+            "morphToMany" => Self::MorphToMany,
+            "morphedByMany" => Self::MorphedByMany,
+            _ => return None,
+        })
+    }
+}
+
+/// The intermediate table of a many-to-many or through relation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Pivot {
     pub(crate) table: String,
     /// The pivot column that holds the parent's key.
     pub(crate) foreign_pivot_key: String,
-    /// The pivot column that holds the related key.
+    /// The pivot column whose values the related rows match (the related key, or the through model's key).
     pub(crate) related_pivot_key: String,
+    /// A polymorphic type column of the pivot and the value it must hold.
+    pub(crate) morph: Option<(String, String)>,
 }
 
 /// How a relation field finds its rows.
@@ -74,11 +113,50 @@ pub(crate) struct Pivot {
 pub(crate) struct Relation {
     pub(crate) kind: RelationKind,
     pub(crate) related: ModelRef,
+    /// The GraphQL type of the related rows.
+    pub(crate) related_type: String,
     /// The parent column whose value identifies the related rows.
     pub(crate) parent_key: String,
-    /// The related column matched against the parent value (unused with a pivot, where it is the related key).
+    /// The related column matched against the parent value, or against the pivot's `related_pivot_key`.
     pub(crate) foreign: String,
     pub(crate) pivot: Option<Pivot>,
+    /// A polymorphic type column of the related rows and the value it must hold (`morphOne`, `morphMany`).
+    pub(crate) morph: Option<(String, String)>,
+}
+
+/// One possible target of a `@morphTo` relation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MorphTarget {
+    pub(crate) type_name: String,
+    pub(crate) model: ModelRef,
+    /// The type column values that select this target.
+    pub(crate) values: Vec<String>,
+}
+
+/// A `@morphTo` relation: the parent holds the related key and type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MorphTo {
+    pub(crate) id_column: String,
+    pub(crate) type_column: String,
+    pub(crate) targets: Vec<MorphTarget>,
+}
+
+impl MorphTo {
+    pub(crate) fn target(&self, value: &str) -> Option<&MorphTarget> {
+        self.targets
+            .iter()
+            .find(|target| target.values.iter().any(|candidate| candidate == value))
+    }
+}
+
+/// The value a model's rows hold in polymorphic type columns.
+pub(crate) fn morph_value(lighthouse: &Lighthouse, model: &ModelRef, type_name: &str) -> String {
+    lighthouse
+        .morphs
+        .get(type_name)
+        .or_else(|| lighthouse.morphs.get(&model.name))
+        .cloned()
+        .unwrap_or_else(|| snake(&model.name))
 }
 
 /// What resolves a field.
@@ -102,6 +180,7 @@ pub(crate) enum Resolver {
         function: Aggregate,
     },
     Relation(Relation, Option<Pagination>),
+    MorphTo(MorphTo),
     Create,
     CreateMany,
     Update,
@@ -109,7 +188,18 @@ pub(crate) enum Resolver {
     Upsert(Vec<String>),
     UpsertMany(Vec<String>),
     Delete,
+    ForceDelete,
+    Restore,
     Auth,
+    Namespaced,
+    Node,
+}
+
+/// `@cache` settings of a field.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CacheSpec {
+    pub(crate) max_age: Option<u64>,
+    pub(crate) private: bool,
 }
 
 /// Everything a field needs at run time.
@@ -132,9 +222,47 @@ pub(crate) struct FieldPlan {
     pub(crate) builder: Option<String>,
     pub(crate) has_rules: bool,
     pub(crate) has_hash: bool,
+    /// The GraphQL type of the rows the field queries.
+    pub(crate) model_type: String,
+    /// `@builder(method: ..., value: ...)` on the field.
+    pub(crate) field_builders: Vec<(String, Json)>,
+    /// `@globalId` on the field: encode the value as a Relay global ID.
+    pub(crate) global_id: bool,
+    /// `@with(relation: ...)` (false) and `@withCount(relation: ...)` (true) on the field.
+    pub(crate) withs: Vec<(String, bool)>,
+    /// `@lazyLoad(relations: [...])` on the field.
+    pub(crate) lazy_loads: Vec<String>,
+    /// `@event(dispatch: ...)` on the field.
+    pub(crate) events: Vec<String>,
+    /// `@cache` on the field.
+    pub(crate) cache: Option<CacheSpec>,
+    /// `@clearCache` directives on the field.
+    pub(crate) clear_caches: Vec<Directive>,
+    /// `@validator` on the field.
+    pub(crate) validator: Option<String>,
+    /// Whether the field only reads an attribute of its parent, with nothing else to do.
+    pub(crate) simple: bool,
+    /// `@whereAuth(relation: ...)`: only rows related to the signed-in user.
+    pub(crate) where_auth: Option<String>,
 }
 
 impl FieldPlan {
+    /// Whether the field writes models (and runs in a transaction).
+    pub(crate) fn is_mutation(&self) -> bool {
+        matches!(
+            self.resolver,
+            Resolver::Create
+                | Resolver::CreateMany
+                | Resolver::Update
+                | Resolver::UpdateMany
+                | Resolver::Upsert(_)
+                | Resolver::UpsertMany(_)
+                | Resolver::Delete
+                | Resolver::ForceDelete
+                | Resolver::Restore
+        )
+    }
+
     pub(crate) fn reference(&self) -> String {
         format!("{}.{}", self.parent, self.field.name)
     }
@@ -144,7 +272,8 @@ fn error(ty: &TypeDef, field: &FieldDef, message: impl std::fmt::Display) -> Sch
     SchemaError::definition(format!("[{}.{}]: {message}", ty.name, field.name))
 }
 
-fn relation(
+/// The relation a relation directive on a field describes.
+pub(crate) fn relation(
     document: &Document,
     lighthouse: &Lighthouse,
     parent: &TypeDef,
@@ -152,61 +281,212 @@ fn relation(
     directive: &Directive,
     kind: RelationKind,
     related_type: &str,
-) -> Relation {
+) -> Result<Relation, SchemaError> {
     let parent_model = model_for_type(document, lighthouse, &parent.name);
     let related = model_for_type(document, lighthouse, related_type);
     let relation_name = directive.string("relation").unwrap_or(&field.name);
     let parent_snake = snake(&parent_model.name);
+    let related_snake = snake(&related.name);
+    let string = |name: &str, default: String| directive.string(name).map_or(default, str::to_owned);
+    let base = Relation {
+        kind,
+        related: related.clone(),
+        related_type: related_type.to_owned(),
+        parent_key: parent_model.key.clone(),
+        foreign: related.key.clone(),
+        pivot: None,
+        morph: None,
+    };
 
-    match kind {
+    Ok(match kind {
         RelationKind::BelongsTo => Relation {
-            kind,
-            parent_key: directive
-                .string("foreignKey")
-                .map_or_else(|| format!("{}_id", snake(relation_name)), str::to_owned),
-            foreign: directive
-                .string("ownerKey")
-                .map_or_else(|| related.key.clone(), str::to_owned),
-            related,
-            pivot: None,
+            parent_key: string("foreignKey", format!("{}_id", snake(relation_name))),
+            foreign: string("ownerKey", related.key.clone()),
+            ..base
         },
         RelationKind::HasOne | RelationKind::HasMany => Relation {
-            kind,
-            parent_key: directive
-                .string("localKey")
-                .map_or_else(|| parent_model.key.clone(), str::to_owned),
-            foreign: directive
-                .string("foreignKey")
-                .map_or_else(|| format!("{parent_snake}_id"), str::to_owned),
-            related,
-            pivot: None,
+            parent_key: string("localKey", parent_model.key.clone()),
+            foreign: string("foreignKey", format!("{parent_snake}_id")),
+            ..base
         },
         RelationKind::BelongsToMany => {
-            let related_snake = snake(&related.name);
             let mut names = [singular(&parent_snake), singular(&related_snake)];
             names.sort();
 
             Relation {
-                kind,
-                parent_key: directive
-                    .string("parentKey")
-                    .map_or_else(|| parent_model.key.clone(), str::to_owned),
-                foreign: directive
-                    .string("relatedKey")
-                    .map_or_else(|| related.key.clone(), str::to_owned),
+                parent_key: string("parentKey", parent_model.key.clone()),
+                foreign: string("relatedKey", related.key.clone()),
                 pivot: Some(Pivot {
-                    table: directive.string("table").map_or_else(|| names.join("_"), str::to_owned),
-                    foreign_pivot_key: directive
-                        .string("foreignPivotKey")
-                        .map_or_else(|| format!("{parent_snake}_id"), str::to_owned),
-                    related_pivot_key: directive
-                        .string("relatedPivotKey")
-                        .map_or_else(|| format!("{related_snake}_id"), str::to_owned),
+                    table: string("table", names.join("_")),
+                    foreign_pivot_key: string("foreignPivotKey", format!("{parent_snake}_id")),
+                    related_pivot_key: string("relatedPivotKey", format!("{related_snake}_id")),
+                    morph: None,
                 }),
-                related,
+                ..base
             }
         }
-    }
+        RelationKind::HasOneThrough | RelationKind::HasManyThrough => {
+            let Some(through_name) = directive.string("through") else {
+                return Err(error(
+                    parent,
+                    field,
+                    format!(
+                        "@{} needs the `through` model, such as through: \"User\".",
+                        directive.name
+                    ),
+                ));
+            };
+            let through = model_by_class(lighthouse, through_name);
+
+            Relation {
+                parent_key: string("localKey", parent_model.key.clone()),
+                foreign: string("secondKey", format!("{}_id", snake(&through.name))),
+                pivot: Some(Pivot {
+                    table: through.table.clone(),
+                    foreign_pivot_key: string("firstKey", format!("{parent_snake}_id")),
+                    related_pivot_key: string("secondLocalKey", through.key.clone()),
+                    morph: None,
+                }),
+                ..base
+            }
+        }
+        RelationKind::MorphOne | RelationKind::MorphMany => {
+            let morph_name = string("morphName", format!("{}able", singular(&snake(relation_name))));
+            Relation {
+                parent_key: string("localKey", parent_model.key.clone()),
+                foreign: string("foreignKey", format!("{morph_name}_id")),
+                morph: Some((
+                    string("morphType", format!("{morph_name}_type")),
+                    morph_value(lighthouse, &parent_model, &parent.name),
+                )),
+                ..base
+            }
+        }
+        RelationKind::MorphToMany => {
+            let morph_name = string("morphName", format!("{}able", singular(&snake(relation_name))));
+            Relation {
+                parent_key: string("parentKey", parent_model.key.clone()),
+                foreign: string("relatedKey", related.key.clone()),
+                pivot: Some(Pivot {
+                    table: string("table", plural(&morph_name)),
+                    foreign_pivot_key: string("foreignPivotKey", format!("{morph_name}_id")),
+                    related_pivot_key: string("relatedPivotKey", format!("{related_snake}_id")),
+                    morph: Some((
+                        format!("{morph_name}_type"),
+                        morph_value(lighthouse, &parent_model, &parent.name),
+                    )),
+                }),
+                ..base
+            }
+        }
+        RelationKind::MorphedByMany => {
+            let morph_name = string("morphName", format!("{}able", singular(&parent_snake)));
+            Relation {
+                parent_key: string("parentKey", parent_model.key.clone()),
+                foreign: string("relatedKey", related.key.clone()),
+                pivot: Some(Pivot {
+                    table: string("table", plural(&morph_name)),
+                    foreign_pivot_key: string("foreignPivotKey", format!("{parent_snake}_id")),
+                    related_pivot_key: string("relatedPivotKey", format!("{morph_name}_id")),
+                    morph: Some((
+                        format!("{morph_name}_type"),
+                        morph_value(lighthouse, &related, related_type),
+                    )),
+                }),
+                ..base
+            }
+        }
+    })
+}
+
+/// The `@morphTo` relation of a field: its columns and the object types it may return.
+pub(crate) fn morph_to(
+    document: &Document,
+    lighthouse: &Lighthouse,
+    parent: &TypeDef,
+    field: &FieldDef,
+    directive: &Directive,
+) -> Result<MorphTo, SchemaError> {
+    let name = snake(directive.string("relation").unwrap_or(&field.name));
+    let return_type = field.ty.base();
+    let members: Vec<String> = match document.get(return_type).map(|ty| &ty.kind) {
+        Some(Kind::Union { members }) => members.clone(),
+        Some(Kind::Interface { .. }) => document
+            .types
+            .values()
+            .filter(
+                |ty| matches!(&ty.kind, Kind::Object { implements, .. } if implements.iter().any(|i| i == return_type)),
+            )
+            .map(|ty| ty.name.clone())
+            .collect(),
+        Some(Kind::Object { .. }) => vec![return_type.to_owned()],
+        _ => {
+            return Err(error(
+                parent,
+                field,
+                "@morphTo needs an object, interface or union type.",
+            ));
+        }
+    };
+
+    let targets = members
+        .into_iter()
+        .map(|type_name| {
+            let model = model_for_type(document, lighthouse, &type_name);
+            let morph = morph_value(lighthouse, &model, &type_name);
+            let mut values = vec![morph.clone(), type_name.clone(), model.name.clone()];
+            values.extend(
+                lighthouse
+                    .morphs
+                    .iter()
+                    .filter(|(_, value)| **value == morph)
+                    .map(|(name, _)| name.clone()),
+            );
+            MorphTarget {
+                type_name,
+                model,
+                values,
+            }
+        })
+        .collect();
+
+    Ok(MorphTo {
+        id_column: directive
+            .string("id")
+            .map_or_else(|| format!("{name}_id"), str::to_owned),
+        type_column: directive
+            .string("type")
+            .map_or_else(|| format!("{name}_type"), str::to_owned),
+        targets,
+    })
+}
+
+/// The relation behind a field with a relation directive (not `@morphTo`).
+pub(crate) fn relation_of_field(
+    document: &Document,
+    lighthouse: &Lighthouse,
+    parent: &TypeDef,
+    field: &FieldDef,
+) -> Option<Result<Relation, SchemaError>> {
+    let directive = field
+        .directives()
+        .iter()
+        .find(|directive| RelationKind::from_directive(&directive.name).is_some())?;
+    let kind = RelationKind::from_directive(&directive.name)?;
+    let related_type = document
+        .paginated
+        .get(&(parent.name.clone(), field.name.clone()))
+        .map_or_else(|| field.ty.base().to_owned(), |pagination| pagination.node.clone());
+
+    Some(relation(
+        document,
+        lighthouse,
+        parent,
+        field,
+        directive,
+        kind,
+        &related_type,
+    ))
 }
 
 fn check_args(
@@ -215,14 +495,10 @@ fn check_args(
     model: &ModelRef,
     defs: &[InputValueDef],
     place: &str,
-    depth: usize,
+    visited: &mut std::collections::HashSet<String>,
 ) -> Result<(bool, bool), SchemaError> {
     let mut rules = false;
     let mut hash = false;
-
-    if depth > 16 {
-        return Ok((rules, hash));
-    }
 
     for def in defs {
         let sets = parse_rules(def)
@@ -259,8 +535,10 @@ fn check_args(
 
         if let Some(ty) = document.get(def.ty.base())
             && let crate::schema::Kind::Input { fields } = &ty.kind
+            && visited.insert(ty.name.clone())
         {
-            let (nested_rules, nested_hash) = check_args(document, lighthouse, model, fields, place, depth + 1)?;
+            rules |= ty.has_directive("validator");
+            let (nested_rules, nested_hash) = check_args(document, lighthouse, model, fields, place, visited)?;
             rules |= nested_rules;
             hash |= nested_hash;
         }
@@ -309,41 +587,21 @@ pub(crate) fn plan_field(
             "first" => Some(Resolver::First),
             "paginate" => pagination.clone().map(Resolver::Paginate),
             "count" | "aggregate" => {
-                let relation_def = directive.string("relation").map(|relation_name| {
-                    let related_type = field_type_of_relation(document, ty, relation_name);
-                    let kind = relation_kind_of(ty, relation_name);
-                    (relation_name, related_type, kind)
-                });
-
-                let relation_value = match relation_def {
-                    Some((relation_name, related_type, kind)) => {
-                        let (Some(related_type), Some(kind)) = (related_type, kind) else {
-                            return Err(error(
-                                ty,
-                                field,
-                                format!(
-                                    "@{} needs a relation field [{relation_name}] with a relation directive on the same type.",
-                                    directive.name
-                                ),
-                            ));
-                        };
-                        let relation_field = ty
+                let relation_value = match directive.string("relation") {
+                    Some(relation_name) => {
+                        let relation_value = ty
                             .field(relation_name)
-                            .ok_or_else(|| error(ty, field, "unknown relation"))?;
-                        let relation_directive = relation_field
-                            .directives()
-                            .iter()
-                            .find(|d| matches!(d.name.as_str(), "belongsTo" | "hasOne" | "hasMany" | "belongsToMany"))
-                            .ok_or_else(|| error(ty, field, "unknown relation"))?;
-                        let relation_value = relation(
-                            document,
-                            lighthouse,
-                            ty,
-                            relation_field,
-                            relation_directive,
-                            kind,
-                            &related_type,
-                        );
+                            .and_then(|relation_field| relation_of_field(document, lighthouse, ty, relation_field))
+                            .ok_or_else(|| {
+                                error(
+                                    ty,
+                                    field,
+                                    format!(
+                                        "@{} needs a relation field [{relation_name}] with a relation directive on the same type.",
+                                        directive.name
+                                    ),
+                                )
+                            })??;
                         model = relation_value.related.clone();
                         Some(relation_value)
                     }
@@ -379,17 +637,13 @@ pub(crate) fn plan_field(
                     })
                 }
             }
-            "belongsTo" | "hasOne" | "hasMany" | "belongsToMany" => {
-                let kind = match directive.name.as_str() {
-                    "belongsTo" => RelationKind::BelongsTo,
-                    "hasOne" => RelationKind::HasOne,
-                    "hasMany" => RelationKind::HasMany,
-                    _ => RelationKind::BelongsToMany,
-                };
-                let relation_value = relation(document, lighthouse, ty, field, directive, kind, &return_type);
+            name if RelationKind::from_directive(name).is_some() => {
+                let kind = RelationKind::from_directive(name).ok_or_else(|| error(ty, field, "unknown relation"))?;
+                let relation_value = relation(document, lighthouse, ty, field, directive, kind, &return_type)?;
                 model = relation_value.related.clone();
                 Some(Resolver::Relation(relation_value, pagination.clone()))
             }
+            "morphTo" => Some(Resolver::MorphTo(morph_to(document, lighthouse, ty, field, directive)?)),
             "create" => Some(Resolver::Create),
             "createMany" => Some(Resolver::CreateMany),
             "update" => Some(Resolver::Update),
@@ -401,6 +655,10 @@ pub(crate) fn plan_field(
                 directive.strings("identifyingColumns").unwrap_or_default(),
             )),
             "delete" => Some(Resolver::Delete),
+            "forceDelete" => Some(Resolver::ForceDelete),
+            "restore" => Some(Resolver::Restore),
+            "namespaced" => Some(Resolver::Namespaced),
+            "lighthouseNodeField" => Some(Resolver::Node),
             "auth" => Some(Resolver::Auth),
             "field" => {
                 let name = directive.string("resolver").unwrap_or_default();
@@ -479,10 +737,10 @@ pub(crate) fn plan_field(
         &model,
         &field.args,
         &format!("[{}.{}]", ty.name, field.name),
-        0,
+        &mut std::collections::HashSet::new(),
     )?;
 
-    if matches!(resolver, Resolver::Delete) && field.args.is_empty() {
+    if matches!(resolver, Resolver::Delete | Resolver::ForceDelete | Resolver::Restore) && field.args.is_empty() {
         return Err(error(
             ty,
             field,
@@ -587,14 +845,155 @@ pub(crate) fn plan_field(
         ));
     }
 
+    let model_type = match &resolver {
+        Resolver::Relation(relation, _) => relation.related_type.clone(),
+        _ => return_type.clone(),
+    };
+    let field_builders: Vec<(String, Json)> = field
+        .directives_named("builder")
+        .filter_map(|directive| {
+            Some((
+                directive.string("method")?.to_owned(),
+                directive.args.get("value").cloned().map_or(Json::Null, to_json),
+            ))
+        })
+        .collect();
+    for (method, _) in &field_builders {
+        if !lighthouse.builder_methods.contains_key(method) {
+            return Err(error(ty, field, format!("no builder method [{method}] is registered.")));
+        }
+    }
+
+    let mut withs = Vec::new();
+    for directive in field.directives() {
+        let count = match directive.name.as_str() {
+            "with" => false,
+            "withCount" => true,
+            _ => continue,
+        };
+        let Some(relation_name) = directive.string("relation") else {
+            return Err(error(ty, field, format!("@{} needs a `relation`.", directive.name)));
+        };
+        if ty
+            .field(relation_name)
+            .and_then(|relation_field| relation_of_field(document, lighthouse, ty, relation_field))
+            .is_none()
+        {
+            return Err(error(
+                ty,
+                field,
+                format!(
+                    "@{} needs a relation field [{relation_name}] with a relation directive on [{}].",
+                    directive.name, ty.name
+                ),
+            ));
+        }
+        withs.push((relation_name.to_owned(), count));
+    }
+
+    let lazy_loads: Vec<String> = field
+        .directives_named("lazyLoad")
+        .flat_map(|directive| directive.strings("relations").unwrap_or_default())
+        .collect();
+    for relation_name in &lazy_loads {
+        let found = document
+            .get(&model_type)
+            .and_then(|related| Some((related, related.field(relation_name)?)))
+            .and_then(|(related, relation_field)| relation_of_field(document, lighthouse, related, relation_field));
+        if found.is_none() {
+            return Err(error(
+                ty,
+                field,
+                format!(
+                    "@lazyLoad needs a relation field [{relation_name}] with a relation directive on [{model_type}]."
+                ),
+            ));
+        }
+    }
+
+    let events: Vec<String> = field
+        .directives_named("event")
+        .filter_map(|directive| directive.string("dispatch").map(str::to_owned))
+        .collect();
+    for event in &events {
+        if !lighthouse.events.contains_key(event) {
+            return Err(error(
+                ty,
+                field,
+                format!("no listener is registered for the event [{event}]."),
+            ));
+        }
+    }
+
+    let validator = field.directive("validator").map(|directive| {
+        directive.string("class").map_or_else(
+            || format!("{}Validator", crate::naming::studly(&field.name)),
+            str::to_owned,
+        )
+    });
+    if let Some(name) = &validator
+        && !lighthouse.validators.contains_key(name)
+    {
+        return Err(error(ty, field, format!("no validator [{name}] is registered.")));
+    }
+
+    let cache = field.directive("cache").map(|directive| CacheSpec {
+        max_age: directive.int("maxAge").and_then(|age| u64::try_from(age).ok()),
+        private: directive.bool("private").unwrap_or(false),
+    });
+    let clear_caches: Vec<Directive> = field.directives_named("clearCache").cloned().collect();
+    let global_id = field.has_directive("globalId");
+    let throttle = field.directive("throttle").cloned();
+
+    let simple = matches!(resolver, Resolver::Attribute(_))
+        && guards.is_none()
+        && cans.is_empty()
+        && throttle.is_none()
+        && !global_id
+        && withs.is_empty()
+        && events.is_empty()
+        && cache.is_none()
+        && clear_caches.is_empty();
+
+    let where_auth = field
+        .directive("whereAuth")
+        .and_then(|directive| directive.string("relation"))
+        .map(str::to_owned);
+    if let Some(relation_name) = &where_auth {
+        let found = document
+            .get(&model_type)
+            .and_then(|related| Some((related, related.field(relation_name)?)))
+            .and_then(|(related, relation_field)| relation_of_field(document, lighthouse, related, relation_field));
+        if found.is_none() {
+            return Err(error(
+                ty,
+                field,
+                format!(
+                    "@whereAuth needs a relation field [{relation_name}] with a relation directive on [{model_type}]."
+                ),
+            ));
+        }
+    }
+
     Ok(FieldPlan {
+        where_auth,
+        model_type,
+        field_builders,
+        global_id,
+        withs,
+        lazy_loads,
+        events,
+        cache,
+        clear_caches,
+        validator,
+        simple,
         parent: ty.name.clone(),
         field: field.clone(),
         resolver,
         model,
         guards,
         cans,
-        throttle: field.directive("throttle").cloned(),
+        throttle,
         injects: field
             .directives_named("inject")
             .filter_map(|directive| {
@@ -614,24 +1013,4 @@ pub(crate) fn plan_field(
         has_rules,
         has_hash,
     })
-}
-
-fn field_type_of_relation(document: &Document, ty: &TypeDef, relation_name: &str) -> Option<String> {
-    let field = ty.field(relation_name)?;
-    let pagination = document.paginated.get(&(ty.name.clone(), field.name.clone()));
-    Some(pagination.map_or_else(|| field.ty.base().to_owned(), |pagination| pagination.node.clone()))
-}
-
-fn relation_kind_of(ty: &TypeDef, relation_name: &str) -> Option<RelationKind> {
-    let field = ty.field(relation_name)?;
-    field
-        .directives()
-        .iter()
-        .find_map(|directive| match directive.name.as_str() {
-            "belongsTo" => Some(RelationKind::BelongsTo),
-            "hasOne" => Some(RelationKind::HasOne),
-            "hasMany" => Some(RelationKind::HasMany),
-            "belongsToMany" => Some(RelationKind::BelongsToMany),
-            _ => None,
-        })
 }

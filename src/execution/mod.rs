@@ -1,9 +1,15 @@
 //! Building the executable schema and running requests.
 
+mod analysis;
 mod args;
+mod cache;
+mod conditions;
+mod eager;
 mod loader;
+mod nested;
 mod plan;
 mod resolve;
+mod uploads;
 mod value;
 
 use std::sync::Arc;
@@ -108,7 +114,7 @@ fn object_field(shared: &Arc<Shared>, plan: FieldPlan) -> Field {
             let path = ctx.path_node.map(|node| node.to_string_vec().join("."));
 
             let result = match run(&shared, &plan, call).await {
-                Ok(json) => to_field_value(&shared.document, &shared.enums, &plan.field.ty, json),
+                Ok(json) => to_field_value(&shared, &plan.field.ty, json, Some(&plan.model.name)),
                 Err(error) => Err(error),
             };
 
@@ -154,11 +160,12 @@ impl GraphQL {
 
         let mut document = Document::parse(&sdl)?;
         directives::validate(&document)?;
+        check_type_hooks(&document, &lighthouse)?;
         manipulate::manipulate(&mut document, &lighthouse.settings)?;
 
         if document.types.contains_key("Subscription") {
             return Err(SchemaError::definition(
-                "Subscriptions are not supported by laravel-lighthouse 0.1.",
+                "Subscriptions are not supported by laravel-lighthouse yet.",
             ));
         }
 
@@ -171,11 +178,23 @@ impl GraphQL {
             }
         }
 
+        let mut relations = std::collections::HashMap::new();
+        for ty in document.types.values() {
+            if matches!(ty.kind, Kind::Object { .. } | Kind::Interface { .. }) {
+                for field in ty.fields() {
+                    if let Some(relation) = plan::relation_of_field(&document, &lighthouse, ty, field) {
+                        relations.insert((ty.name.clone(), field.name.clone()), relation?);
+                    }
+                }
+            }
+        }
+
         let enums = Enums::from_document(&document);
         let shared = Arc::new(Shared {
             document,
             enums,
             lighthouse,
+            relations,
         });
 
         let document = &shared.document;
@@ -262,9 +281,6 @@ impl GraphQL {
         }
 
         let settings = &shared.lighthouse.settings;
-        if let Some(complexity) = settings.max_query_complexity {
-            builder = builder.limit_complexity(complexity);
-        }
         if let Some(depth) = settings.max_query_depth {
             builder = builder.limit_depth(depth);
         }
@@ -281,9 +297,64 @@ impl GraphQL {
 
     /// Run a request with a per-request [`Context`].
     pub async fn execute(&self, request: impl Into<Request>, context: Context) -> Response {
-        let loader = loader_for(&context);
+        let request = request.into();
 
-        self.schema.execute(request.into().data(context).data(loader)).await
+        if let Some(max) = self.shared.lighthouse.settings.max_query_complexity
+            && let Ok(document) = async_graphql::parser::parse_query(&request.query)
+        {
+            let complexity = analysis::complexity(
+                &self.shared,
+                &document,
+                request.operation_name.as_deref(),
+                &request.variables,
+            );
+            if complexity > max {
+                return Response::from_errors(vec![async_graphql::ServerError::new(
+                    format!("Max query complexity should be {max} but got {complexity}."),
+                    None,
+                )]);
+            }
+        }
+
+        let loader = loader_for(&context);
+        self.schema.execute(request.data(context).data(loader)).await
+    }
+
+    /// The `Cache-Control` header value for a request, from the `@cacheControl` directives of the fields it selects:
+    /// `max-age=N, public` or `no-cache, private` and so on, as Lighthouse sends it.
+    #[must_use]
+    pub fn cache_control(&self, query: &str, operation_name: Option<&str>) -> Option<String> {
+        let document = async_graphql::parser::parse_query(query).ok()?;
+        Some(analysis::cache_control(&self.shared, &document, operation_name))
+    }
+
+    /// Whether any field of the schema uses `@cacheControl`.
+    #[must_use]
+    pub fn uses_cache_control(&self) -> bool {
+        self.shared.document.types.values().any(|ty| {
+            ty.has_directive("cacheControl") || ty.fields().iter().any(|field| field.has_directive("cacheControl"))
+        })
+    }
+
+    /// The tables the schema reads and writes: model tables, pivot tables and intermediate tables.
+    #[must_use]
+    pub fn tables(&self) -> Vec<String> {
+        let mut tables: Vec<String> = Vec::new();
+        let lighthouse = &self.shared.lighthouse;
+        for ty in self.shared.document.types.values() {
+            if matches!(ty.kind, Kind::Object { .. }) && !matches!(ty.name.as_str(), "Query" | "Mutation") {
+                tables.push(plan::model_for_type(&self.shared.document, lighthouse, &ty.name).table);
+            }
+        }
+        for relation in self.shared.relations.values() {
+            tables.push(relation.related.table.clone());
+            if let Some(pivot) = &relation.pivot {
+                tables.push(pivot.table.clone());
+            }
+        }
+        tables.sort();
+        tables.dedup();
+        tables
     }
 
     /// Run a request and return the JSON response body.
@@ -323,6 +394,40 @@ impl GraphQL {
     }
 }
 
+/// Check the hooks that type directives name: type resolvers and input validators.
+fn check_type_hooks(document: &Document, lighthouse: &Lighthouse) -> Result<(), SchemaError> {
+    for ty in document.types.values() {
+        if let Some(name) = ty
+            .directive("interface")
+            .or_else(|| ty.directive("union"))
+            .and_then(|directive| directive.string("resolveType"))
+            && !lighthouse.type_resolvers.contains_key(name)
+        {
+            return Err(SchemaError::definition(format!(
+                "No type resolver [{name}] is registered for [{}].",
+                ty.name
+            )));
+        }
+
+        if let Some(directive) = ty
+            .directive("validator")
+            .filter(|_| matches!(ty.kind, Kind::Input { .. }))
+        {
+            let name = directive
+                .string("class")
+                .map_or_else(|| format!("{}Validator", ty.name), str::to_owned);
+            if !lighthouse.validators.contains_key(&name) {
+                return Err(SchemaError::definition(format!(
+                    "No validator [{name}] is registered for [{}].",
+                    ty.name
+                )));
+            }
+        }
+    }
+
+    Ok(())
+}
+
 /// A batch loader that spawns through the context's spawner.
 pub(crate) fn loader_for(context: &Context) -> DataLoader<BatchLoader> {
     let source = BatchLoader {
@@ -343,6 +448,19 @@ fn scalar(shared: &Arc<Shared>, ty: &TypeDef) -> Result<Scalar, SchemaError> {
 
     if let Some(kind) = date_scalar(&shared.document, &ty.name) {
         return Ok(scalar.validator(move |value| valid_date_input(kind, value)));
+    }
+
+    let class_name = ty
+        .directive("scalar")
+        .and_then(|directive| directive.string("class"))
+        .map(|class| class.rsplit(['\\', '/', ':']).next().unwrap_or(class).to_owned());
+    if ty.name == "Upload" || class_name.as_deref() == Some("Upload") {
+        return Ok(scalar.validator(
+            |value| matches!(value, async_graphql::Value::Object(map) if map.contains_key(uploads::UPLOAD_KEY)),
+        ));
+    }
+    if ty.name == "Mixed" && !shared.lighthouse.scalars.contains_key("Mixed") {
+        return Ok(scalar);
     }
 
     if let Some(class) = ty.directive("scalar").and_then(|directive| directive.string("class")) {

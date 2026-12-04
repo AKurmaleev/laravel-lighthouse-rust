@@ -43,9 +43,16 @@ pub struct Post {
     pub status: String,
     pub created_at: Option<Timestamp>,
     pub updated_at: Option<Timestamp>,
+    pub deleted_at: Option<Timestamp>,
 }
 
 impl Searchable for Post {}
+
+/// How often the `Counter` resolver ran, per test application.
+pub static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The results the `PostCreated` listener saw.
+pub static EVENTS: std::sync::Mutex<Vec<serde_json::Value>> = std::sync::Mutex::new(Vec::new());
 
 pub fn lighthouse() -> Lighthouse {
     Lighthouse::new()
@@ -58,6 +65,62 @@ pub fn lighthouse() -> Lighthouse {
         })
         .resolver("Ping", |_| async { Ok(json!("pong")) })
         .scalar("Email", |value| value.as_str().is_some_and(|text| text.contains('@')))
+        .resolver("Counter", |_| async {
+            Ok(json!(COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1))
+        })
+        .resolver("EchoFile", |info| async move { Ok(info.args["file"].clone()) })
+        .resolver("AllNamed", |_| async {
+            Ok(json!([{ "id": 1, "name": "Turkey" }, { "id": 1, "name": "rust", "tag": true }]))
+        })
+        .resolver("SearchAll", |_| async {
+            Ok(json!([{ "id": 9, "title": "Found post" }, { "id": 8, "name": "Found user", "email": "f@example.com" }]))
+        })
+        .type_resolver("NamedResolver", |row| {
+            Some(if row.contains_key("tag") { "Tag" } else { "Country" }.to_owned())
+        })
+        .type_resolver("SearchResultType", |row| {
+            Some(if row.contains_key("title") { "Post" } else { "User" }.to_owned())
+        })
+        .complexity("Ten", |_, _| 10)
+        .builder_method("minVotes", |query, value| {
+            if let Some(min) = value.as_i64() {
+                query.filter(Condition::compare("votes", Operator::Ge, min));
+            }
+        })
+        .builder_method("orderById", |query, _| {
+            query.order_by("id", false);
+        })
+        .validator("ValidatedInputValidator", |_| {
+            vec![("email".to_owned(), vec!["required".to_owned(), "email".to_owned()])]
+        })
+        .validator("FieldValidator", |_| {
+            vec![("email".to_owned(), vec!["required".to_owned()])]
+        })
+        .event("PostCreated", |post, _| async move {
+            if let Ok(mut events) = EVENTS.lock() {
+                events.push(post);
+            }
+            Ok(())
+        })
+        .global_scope("Tag", "visible", |query| {
+            query.filter(Condition::compare("name", Operator::Ne, "hidden"));
+        })
+        .method("User", "postTitles", |row, _| {
+            let titles: Vec<String> = row
+                .get("posts")
+                .and_then(|posts| posts.as_array())
+                .map(|posts| {
+                    posts
+                        .iter()
+                        .filter_map(|post| post["title"].as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default();
+            Ok(json!(titles.join(", ")))
+        })
+        .method("User", "postsTotal", |row, _| {
+            Ok(row.get("posts_count").cloned().unwrap_or(json!(0)))
+        })
         .method("User", "shout", |row, _| {
             Ok(json!(
                 row.get("name")
@@ -129,6 +192,7 @@ async fn tables() -> laravel::Result<()> {
             table.string("email").unique();
             table.string("password");
             table.string("remember_token").nullable();
+            table.big_integer("country_id").nullable();
             table.timestamps();
         })
         .await?;
@@ -144,6 +208,7 @@ async fn tables() -> laravel::Result<()> {
             table.string("status").default("draft");
             table.json("tags").nullable();
             table.timestamps();
+            table.timestamp("deleted_at").nullable();
         })
         .await?;
     connection
@@ -151,6 +216,47 @@ async fn tables() -> laravel::Result<()> {
         .create("roles", |table| {
             table.id();
             table.string("name");
+        })
+        .await?;
+    connection
+        .schema()
+        .create("countries", |table| {
+            table.id();
+            table.string("name");
+        })
+        .await?;
+    connection
+        .schema()
+        .create("comments", |table| {
+            table.id();
+            table.string("body");
+            table.big_integer("commentable_id").nullable();
+            table.string("commentable_type").nullable();
+            table.timestamps();
+        })
+        .await?;
+    connection
+        .schema()
+        .create("images", |table| {
+            table.id();
+            table.string("url");
+            table.big_integer("imageable_id");
+            table.string("imageable_type");
+        })
+        .await?;
+    connection
+        .schema()
+        .create("tags", |table| {
+            table.id();
+            table.string("name");
+        })
+        .await?;
+    connection
+        .schema()
+        .create("taggables", |table| {
+            table.big_integer("tag_id");
+            table.big_integer("taggable_id");
+            table.string("taggable_type");
         })
         .await?;
     connection
@@ -168,9 +274,9 @@ async fn tables() -> laravel::Result<()> {
 async fn seed() -> laravel::Result<()> {
     db::table("users")
         .insert([
-            values! { name: "Taylor", email: "taylor@example.com", password: "x", created_at: "2025-01-02 03:04:05", updated_at: "2025-01-02 03:04:05" },
-            values! { name: "Abigail", email: "abigail@example.com", password: "x", created_at: "2025-01-02 03:04:05", updated_at: "2025-01-02 03:04:05" },
-            values! { name: "Admin", email: "admin@example.com", password: "x", created_at: "2025-01-02 03:04:05", updated_at: "2025-01-02 03:04:05" },
+            values! { name: "Taylor", email: "taylor@example.com", password: "x", country_id: 1, created_at: "2025-01-02 03:04:05", updated_at: "2025-01-02 03:04:05" },
+            values! { name: "Abigail", email: "abigail@example.com", password: "x", country_id: 1, created_at: "2025-01-02 03:04:05", updated_at: "2025-01-02 03:04:05" },
+            values! { name: "Admin", email: "admin@example.com", password: "x", country_id: None::<i64>, created_at: "2025-01-02 03:04:05", updated_at: "2025-01-02 03:04:05" },
         ])
         .await?;
     db::table("posts")
@@ -183,6 +289,30 @@ async fn seed() -> laravel::Result<()> {
         .await?;
     db::table("roles")
         .insert([values! { name: "editor" }, values! { name: "author" }])
+        .await?;
+    db::table("countries").insert(values! { name: "Turkey" }).await?;
+    db::table("comments")
+        .insert([
+            values! { body: "Nice post", commentable_id: 1, commentable_type: "post" },
+            values! { body: "Hello user", commentable_id: 2, commentable_type: "user" },
+        ])
+        .await?;
+    db::table("images")
+        .insert(values! { url: "cover.png", imageable_id: 1, imageable_type: "post" })
+        .await?;
+    db::table("tags")
+        .insert([
+            values! { name: "rust" },
+            values! { name: "graphql" },
+            values! { name: "hidden" },
+        ])
+        .await?;
+    db::table("taggables")
+        .insert([
+            values! { tag_id: 1, taggable_id: 1, taggable_type: "post" },
+            values! { tag_id: 2, taggable_id: 3, taggable_type: "post" },
+            values! { tag_id: 1, taggable_id: 3, taggable_type: "post" },
+        ])
         .await?;
     db::table("role_user")
         .insert([

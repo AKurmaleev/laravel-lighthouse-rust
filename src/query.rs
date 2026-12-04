@@ -114,6 +114,22 @@ pub enum Condition {
         /// The value or list of values.
         value: Json,
     },
+    /// The JSON column (or `column->path`) has the key.
+    JsonHasKey {
+        /// The column with a `->` path.
+        column: String,
+    },
+    /// The length of the JSON array in the column compares with the value.
+    JsonLength {
+        /// The column, optionally with a `->` path.
+        column: String,
+        /// The comparison.
+        operator: Operator,
+        /// The length.
+        value: Json,
+    },
+    /// The row has related rows that match conditions, a number of times (Laravel's `whereHas`).
+    Has(Box<HasCondition>),
     /// Every condition must match.
     All(Vec<Condition>),
     /// Any condition must match.
@@ -146,6 +162,49 @@ impl Condition {
             negate: false,
         }
     }
+}
+
+/// A relation existence check: `column` of the row is (or is not) among the parent keys of related rows that match.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HasCondition {
+    /// The column of the outer row that the related rows point at.
+    pub column: String,
+    /// The related rows.
+    pub related: QuerySpec,
+    /// The column of the related rows (or of the pivot) that holds the outer row's key.
+    pub foreign: String,
+    /// For relations through a pivot or intermediate table: the pivot query (its conditions included), the column
+    /// that points at the outer row, and the column the related rows' `pivot_match` column matches.
+    pub pivot: Option<HasPivot>,
+    /// How the count of related rows compares with `amount`.
+    pub operator: Operator,
+    /// The number of related rows.
+    pub amount: i64,
+}
+
+/// The pivot part of a [`HasCondition`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct HasPivot {
+    /// The pivot table query, with any type condition.
+    pub query: QuerySpec,
+    /// The pivot column that holds the outer row's key.
+    pub foreign_pivot_key: String,
+    /// The pivot column that the related rows match.
+    pub related_pivot_key: String,
+    /// The related column that matches `related_pivot_key`.
+    pub related_key: String,
+}
+
+/// Which soft-deleted rows a query sees, as `@trashed` and `@softDeletes` choose.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Trashed {
+    /// Only rows that are not soft deleted (the default global scope).
+    #[default]
+    Without,
+    /// Every row.
+    With,
+    /// Only soft-deleted rows.
+    Only,
 }
 
 /// Where a [`Condition::Text`] value must appear in the column.
@@ -183,6 +242,8 @@ pub struct QuerySpec {
     pub limit: Option<u64>,
     /// The number of rows to skip.
     pub offset: Option<u64>,
+    /// Which soft-deleted rows the query sees, on tables that soft delete.
+    pub trashed: Trashed,
 }
 
 impl QuerySpec {

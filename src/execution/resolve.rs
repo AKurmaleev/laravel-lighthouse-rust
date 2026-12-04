@@ -9,20 +9,29 @@ use serde_json::{Map, Value as Json, json};
 
 use super::args::{BuilderArgs, builder_args, collect_rules, finalize, inject, prepare, transform};
 use super::loader::{AggregateBatch, AggregateKey, Batch, BatchLoader, KeyValue, RelationKey, load_related};
-use super::plan::{FieldPlan, ModelRef, Relation, RelationKind, Resolver};
+use super::plan::{FieldPlan, ModelRef, MorphTo, Relation, Resolver};
 use super::value::Enums;
 use crate::datasource::{Context, Mutation, MutationOutput, Row};
 use crate::error::{Error, Result};
-use crate::query::{Aggregate, Condition, QuerySpec};
+use crate::query::{Aggregate, Condition, QuerySpec, Trashed};
 use crate::registry::{GateCheck, Lighthouse, ResolveInfo};
 use crate::schema::Pagination;
-use crate::schema::{Directive, Document, PaginationKind};
+use crate::schema::{Directive, Document, HasDirectives, PaginationKind};
 
 /// State shared by every resolver of a schema.
 pub(crate) struct Shared {
     pub(crate) document: Document,
     pub(crate) enums: Enums,
     pub(crate) lighthouse: Lighthouse,
+    /// Every relation field, by parent type and field name.
+    pub(crate) relations: std::collections::HashMap<(String, String), Relation>,
+}
+
+impl Shared {
+    /// The relation field `name` of a type.
+    pub(crate) fn relation(&self, type_name: &str, name: &str) -> Option<&Relation> {
+        self.relations.get(&(type_name.to_owned(), name.to_owned()))
+    }
 }
 
 /// The inputs of one field resolution.
@@ -35,10 +44,8 @@ pub(crate) struct Call<'a> {
 
 /// Resolve a field to JSON, which the caller converts into a GraphQL value of the field's type.
 pub(crate) async fn run(shared: &Shared, plan: &FieldPlan, call: Call<'_>) -> Result<Json> {
-    if let Resolver::Attribute(attribute) = &plan.resolver
-        && plan.guards.is_none()
-        && plan.cans.is_empty()
-        && plan.throttle.is_none()
+    if plan.simple
+        && let Resolver::Attribute(attribute) = &plan.resolver
     {
         return Ok(call
             .root
@@ -70,9 +77,14 @@ pub(crate) async fn run(shared: &Shared, plan: &FieldPlan, call: Call<'_>) -> Re
         plan.empty_to_null,
     );
 
-    if plan.has_rules {
+    if plan.has_rules || plan.validator.is_some() {
         let mut rules = Vec::new();
-        collect_rules(document, &plan.field.args, &args, "", &mut rules);
+        collect_rules(&shared.lighthouse, document, &plan.field.args, &args, "", &mut rules);
+        if let Some(name) = &plan.validator
+            && let Some(validator) = shared.lighthouse.validators.get(name)
+        {
+            rules.extend(super::args::validator_rules(validator.as_ref(), &args, ""));
+        }
         if !rules.is_empty() {
             context.source().validate(rules, args.clone()).await?;
         }
@@ -82,35 +94,109 @@ pub(crate) async fn run(shared: &Shared, plan: &FieldPlan, call: Call<'_>) -> Re
         transform(document, &plan.field.args, &mut args, context.source().as_ref()).await?;
     }
 
+    super::uploads::store(document, &plan.field.args, &mut args, context).await?;
+
     inject(&mut args, &plan.injects, context);
 
     let mut builder = BuilderArgs::default();
     builder_args(document, &plan.field.args, &args, &mut builder)?;
-    let final_args = finalize(document, &plan.field.args, args);
+    if let Some(relation) = &plan.where_auth
+        && let Some(found) = shared.relation(&plan.model_type, relation)
+    {
+        let user_key = context
+            .user()
+            .and_then(|user| user.attributes().get(&found.related.key).cloned())
+            .unwrap_or(Json::Null);
+        let condition = json!({ "column": found.related.key, "operator": "=", "value": user_key });
+        builder.conditions.push(super::conditions::has(
+            shared,
+            &plan.model_type,
+            relation,
+            Some(&condition),
+            crate::query::Operator::Ge,
+            1,
+        )?);
+    }
+    let (final_args, nested) = if plan.is_mutation() {
+        super::nested::split(shared, &plan.model_type, &plan.field.args, args)?
+    } else {
+        (finalize(document, &plan.field.args, args), Vec::new())
+    };
+
+    let mut root = call.root.cloned();
+    if !plan.withs.is_empty()
+        && let Some(row) = root.as_mut()
+    {
+        super::eager::load_withs(shared, context, &plan.parent, &plan.withs, row).await?;
+    }
+    let root = root.as_ref();
 
     for can in plan.cans.iter().filter(|can| !can.bool("resolved").unwrap_or(false)) {
-        let outcome = authorize(shared, plan, can, context, &final_args, call.root, &builder, None).await;
+        let outcome = authorize(shared, plan, can, context, &final_args, root, &builder, None).await;
         if let Some(value) = can_outcome(can, outcome)? {
             return Ok(value);
         }
     }
 
-    let result = resolve(shared, plan, context, call.loader, call.root, &final_args, &builder).await?;
+    let cache_key = match &plan.cache {
+        Some(cache) => Some(super::cache::key(shared, plan, cache, context, root, &final_args).await?),
+        None => None,
+    };
+    if let Some(key) = &cache_key
+        && let Some(hit) = context.source().cache_get(key.clone()).await?
+    {
+        return Ok(hit);
+    }
+
+    let mut result = if plan.is_mutation() {
+        let work = async {
+            let mut attributes = final_args.clone();
+            let after = super::nested::apply_before(shared, context, &plan.model_type, nested, &mut attributes).await?;
+            let result = resolve(shared, plan, context, call.loader, root, &attributes, &builder).await?;
+            match &result {
+                Json::Array(rows) if !after.is_empty() => {
+                    for row in rows {
+                        super::nested::apply_after(shared, context, &plan.model_type, row, after.clone()).await?;
+                    }
+                }
+                row => super::nested::apply_after(shared, context, &plan.model_type, row, after).await?,
+            }
+            Ok(result)
+        };
+        context.source().transaction(Box::pin(work)).await?
+    } else {
+        resolve(shared, plan, context, call.loader, root, &final_args, &builder).await?
+    };
 
     for can in plan.cans.iter().filter(|can| can.bool("resolved").unwrap_or(false)) {
-        let outcome = authorize(
-            shared,
-            plan,
-            can,
-            context,
-            &final_args,
-            call.root,
-            &builder,
-            Some(&result),
-        )
-        .await;
+        let outcome = authorize(shared, plan, can, context, &final_args, root, &builder, Some(&result)).await;
         if let Some(value) = can_outcome(can, outcome)? {
             return Ok(value);
+        }
+    }
+
+    if plan.global_id && !result.is_null() {
+        result = Json::String(encode_global_id(&plan.parent, &result));
+    }
+
+    if !plan.lazy_loads.is_empty() {
+        super::eager::lazy_load(shared, context, &plan.model_type, &plan.lazy_loads, &mut result).await?;
+    }
+
+    if let (Some(key), Some(cache)) = (cache_key, &plan.cache) {
+        context
+            .source()
+            .cache_put(key, result.clone(), cache.max_age.map(Duration::from_secs))
+            .await?;
+    }
+
+    for directive in &plan.clear_caches {
+        super::cache::clear(shared, directive, context, &final_args, &result).await?;
+    }
+
+    for event in &plan.events {
+        if let Some(listener) = shared.lighthouse.events.get(event) {
+            listener(result.clone(), context.clone()).await?;
         }
     }
 
@@ -139,7 +225,7 @@ fn can_outcome(can: &Directive, outcome: Result<()>) -> Result<Option<Json>> {
 async fn check_throttle(plan: &FieldPlan, throttle: &Directive, context: &Context) -> Result<()> {
     if throttle.has("name") {
         return Err(Error::internal(
-            "named rate limiters are not supported by @throttle in laravel-lighthouse 0.1",
+            "named rate limiters are not supported by @throttle in laravel-lighthouse yet",
         ));
     }
 
@@ -215,7 +301,61 @@ async fn model_query(
         spec.filter(Condition::is_in(model.key.clone(), keys));
     }
 
+    let builder_methods = if with_field_constraints {
+        plan.field_builders
+            .iter()
+            .chain(builder.builder_methods.iter())
+            .collect::<Vec<_>>()
+    } else {
+        builder.builder_methods.iter().collect()
+    };
+    for (method, value) in builder_methods {
+        let apply = lighthouse
+            .builder_methods
+            .get(method)
+            .ok_or_else(|| Error::internal(format!("no builder method [{method}] is registered")))?;
+        apply(&mut spec, value);
+    }
+
+    let model_type = if model.name == plan.model.name {
+        plan.model_type.as_str()
+    } else {
+        model.name.as_str()
+    };
+    for (value, relation) in &builder.where_conditions {
+        let condition = super::conditions::where_conditions(shared, model_type, value, relation.as_deref())?;
+        spec.filter(condition);
+    }
+
+    apply_global_scopes(lighthouse, model, &mut spec, builder.trashed, &builder.without_scopes);
+
     Ok(spec)
+}
+
+/// Apply a model's global scopes and its soft delete scope, except the ones an argument turned off.
+pub(crate) fn apply_global_scopes(
+    lighthouse: &Lighthouse,
+    model: &ModelRef,
+    spec: &mut QuerySpec,
+    trashed: Option<Trashed>,
+    without: &[String],
+) {
+    spec.trashed = trashed.unwrap_or_default();
+    let disabled = |name: &str| {
+        without
+            .iter()
+            .any(|candidate| candidate == name || candidate.rsplit('\\').next() == Some(name))
+    };
+
+    if spec.trashed == Trashed::Without && disabled("SoftDeletingScope") {
+        spec.trashed = Trashed::With;
+    }
+
+    for (name, scope) in lighthouse.global_scopes.get(&model.name).into_iter().flatten() {
+        if !disabled(name) {
+            scope(spec);
+        }
+    }
 }
 
 fn rows_json(rows: Vec<Row>) -> Json {
@@ -422,26 +562,50 @@ async fn resolve(
             .await?;
             Ok(output.map_or(Json::Null, Json::Object))
         }
-        Resolver::Delete => {
-            let spec = if builder.is_empty() {
+        Resolver::Delete | Resolver::ForceDelete | Resolver::Restore => {
+            let mut keyed = BuilderArgs::default();
+            let builder = if builder.is_empty() {
                 let ids: Vec<Json> = match final_args.values().next() {
                     Some(Json::Array(ids)) => ids.clone(),
                     Some(Json::Null) | None => Vec::new(),
                     Some(id) => vec![id.clone()],
                 };
-                let mut spec = QuerySpec::table(model.table.clone());
-                spec.filter(Condition::is_in(model.key.clone(), ids));
-                for scope in &plan.scopes {
-                    if let Some(apply) = shared.lighthouse.scopes.get(&(model.name.clone(), scope.clone())) {
-                        apply(&mut spec, &Json::Null);
-                    }
+                if ids.is_empty() {
+                    return Ok(if plan.field.ty.is_list() {
+                        Json::Array(Vec::new())
+                    } else {
+                        Json::Null
+                    });
                 }
-                spec
+                keyed.keys = ids;
+                keyed.trashed = builder.trashed;
+                &keyed
             } else {
-                model_query(shared, plan, model, builder, final_args, true).await?
+                builder
             };
 
-            let outputs = source.mutate(vec![Mutation::Delete { query: spec }]).await?;
+            let mut spec = model_query(shared, plan, model, builder, final_args, true).await?;
+            let mutation = match &plan.resolver {
+                Resolver::ForceDelete => {
+                    if builder.trashed.is_none() {
+                        spec.trashed = Trashed::With;
+                    }
+                    Mutation::Delete {
+                        query: spec,
+                        force: true,
+                    }
+                }
+                Resolver::Restore => {
+                    spec.trashed = Trashed::Only;
+                    Mutation::Restore { query: spec }
+                }
+                _ => Mutation::Delete {
+                    query: spec,
+                    force: false,
+                },
+            };
+
+            let outputs = source.mutate(vec![mutation]).await?;
             let rows = match outputs.into_iter().next() {
                 Some(MutationOutput::Many(rows)) => rows,
                 _ => Vec::new(),
@@ -453,6 +617,11 @@ async fn resolve(
                 single(rows)
             })
         }
+        Resolver::MorphTo(morph) => {
+            morph_to_field(shared, plan, context, loader, root, final_args, builder, morph).await
+        }
+        Resolver::Namespaced => Ok(Json::Object(Row::new())),
+        Resolver::Node => node(shared, context, final_args).await,
     }
 }
 
@@ -500,7 +669,7 @@ async fn mutate_one(context: &Context, mutation: Mutation) -> Result<Option<Row>
     match context.source().mutate(vec![mutation]).await?.into_iter().next() {
         Some(MutationOutput::One(row)) => Ok(row),
         Some(MutationOutput::Many(rows)) => Ok(rows.into_iter().next()),
-        None => Ok(None),
+        Some(MutationOutput::Affected(_)) | None => Ok(None),
     }
 }
 
@@ -521,7 +690,20 @@ async fn relation_field(
     relation: &Relation,
     pagination: Option<&Pagination>,
 ) -> Result<Json> {
-    let many = matches!(relation.kind, RelationKind::HasMany | RelationKind::BelongsToMany);
+    let many = relation.kind.is_many();
+
+    // `@with` and `@lazyLoad` already loaded the relation onto the record.
+    if pagination.is_none()
+        && builder.is_empty()
+        && let Some(loaded) = root.and_then(|root| root.get(&plan.field.name))
+        && (if many {
+            loaded.is_array()
+        } else {
+            loaded.is_object() || loaded.is_null()
+        })
+    {
+        return Ok(loaded.clone());
+    }
     let mut spec = model_query(shared, plan, &relation.related, builder, final_args, true).await?;
     let limit = spec.limit.take();
 
@@ -537,10 +719,16 @@ async fn relation_field(
         match &relation.pivot {
             None => {
                 spec.filter(Condition::eq(relation.foreign.clone(), value.to_json()));
+                if let Some((column, morph)) = &relation.morph {
+                    spec.filter(Condition::eq(column.clone(), morph.clone()));
+                }
             }
             Some(pivot) => {
                 let mut pivot_query = QuerySpec::table(pivot.table.clone());
                 pivot_query.filter(Condition::eq(pivot.foreign_pivot_key.clone(), value.to_json()));
+                if let Some((column, morph)) = &pivot.morph {
+                    pivot_query.filter(Condition::eq(column.clone(), morph.clone()));
+                }
                 let related: Vec<Json> = context
                     .source()
                     .select(pivot_query)
@@ -929,4 +1117,143 @@ async fn authorize(
     }
 
     Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn morph_to_field(
+    shared: &Shared,
+    plan: &FieldPlan,
+    context: &Context,
+    loader: Option<&DataLoader<BatchLoader>>,
+    root: Option<&Row>,
+    final_args: &Row,
+    builder: &BuilderArgs,
+    morph: &MorphTo,
+) -> Result<Json> {
+    let Some(root) = root else { return Ok(Json::Null) };
+    let Some(type_value) = root.get(&morph.type_column).and_then(|value| match value {
+        Json::String(text) => Some(text.clone()),
+        Json::Null => None,
+        other => Some(other.to_string()),
+    }) else {
+        return Ok(Json::Null);
+    };
+    let Some(target) = morph.target(&type_value) else {
+        return Err(Error::internal(format!(
+            "the morph type [{type_value}] of {} matches no type",
+            plan.reference()
+        )));
+    };
+
+    let relation = Relation {
+        kind: super::plan::RelationKind::BelongsTo,
+        related: target.model.clone(),
+        related_type: target.type_name.clone(),
+        parent_key: morph.id_column.clone(),
+        foreign: target.model.key.clone(),
+        pivot: None,
+        morph: None,
+    };
+    let Some(value) = parent_value(Some(root), &relation) else {
+        return Ok(Json::Null);
+    };
+
+    let spec = model_query(shared, plan, &target.model, builder, final_args, false).await?;
+    let rows = match loader.filter(|_| shared.lighthouse.settings.batchload_relations) {
+        Some(loader) => {
+            let batch = Arc::new(Batch {
+                id: format!("{}|{}|{spec:?}", plan.reference(), target.type_name),
+                relation: relation.clone(),
+                query: spec,
+                limit: None,
+            });
+            loader.load_one(RelationKey { batch, value }).await?.unwrap_or_default()
+        }
+        None => load_related(
+            context.source().as_ref(),
+            &relation,
+            &spec,
+            std::slice::from_ref(&value),
+        )
+        .await?
+        .remove(&value)
+        .unwrap_or_default(),
+    };
+
+    Ok(rows.into_iter().next().map_or(Json::Null, |mut row| {
+        row.insert("__typename".to_owned(), Json::String(target.type_name.clone()));
+        Json::Object(row)
+    }))
+}
+
+/// Decode a Relay global ID (`base64("Type:id")`).
+pub(crate) fn decode_global_id(id: &str) -> Option<(String, String)> {
+    let bytes = base64::engine::general_purpose::STANDARD.decode(id).ok()?;
+    let text = String::from_utf8(bytes).ok()?;
+    let (type_name, key) = text.split_once(':')?;
+    Some((type_name.to_owned(), key.to_owned()))
+}
+
+/// Encode a Relay global ID.
+pub(crate) fn encode_global_id(type_name: &str, id: &Json) -> String {
+    let id = match id {
+        Json::String(text) => text.clone(),
+        other => other.to_string(),
+    };
+    base64::engine::general_purpose::STANDARD.encode(format!("{type_name}:{id}"))
+}
+
+/// The Relay `node(id:)` field: find a record of any `@node` type by its global ID.
+async fn node(shared: &Shared, context: &Context, final_args: &Row) -> Result<Json> {
+    let Some(id) = final_args.get("id").and_then(Json::as_str) else {
+        return Ok(Json::Null);
+    };
+    let Some((type_name, key)) = decode_global_id(id) else {
+        return Err(Error::client(format!("The ID {id} is not a valid global ID.")));
+    };
+    let Some(ty) = shared.document.get(&type_name).filter(|ty| ty.has_directive("node")) else {
+        return Err(Error::client(format!(
+            "[{type_name}] is not a type that implements Node."
+        )));
+    };
+
+    let key_value = key
+        .parse::<i64>()
+        .map_or_else(|_| Json::String(key.clone()), Json::from);
+
+    let row = if let Some(resolver_name) = ty.directive("node").and_then(|directive| directive.string("resolver")) {
+        let resolver = shared
+            .lighthouse
+            .resolvers
+            .get(resolver_name)
+            .ok_or_else(|| Error::internal(format!("no node resolver [{resolver_name}]")))?;
+        let mut args = Row::new();
+        args.insert("id".to_owned(), key_value);
+        resolver(ResolveInfo {
+            root: None,
+            args,
+            context: context.clone(),
+            parent_type: "Query".to_owned(),
+            field_name: "node".to_owned(),
+        })
+        .await?
+    } else {
+        let model = match ty.directive("node").and_then(|directive| directive.string("model")) {
+            Some(class) => super::plan::model_by_class(&shared.lighthouse, class),
+            None => super::plan::model_for_type(&shared.document, &shared.lighthouse, &type_name),
+        };
+        let mut spec = QuerySpec::table(model.table.clone());
+        spec.filter(Condition::eq(model.key.clone(), key_value));
+        apply_global_scopes(&shared.lighthouse, &model, &mut spec, None, &[]);
+        spec.limit(1);
+        single(context.source().select(spec).await?)
+    };
+
+    Ok(match row {
+        Json::Object(mut row) => {
+            row.insert("__typename".to_owned(), Json::String(type_name));
+            Json::Object(row)
+        }
+        other => other,
+    })
 }

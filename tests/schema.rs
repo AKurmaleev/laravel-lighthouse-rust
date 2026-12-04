@@ -59,14 +59,14 @@ async fn validate_schema_reports_valid_and_invalid_schemas() {
         .assert_error_output_contains("The defined schema is valid.");
 
     let broken = common::configure_with(LighthouseServiceProvider::new(
-        Lighthouse::new().schema_sdl("type Query { users: [User!]! @all @cache }"),
+        Lighthouse::new().schema_sdl("type Query { users: [User!]! @all @async }"),
     ))
     .create();
     broken
         .command("lighthouse:validate-schema")
         .await
         .assert_failed()
-        .assert_error_output_contains("@cache");
+        .assert_error_output_contains("@async");
 }
 
 #[laravel::test]
@@ -99,7 +99,7 @@ async fn introspection_depth_and_complexity_limits() {
     let app = common::app_from(common::configure().with_env("LIGHTHOUSE_SECURITY_MAX_QUERY_COMPLEXITY", "2")).await;
     app.graphql("{ user(id: 1) { id name email } }")
         .await
-        .assert_graphql_error_message("Query is too complex.");
+        .assert_graphql_error_message("Max query complexity should be 2 but got 4.");
 }
 
 #[laravel::test]

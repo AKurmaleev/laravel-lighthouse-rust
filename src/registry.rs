@@ -100,6 +100,12 @@ pub(crate) type BuilderFn = Arc<dyn Fn(&mut QuerySpec, &Row) + Send + Sync>;
 pub(crate) type GateFn = Arc<dyn Fn(GateCheck) -> BoxFuture<'static, Result<bool>> + Send + Sync>;
 pub(crate) type SearchFn = Arc<dyn Fn(String) -> BoxFuture<'static, Result<Vec<Json>>> + Send + Sync>;
 pub(crate) type ScalarFn = Arc<dyn Fn(&Json) -> bool + Send + Sync>;
+pub(crate) type GlobalScopeFn = Arc<dyn Fn(&mut QuerySpec) + Send + Sync>;
+pub(crate) type TypeResolverFn = Arc<dyn Fn(&Row) -> Option<String> + Send + Sync>;
+pub(crate) type EventFn = Arc<dyn Fn(Json, Context) -> BoxFuture<'static, Result<()>> + Send + Sync>;
+pub(crate) type BuilderMethodFn = Arc<dyn Fn(&mut QuerySpec, &Json) + Send + Sync>;
+pub(crate) type ValidatorFn = Arc<dyn Fn(&Row) -> Vec<(String, Vec<String>)> + Send + Sync>;
+pub(crate) type ComplexityFn = Arc<dyn Fn(usize, &Row) -> usize + Send + Sync>;
 
 /// Where a model type's rows live.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -144,6 +150,13 @@ pub struct Lighthouse {
     pub(crate) searches: HashMap<String, SearchFn>,
     pub(crate) models: HashMap<String, ModelInfo>,
     pub(crate) scalars: HashMap<String, ScalarFn>,
+    pub(crate) morphs: HashMap<String, String>,
+    pub(crate) global_scopes: HashMap<String, Vec<(String, GlobalScopeFn)>>,
+    pub(crate) type_resolvers: HashMap<String, TypeResolverFn>,
+    pub(crate) events: HashMap<String, EventFn>,
+    pub(crate) builder_methods: HashMap<String, BuilderMethodFn>,
+    pub(crate) validators: HashMap<String, ValidatorFn>,
+    pub(crate) complexities: HashMap<String, ComplexityFn>,
 }
 
 impl fmt::Debug for Lighthouse {
@@ -298,6 +311,87 @@ impl Lighthouse {
         F: Fn(&Json) -> bool + Send + Sync + 'static,
     {
         self.scalars.insert(name.into(), Arc::new(validate));
+        self
+    }
+
+    /// Set the value a model type's rows hold in polymorphic `*_type` columns. The default is the model name in
+    /// snake case (`BlogPost` to `blog_post`), as Laravel Rust stores it.
+    #[must_use]
+    pub fn morph_map(mut self, type_name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.morphs.insert(type_name.into(), value.into());
+        self
+    }
+
+    /// Register a global scope for a model type: it applies to every query on the model, unless an argument with
+    /// `@withoutGlobalScopes(names: ["name"])` is `true`.
+    #[must_use]
+    pub fn global_scope<F>(mut self, type_name: impl Into<String>, name: impl Into<String>, scope: F) -> Self
+    where
+        F: Fn(&mut QuerySpec) + Send + Sync + 'static,
+    {
+        self.global_scopes
+            .entry(type_name.into())
+            .or_default()
+            .push((name.into(), Arc::new(scope)));
+        self
+    }
+
+    /// Register the type resolver for `@interface(resolveType: "name")` or `@union(resolveType: "name")`: it names
+    /// the object type of a record.
+    #[must_use]
+    pub fn type_resolver<F>(mut self, name: impl Into<String>, resolve: F) -> Self
+    where
+        F: Fn(&Row) -> Option<String> + Send + Sync + 'static,
+    {
+        self.type_resolvers.insert(name.into(), Arc::new(resolve));
+        self
+    }
+
+    /// Register the listener for `@event(dispatch: "name")`: it receives the field's result, such as the created
+    /// model, after the field resolved. Dispatch a framework event from it.
+    #[must_use]
+    pub fn event<F, Fut>(mut self, name: impl Into<String>, listener: F) -> Self
+    where
+        F: Fn(Json, Context) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<()>> + Send + 'static,
+    {
+        self.events.insert(
+            name.into(),
+            Arc::new(move |value, context| Box::pin(listener(value, context))),
+        );
+        self
+    }
+
+    /// Register a method for `@builder(method: "name")`: it receives the query and the argument value (or the
+    /// directive's `value` on a field).
+    #[must_use]
+    pub fn builder_method<F>(mut self, name: impl Into<String>, method: F) -> Self
+    where
+        F: Fn(&mut QuerySpec, &Json) + Send + Sync + 'static,
+    {
+        self.builder_methods.insert(name.into(), Arc::new(method));
+        self
+    }
+
+    /// Register a validator for `@validator(class: "name")`: given the input, it returns Laravel rule strings per
+    /// field, such as `("email", vec!["required", "email"])`.
+    #[must_use]
+    pub fn validator<F>(mut self, name: impl Into<String>, rules: F) -> Self
+    where
+        F: Fn(&Row) -> Vec<(String, Vec<String>)> + Send + Sync + 'static,
+    {
+        self.validators.insert(name.into(), Arc::new(rules));
+        self
+    }
+
+    /// Register a complexity function for `@complexity(resolver: "name")`: it receives the complexity of the
+    /// selected children and the arguments, and returns the field's complexity.
+    #[must_use]
+    pub fn complexity<F>(mut self, name: impl Into<String>, complexity: F) -> Self
+    where
+        F: Fn(usize, &Row) -> usize + Send + Sync + 'static,
+    {
+        self.complexities.insert(name.into(), Arc::new(complexity));
         self
     }
 

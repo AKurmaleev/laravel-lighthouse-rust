@@ -142,6 +142,9 @@ pub(crate) async fn load_related(
         None => {
             let mut spec = query.clone();
             spec.filter(Condition::is_in(relation.foreign.clone(), parent_values));
+            if let Some((column, value)) = &relation.morph {
+                spec.filter(Condition::eq(column.clone(), value.clone()));
+            }
 
             for row in source.select(spec).await? {
                 if let Some(key) = row.get(&relation.foreign).and_then(KeyValue::from_json) {
@@ -152,6 +155,11 @@ pub(crate) async fn load_related(
         Some(pivot) => {
             let mut pivot_query = QuerySpec::table(pivot.table.clone());
             pivot_query.filter(Condition::is_in(pivot.foreign_pivot_key.clone(), parent_values));
+            if let Some((column, value)) = &pivot.morph {
+                pivot_query.filter(Condition::eq(column.clone(), value.clone()));
+            }
+            // A through table may soft delete; pivot tables never do.
+            pivot_query.trashed = query.trashed;
             let pivot_rows = source.select(pivot_query).await?;
 
             let related_values: Vec<Json> = pivot_rows
@@ -214,6 +222,51 @@ impl Loader<RelationKey> for BatchLoader {
     }
 }
 
+/// An aggregate computed over loaded rows, for relations through a pivot or intermediate table.
+fn aggregate_rows(rows: &[Row], function: Aggregate, column: &str) -> Json {
+    let values: Vec<&Json> = rows
+        .iter()
+        .filter_map(|row| {
+            if column == "*" {
+                Some(&Json::Bool(true))
+            } else {
+                row.get(column)
+            }
+        })
+        .filter(|value| !value.is_null())
+        .collect();
+    let numbers: Vec<f64> = values
+        .iter()
+        .filter_map(|value| {
+            value
+                .as_f64()
+                .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
+        })
+        .collect();
+    let number = |value: f64| {
+        if value.fract() == 0.0 && value.abs() < 9.0e15 {
+            Json::from(value as i64)
+        } else {
+            serde_json::Number::from_f64(value).map_or(Json::Null, Json::Number)
+        }
+    };
+
+    match function {
+        Aggregate::Count => Json::from(values.len()),
+        Aggregate::CountDistinct => {
+            let mut distinct: Vec<String> = values.iter().map(|value| value.to_string()).collect();
+            distinct.sort();
+            distinct.dedup();
+            Json::from(distinct.len())
+        }
+        _ if numbers.is_empty() => Json::Null,
+        Aggregate::Sum => number(numbers.iter().sum()),
+        Aggregate::Avg => number(numbers.iter().sum::<f64>() / numbers.len() as f64),
+        Aggregate::Min => number(numbers.iter().copied().fold(f64::INFINITY, f64::min)),
+        Aggregate::Max => number(numbers.iter().copied().fold(f64::NEG_INFINITY, f64::max)),
+    }
+}
+
 impl Loader<AggregateKey> for BatchLoader {
     type Value = Json;
     type Error = Error;
@@ -224,18 +277,22 @@ impl Loader<AggregateKey> for BatchLoader {
         for (batch, members) in group_by_batch(keys, |key| (key.batch.id.as_str(), Arc::clone(&key.batch))) {
             let values: Vec<Json> = members.iter().map(|key| key.value.to_json()).collect();
 
-            let (spec, group_column) = match &batch.relation.pivot {
-                None => {
-                    let mut spec = batch.query.clone();
-                    spec.filter(Condition::is_in(batch.relation.foreign.clone(), values));
-                    (spec, batch.relation.foreign.clone())
+            if batch.relation.pivot.is_some() {
+                let parents: Vec<KeyValue> = members.iter().map(|key| key.value.clone()).collect();
+                let rows = load_related(self.source.as_ref(), &batch.relation, &batch.query, &parents).await?;
+                for key in members {
+                    let related = rows.get(&key.value).map_or(&[][..], Vec::as_slice);
+                    out.insert(key.clone(), aggregate_rows(related, batch.function, &batch.column));
                 }
-                Some(pivot) => {
-                    let mut spec = QuerySpec::table(pivot.table.clone());
-                    spec.filter(Condition::is_in(pivot.foreign_pivot_key.clone(), values));
-                    (spec, pivot.foreign_pivot_key.clone())
-                }
-            };
+                continue;
+            }
+
+            let mut spec = batch.query.clone();
+            spec.filter(Condition::is_in(batch.relation.foreign.clone(), values));
+            if let Some((column, value)) = &batch.relation.morph {
+                spec.filter(Condition::eq(column.clone(), value.clone()));
+            }
+            let group_column = batch.relation.foreign.clone();
 
             let results = self
                 .source
