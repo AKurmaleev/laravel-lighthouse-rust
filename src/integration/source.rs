@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use ::laravel::db::{self, AnyRow, Builder, Decode, FromRow, Values, col};
+use ::laravel::db::{self, Builder, Decode, FromRow, Values, col};
 use ::laravel::validation::{DatabaseRules, Rule, Rules, ValidationError};
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value as Json};
@@ -18,8 +18,8 @@ use crate::rules::{FieldRules, RuleSpec, ValueKind};
 /// A row decoded without a struct: every column becomes a JSON value.
 struct DynRow(Row);
 
-fn decode_column(row: &AnyRow, index: usize) -> Json {
-    fn attempt<T: Decode>(row: &AnyRow, index: usize) -> Option<Option<T>> {
+fn decode_column(row: &db::Row, index: usize) -> Json {
+    fn attempt<T: Decode>(row: &db::Row, index: usize) -> Option<Option<T>> {
         Option::<T>::decode(row, index).ok()
     }
 
@@ -60,7 +60,7 @@ fn decode_column(row: &AnyRow, index: usize) -> Json {
 }
 
 impl FromRow for DynRow {
-    fn from_row(row: &AnyRow) -> ::laravel::Result<Self> {
+    fn from_row(row: &db::Row) -> ::laravel::Result<Self> {
         let names: Vec<String> = row.column_names().into_iter().map(str::to_owned).collect();
         let mut out = Map::new();
 
