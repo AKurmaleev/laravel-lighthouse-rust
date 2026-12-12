@@ -7,19 +7,19 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 **Unreleased draft on the declared immutable remote graph.** Current-revision CI results must be inspected before readiness; upstream review and registry release remain separate gates. The temporary
-[async-graphql fork](https://github.com/AKurmaleev/async-graphql/tree/0ee639d4edd7312f9bad616033ef8bbc50eb8145)
-is pinned to `0ee639d4edd7312f9bad616033ef8bbc50eb8145`, version `=7.2.1`; engine/parser/value/derive share
+[async-graphql fork](https://github.com/AKurmaleev/async-graphql/tree/a8fa3b11d9c70358f27d5f8b90fd24f512801eee)
+is pinned to `a8fa3b11d9c70358f27d5f8b90fd24f512801eee`, version `=7.2.1`; engine/parser/value/derive share
 that Git revision. Separate prerequisite commits check formatting/batch results and align released SQLx example
 drivers and handle disconnected WebSocket close/forwarding outcomes without retry, while retaining safe equivalent-schema
 rebuild reuse and all accepted native contracts. Cargo's reviewed
-final lock refresh changes only four Git identities versus the frozen review fixture; crate versions/checksums
-and registry edges are unchanged. Linux CI is not Windows runtime qualification. Earlier pin
+final lock refresh changes four Git identities and eight Windows-only edges within reviewed dependency ranges;
+crate versions/checksums are unchanged. Linux CI is not Windows runtime qualification. Earlier pin
 `d1936e160954249d4e25793bace2508671534a5c` remains historical acceptance evidence. Final acceptance used the declared graph without source overrides, not an uncommitted local
 engine patch. Required APIs are not released on crates.io; registry publication remains blocked until released
 engine APIs or an approved publication solution exists.
 
 Supporting upstream [draft PR #1854](https://github.com/async-graphql/async-graphql/pull/1854) is an **8.x**
-master adaptation at observed head `21464a3b1516e62da23ca20df8979c11547591e3`, not this package's dependency.
+master adaptation at observed head `ebbd1183d84515e4016fde8d3a141948f85d46d5`, not this package's dependency.
 Its recorded CI is `action_required` with zero jobs/check runs, not green. No package version bump, upstream merge
 or release is implied. See [README](README.md) and [test provenance](tests/PORTS.md).
 
