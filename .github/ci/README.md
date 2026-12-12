@@ -3,10 +3,10 @@
 The library keeps its existing ignored root `Cargo.lock` convention. This reviewed
 fixture preserves the dependency resolution used for native-capability acceptance:
 
-- `Cargo.lock` SHA-256: `c3f0125fd284c55dff8a6fb62757fb26662ea96e3eb0e528eb8d6dab2d4c3b70`.
+- `Cargo.lock` SHA-256: `45f756378db081a472961f4b75d0cbbbf2c886d017d0b5e9db1ef6037d02a635`.
 - `async-graphql`, parser, value and derive: `7.2.1`, all from
   `https://github.com/AKurmaleev/async-graphql` at
-  `d6f40a0717f97f88700771fda7d32a8013fc59c6`.
+  `a770905b6a3d03e73d9eba623f7492197417fc79`.
 - Cargo-generated prerequisite refresh changes the four coordinated Git identities, with no crate-version
   or checksum changes. Cargo also reselects already-locked Windows-only `windows-sys` edges for `errno`,
   `fs-set-times`, `io-extras`, `rustix`, `rustls-platform-verifier`, `tempfile`, `winapi-util` and `winx` within

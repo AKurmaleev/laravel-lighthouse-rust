@@ -7,10 +7,10 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 **Unreleased draft on the declared immutable remote graph.** Current-revision CI results must be inspected before readiness; upstream review and registry release remain separate gates. The temporary
-[async-graphql fork](https://github.com/AKurmaleev/async-graphql/tree/d6f40a0717f97f88700771fda7d32a8013fc59c6)
-is pinned to `d6f40a0717f97f88700771fda7d32a8013fc59c6`, version `=7.2.1`; engine/parser/value/derive share
+[async-graphql fork](https://github.com/AKurmaleev/async-graphql/tree/a770905b6a3d03e73d9eba623f7492197417fc79)
+is pinned to `a770905b6a3d03e73d9eba623f7492197417fc79`, version `=7.2.1`; engine/parser/value/derive share
 that Git revision. Separate prerequisite commits check formatting/batch results and align released SQLx example
-drivers and handle disconnected WebSocket close outcomes without retry, while retaining safe equivalent-schema
+drivers and handle disconnected WebSocket close/forwarding outcomes without retry, while retaining safe equivalent-schema
 rebuild reuse and all accepted native contracts. Cargo's reviewed
 lock refresh keeps crate versions/checksums unchanged; Windows-only edges are not Windows runtime qualification. Earlier pin
 `d1936e160954249d4e25793bace2508671534a5c` remains historical acceptance evidence. Final acceptance used the declared graph without source overrides, not an uncommitted local
@@ -18,7 +18,7 @@ engine patch. Required APIs are not released on crates.io; registry publication 
 engine APIs or an approved publication solution exists.
 
 Supporting upstream [draft PR #1854](https://github.com/async-graphql/async-graphql/pull/1854) is an **8.x**
-master adaptation at observed head `f171a211d48859bfa97c7eb28811c2a5a3c9cf9d`, not this package's dependency.
+master adaptation at observed head `caf229ed34bda353a6d6cdeeef09d593610cc528`, not this package's dependency.
 Its recorded CI is `action_required` with zero jobs/check runs, not green. No package version bump, upstream merge
 or release is implied. See [README](README.md) and [test provenance](tests/PORTS.md).
 
