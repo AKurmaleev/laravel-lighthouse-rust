@@ -19,9 +19,9 @@ reusing a PHP schema or its extension implementations. Execution runs on
 > **Unreleased native-capability work — temporary fork dependency.** This source tree implements lifecycle hooks,
 > executable extensions/scalar codecs, document caches and HTTP/Echo-style subscriptions. `Cargo.toml` now declares
 > async-graphql **7.2.1** from the public fork at immutable revision
-> [`d1936e160954249d4e25793bace2508671534a5c`](https://github.com/AKurmaleev/async-graphql/tree/d1936e160954249d4e25793bace2508671534a5c).
-> Engine/parser/value/derive resolve together to that Git revision; local acceptance used this declared remote
-> graph **without source overrides**. Ordinary crates.io 7.2.1 lacks the required APIs/fixes. Package publication,
+> [`6545e9b43f5f93ecf29282191e3f5ea82f54e4ee`](https://github.com/AKurmaleev/async-graphql/tree/6545e9b43f5f93ecf29282191e3f5ea82f54e4ee).
+> Engine/parser/value/derive resolve together to that Git revision; historical local acceptance used its
+> formatter-only predecessor's declared remote graph **without source overrides**. Ordinary crates.io 7.2.1 lacks the required APIs/fixes. Package publication,
 > exact pushed-head CI and MSRV verification remain pending; crates.io publication is blocked until the engine APIs
 > are released or an approved registry-publication solution exists. See [dependency status](#temporary-engine-fork)
 > and [test provenance](tests/PORTS.md). The installation commands below select published packages, not this work.
@@ -44,10 +44,12 @@ cargo add laravel-lighthouse --no-default-features
 ## Temporary engine fork
 
 The [declared dependency](Cargo.toml) is `async-graphql = 7.2.1` with exact version constraint `=7.2.1` and Git
-`rev = "d1936e160954249d4e25793bace2508671534a5c"` from
+`rev = "6545e9b43f5f93ecf29282191e3f5ea82f54e4ee"` from
 [`AKurmaleev/async-graphql`](https://github.com/AKurmaleev/async-graphql), compatibility branch
 `fix/7.2-native-capabilities`. The immutable revision, not the moving branch name, determines the source.
-Its workspace dependencies keep parser/value/derive at the same Git source/revision; the verified graph has no
+This is the formatter-only successor to historical acceptance pin `d1936e160954249d4e25793bace2508671534a5c`;
+engine behavior, manifests and test assertions are unchanged. Its workspace dependencies keep parser/value/derive
+at the same Git source/revision; the graph has no
 mixed registry/8.x engine identities, local engine paths or command-scoped source overrides.
 
 Supporting upstream **draft** [PR #1854](https://github.com/async-graphql/async-graphql/pull/1854) targets upstream

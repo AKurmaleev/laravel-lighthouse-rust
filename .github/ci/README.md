@@ -3,10 +3,12 @@
 The library keeps its existing ignored root `Cargo.lock` convention. This reviewed
 fixture preserves the dependency resolution used for native-capability acceptance:
 
-- `Cargo.lock` SHA-256: `f7011674819d438bd46bfcaac60294220cea1e750180be8de10fe170b0f50fa6`.
+- `Cargo.lock` SHA-256: `de2d7fb462ea1f24148a74f266000d521ca79cc0f751a98927343689b367f003`.
 - `async-graphql`, parser, value and derive: `7.2.1`, all from
   `https://github.com/AKurmaleev/async-graphql` at
-  `d1936e160954249d4e25793bace2508671534a5c`.
+  `6545e9b43f5f93ecf29282191e3f5ea82f54e4ee`.
+- Formatter-only successor to historical engine pin `d1936e160954249d4e25793bace2508671534a5c`;
+  only the four Git source identities changed in the lock, not dependency versions/features.
 - No local source overrides, registry engine duplicate or 8.x substitution.
 
 [CI](../workflows/ci.yml) copies this file to the ignored root lockfile, then uses

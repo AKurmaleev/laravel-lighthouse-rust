@@ -7,9 +7,10 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 **Implemented locally on the declared immutable remote graph; publication/CI/MSRV pending.** The temporary
-[async-graphql fork](https://github.com/AKurmaleev/async-graphql/tree/d1936e160954249d4e25793bace2508671534a5c)
-is pinned to `d1936e160954249d4e25793bace2508671534a5c`, version `=7.2.1`; engine/parser/value/derive share
-that Git revision. Final acceptance used this manifest graph without source overrides, not an uncommitted local
+[async-graphql fork](https://github.com/AKurmaleev/async-graphql/tree/6545e9b43f5f93ecf29282191e3f5ea82f54e4ee)
+is pinned to `6545e9b43f5f93ecf29282191e3f5ea82f54e4ee`, version `=7.2.1`; engine/parser/value/derive share
+that Git revision. This formatter-only successor preserves the behavior accepted at historical pin
+`d1936e160954249d4e25793bace2508671534a5c`. Final acceptance used the declared graph without source overrides, not an uncommitted local
 engine patch. Required APIs are not released on crates.io; registry publication remains blocked until released
 engine APIs or an approved publication solution exists.
 
