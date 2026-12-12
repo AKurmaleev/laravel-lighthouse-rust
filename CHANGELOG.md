@@ -15,7 +15,7 @@ engine patch. Required APIs are not released on crates.io; registry publication 
 engine APIs or an approved publication solution exists.
 
 Supporting upstream [draft PR #1854](https://github.com/async-graphql/async-graphql/pull/1854) is an **8.x**
-master adaptation at observed head `b9d2a81ba8e2848af578198741dc0314753f087c`, not this package's dependency.
+master adaptation at observed head `bdb632bb7d72b612f931ebbe0cf3ca289cfaab82`, not this package's dependency.
 Its recorded CI is `action_required` with zero jobs/check runs, not green. No package version bump, upstream merge
 or release is implied. See [README](README.md) and [test provenance](tests/PORTS.md).
 

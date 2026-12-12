@@ -53,7 +53,7 @@ at the same Git source/revision; the graph has no
 mixed registry/8.x engine identities, local engine paths or command-scoped source overrides.
 
 Supporting upstream **draft** [PR #1854](https://github.com/async-graphql/async-graphql/pull/1854) targets upstream
-`master` on the **8.0.0-rc.5** line. Its observed head is `b9d2a81ba8e2848af578198741dc0314753f087c`,
+`master` on the **8.0.0-rc.5** line. Its observed head is `bdb632bb7d72b612f931ebbe0cf3ca289cfaab82`,
 **not the package's 7.2.1 pin**. Recorded CI at that head is `action_required`, with zero jobs/check runs;
 maintainer workflow approval is needed. This is not CI green, upstream approval, a merge or a release.
 
@@ -68,6 +68,13 @@ available and verified. The package version remains unchanged; downstream depend
 Rust `1.99.0` and stable matrix, formatting, mandatory error-discard Clippy gates and alternate-driver
 compilation checks. The ignored root lockfile convention remains unchanged. A defined workflow is not a
 passing run: inspect results for the exact PR revision; fork approval or pending MSRV remains a blocker.
+
+Closure source `33dc0cddc62d5c3977539b113c8bd750aec2ae43` passed [all six fork jobs](https://github.com/AKurmaleev/laravel-lighthouse-rust/actions/runs/48981040937):
+Rust 1.99.0/stable core and default, both alternate-driver builds, and the explicit stable/default live Reverb step.
+An independent tiny project consumed that normal Git dependency without path/command patches and passed equivalent
+rebuilt-schema execution. This is not registry availability: `cargo package --locked` archive verification fails
+against normalized registry 7.2.1 because the required APIs are absent. Maintainers must release coordinated engine
+APIs or approve another registry-publication route; no merge/release is performed by this contribution.
 
 ## Registering the provider
 
