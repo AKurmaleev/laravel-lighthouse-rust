@@ -59,6 +59,9 @@ or release is implied. See [README](README.md) and [test provenance](tests/PORTS
 
 ### Fixed
 
+- Linux-native Reverb verification owns Cargo process groups through timeout/interruption and root exit,
+  bounds capture without pipe EOF waits, and rejects unsupported platforms before launch. Real synchronized
+  descendant fixtures verify tree termination and subsequent server/directory cleanup.
 - Native Reverb verification supervisor attempts remaining cleanup after wait, reader or pipe failures;
   failure-injection tests preserve original error context and reject cleanup failure as success.
 - Alias/non-null bubbling and scalar list-item error completion, including indexed paths and nullable boundaries,

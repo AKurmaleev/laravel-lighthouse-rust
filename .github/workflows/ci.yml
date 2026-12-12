@@ -22,10 +22,14 @@ jobs:
       RUSTUP_TOOLCHAIN: ${{ matrix.toolchain }}
       CARGO_TERM_COLOR: always
       CARGO_BUILD_JOBS: "2"
+      CARGO_TARGET_DIR: ${{ runner.temp }}/lighthouse-owned-target
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - name: Inventory exclusive build target
+        id: target
+        run: python3 -c 'import json,os,pathlib; p=pathlib.Path(os.environ["CARGO_TARGET_DIR"]); print(json.dumps({"reserved_owned_target":str(p),"run":os.environ["GITHUB_RUN_ID"],"cleanup_owner":"job finally"}),flush=True); p.mkdir(exist_ok=False)'
       - name: Install selected toolchain
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt --component clippy
       - name: Restore reviewed dependency resolution
@@ -51,6 +55,9 @@ jobs:
       - name: Qualify native Reverb and queued WebSocket delivery
         if: matrix.toolchain == 'stable' && matrix.features == 'default'
         run: python3 .github/ci/reverb-interop.py
+      - name: Dispose exclusive build target
+        if: always() && steps.target.outcome == 'success'
+        run: python3 -c 'import json,os,pathlib,shutil; p=pathlib.Path(os.environ["CARGO_TARGET_DIR"]); assert not p.is_symlink(); shutil.rmtree(p); assert not p.exists(); print(json.dumps({"owned_target_removed":str(p)}))'
 
   drivers:
     name: Build ${{ matrix.driver }} adapter
@@ -64,10 +71,14 @@ jobs:
       RUSTUP_TOOLCHAIN: stable
       CARGO_TERM_COLOR: always
       CARGO_BUILD_JOBS: "2"
+      CARGO_TARGET_DIR: ${{ runner.temp }}/lighthouse-owned-target
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - name: Inventory exclusive build target
+        id: target
+        run: python3 -c 'import json,os,pathlib; p=pathlib.Path(os.environ["CARGO_TARGET_DIR"]); print(json.dumps({"reserved_owned_target":str(p),"run":os.environ["GITHUB_RUN_ID"],"cleanup_owner":"job finally"}),flush=True); p.mkdir(exist_ok=False)'
       - name: Install stable toolchain
         run: rustup toolchain install stable --profile minimal
       - name: Restore reviewed dependency resolution
@@ -76,3 +87,6 @@ jobs:
         env:
           DRIVER: ${{ matrix.driver }}
         run: cargo check --locked --no-default-features --features "laravel,$DRIVER" --lib
+      - name: Dispose exclusive build target
+        if: always() && steps.target.outcome == 'success'
+        run: python3 -c 'import json,os,pathlib,shutil; p=pathlib.Path(os.environ["CARGO_TARGET_DIR"]); assert not p.is_symlink(); shutil.rmtree(p); assert not p.exists(); print(json.dumps({"owned_target_removed":str(p)}))'

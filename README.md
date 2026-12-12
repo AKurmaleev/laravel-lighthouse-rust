@@ -543,6 +543,9 @@ WebSocket join → serialized SQLite job → actual worker → exact `lighthouse
 by unsubscribe/no-delivery and denied reauthorization. CI's stable/default job runs it explicitly. Its one
 opt-in test is ignored by ordinary suites, never silently replaced by a synthetic receiver. The runner owns
 and stops/waits the server and removes its isolated application directory on success/failure.
+The qualification supervisor is Linux-only and fails before launch on Windows/unsupported platforms;
+Cargo commands use bounded owned-process-group cleanup, including stdout-holding descendants on
+timeout/interruption. See the [CI lifecycle contract](.github/ci/README.md).
 This is native Reverb/Pusher wire interoperability, not a browser Echo SDK, distributed durability or production certification. A separate public-package
 characterization preserves an aliased scalar list item's single indexed error, then delivers a clean next
 publication without inherited errors/receipts. The engine fix owns true continuing-stream error isolation;

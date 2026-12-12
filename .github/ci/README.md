@@ -43,14 +43,35 @@ shared external services, deployment or release steps. The stable/default job ad
 `python3 .github/ci/reverb-interop.py`: one explicit opt-in test against a task-owned real native
 Reverb process. The runner discovers its executable through Cargo JSON, binds loopback port 0,
 uses an empty temporary application directory and synthetic credentials, and stops/waits/removes
-its owned resources in finally. `python3 -B .github/ci/test_reverb_interop.py` separately checks
-terminate/wait/kill/reader/pipe cleanup failures, combined errors and original error context through
-the real supervisor with mocked OS boundaries. Cleanup errors remain failures; later cleanup attempts
-are not skipped. Ordinary suites ignore this opt-in case; the explicit CI step
+its owned resources in finally. The supervisor is **Linux-only** (Ubuntu CI, Python 3.11+,
+procfs and `waitid(WNOWAIT)`); it rejects Windows/unsupported platforms before creating directories
+or launching any command. This restriction applies to the qualification helper, not the package API.
+
+Cargo commands start in a new owned session/process group. The unreaped direct-child leader reserves
+its PID/group identity until final signalling; procfs start/session/group checks reject a foreign
+anchor. Root exit is not tree completion. TERM gets a finite grace, then the entire owned group gets
+KILL and a bounded liveness check/root wait, including timeout, SIGINT and SIGTERM paths. No signals
+are sent after reaping the anchor. These are trusted Cargo/compiler/test commands that must not
+daemonize or escape their session; this is lifecycle ownership, not a hostile-process sandbox.
+Cancellation is deferred across launch until the handle is owned and masked during bounded cleanup.
+Command capture uses a regular temporary file, not a pipe whose inherited writer can delay EOF;
+retained output is capped at 16 MiB, with file growth polled during the command (not a hard disk quota).
+Primary command errors retain additional cleanup failures as exception notes.
+
+`python3 -B .github/ci/test_reverb_interop.py` checks terminate/wait/kill/reader/pipe cleanup failures
+and original error context at mocked OS boundaries, plus actual synchronized root/child/grandchild
+lifecycle through real `checked()`/`main()`: timeout, SIGINT/SIGTERM, exited-root stdout-holding orphans,
+TERM refusal followed by KILL, and subsequent Reverb/application-directory cleanup. Linux test-only
+subreaper custody reaps exact fixture identities; pidfd-guarded test-finally cleanup protects failing
+regressions. Fixture safety deadlines prevent indefinite leaks. Unsupported-platform and foreign-anchor
+controls fail closed. Cleanup errors remain failures; later cleanup attempts are not skipped. Ordinary suites ignore this opt-in case; the explicit CI step
 must pass before claiming live native Reverb/Pusher wire qualification. No browser Echo SDK or
 cross-process SQLite durability claim follows. Fork workflow approval and exact
 revision results must be inspected before declaring CI green. MSRV is a required
-CI gate, not inferred from a stable-only local pass.
+CI gate, not inferred from a stable-only local pass. Each hosted job inventories an exclusive
+`CARGO_TARGET_DIR` under its private runner temp root, then an `always()` step removes/verifies that
+exact target after logs are captured. Fixture/application/capture temporaries have their own finally
+cleanup. Provider-managed toolchains and Cargo home remain under GitHub runner custody, never broadly deleted.
 
 Required engine APIs remain unreleased. See [dependency status](../../README.md#temporary-engine-fork):
 the separate upstream 8.x draft is not this 7.2.1 pin, and registry publication
