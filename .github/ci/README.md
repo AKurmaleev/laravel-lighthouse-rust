@@ -3,14 +3,16 @@
 The library keeps its existing ignored root `Cargo.lock` convention. This reviewed
 fixture preserves the dependency resolution used for native-capability acceptance:
 
-- `Cargo.lock` SHA-256: `89d8ed8c68318ff28ba6790b6c120691a0ccdde2a7252e1bbdbb02f62ff42220`.
+- `Cargo.lock` SHA-256: `516f431de2a11d5a44cb77d51a261248891c2b0e861f334bcddaa5412ab06200`.
 - `async-graphql`, parser, value and derive: `7.2.1`, all from
   `https://github.com/AKurmaleev/async-graphql` at
-  `a8fa3b11d9c70358f27d5f8b90fd24f512801eee`.
-- Final Cargo-generated prerequisite refresh changes the four coordinated Git identities versus the
-  frozen native-review fixture, with no crate-version or checksum changes. Cargo also reselects already-locked
+  `092793e3e3cb3d77054d1ade339e1598c8e31358`.
+- Cargo-generated recovery refresh changes the four coordinated Git identities versus preceding package
+  `b83c48080b34c9f472a86cad3053cf8946a09d68`, with no crate-version or checksum changes.
+  Cargo also reselects already-locked
   Windows-only `windows-sys` edges for `errno`, `fs-set-times`, `io-extras`, `rustix`,
-  `rustls-platform-verifier`, `tempfile`, `winapi-util` and `winx` within their declared ranges.
+  `rustls-platform-verifier`, `tempfile`, `winapi-util` and `winx` to `0.52.0` within their declared ranges.
+  This is eight changed Windows-only edges versus that preceding fixture, not a four-change-only update.
   Linux CI is not Windows runtime qualification; downstream Git consumers resolve their own graph.
 - Earlier real Reverb/Pusher qualification added `laravel-rust-reverb 0.3.0`,
   `tokio-tungstenite/tungstenite 0.29.0`, and `data-encoding 2.11.1`; those versions are retained.

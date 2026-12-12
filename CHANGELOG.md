@@ -7,19 +7,20 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 **Unreleased draft on the declared immutable remote graph.** Current-revision CI results must be inspected before readiness; upstream review and registry release remain separate gates. The temporary
-[async-graphql fork](https://github.com/AKurmaleev/async-graphql/tree/a8fa3b11d9c70358f27d5f8b90fd24f512801eee)
-is pinned to `a8fa3b11d9c70358f27d5f8b90fd24f512801eee`, version `=7.2.1`; engine/parser/value/derive share
+[async-graphql fork](https://github.com/AKurmaleev/async-graphql/tree/092793e3e3cb3d77054d1ade339e1598c8e31358)
+is pinned to `092793e3e3cb3d77054d1ade339e1598c8e31358`, version `=7.2.1`; engine/parser/value/derive share
 that Git revision. Separate prerequisite commits check formatting/batch results and align released SQLx example
 drivers and handle disconnected WebSocket close/forwarding outcomes without retry, while retaining safe equivalent-schema
 rebuild reuse and all accepted native contracts. Cargo's reviewed
-final lock refresh changes four Git identities and eight Windows-only edges within reviewed dependency ranges;
+recovery lock refresh changes four Git identities and eight Windows-only edges versus preceding package
+`b83c48080b34c9f472a86cad3053cf8946a09d68`, within reviewed dependency ranges;
 crate versions/checksums are unchanged. Linux CI is not Windows runtime qualification. Earlier pin
 `d1936e160954249d4e25793bace2508671534a5c` remains historical acceptance evidence. Final acceptance used the declared graph without source overrides, not an uncommitted local
 engine patch. Required APIs are not released on crates.io; registry publication remains blocked until released
 engine APIs or an approved publication solution exists.
 
 Supporting upstream [draft PR #1854](https://github.com/async-graphql/async-graphql/pull/1854) is an **8.x**
-master adaptation at observed head `ebbd1183d84515e4016fde8d3a141948f85d46d5`, not this package's dependency.
+master adaptation at observed head `50aedfd8fc7c64f4968dad79b08c10bb7e169c83`, not this package's dependency.
 Its recorded CI is `action_required` with zero jobs/check runs, not green. No package version bump, upstream merge
 or release is implied. See [README](README.md) and [test provenance](tests/PORTS.md).
 
@@ -62,6 +63,10 @@ or release is implied. See [README](README.md) and [test provenance](tests/PORTS
   need updates. Query caching now defaults on, validation reuse defaults off; native document TTL is 300 seconds.
 
 ### Fixed
+
+- Engine prerequisite: rejected or cancelled delayed DataLoader tasks release their exact queue generation,
+  wake all queued callers through the documented panic boundary and allow same-loader retries without
+  draining detached accepted batches or newer queues. No generic loader error value is fabricated.
 
 - Linux-native Reverb verification owns Cargo process groups through timeout/interruption and root exit,
   bounds capture without pipe EOF waits, and rejects unsupported platforms before launch. Real synchronized

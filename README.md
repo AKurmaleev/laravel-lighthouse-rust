@@ -19,7 +19,7 @@ reusing a PHP schema or its extension implementations. Execution runs on
 > **Unreleased native-capability work — temporary fork dependency.** This source tree implements lifecycle hooks,
 > executable extensions/scalar codecs, document caches and HTTP/Echo-style subscriptions. `Cargo.toml` now declares
 > async-graphql **7.2.1** from the public fork at immutable revision
-> [`a8fa3b11d9c70358f27d5f8b90fd24f512801eee`](https://github.com/AKurmaleev/async-graphql/tree/a8fa3b11d9c70358f27d5f8b90fd24f512801eee).
+> [`092793e3e3cb3d77054d1ade339e1598c8e31358`](https://github.com/AKurmaleev/async-graphql/tree/092793e3e3cb3d77054d1ade339e1598c8e31358).
 > Engine/parser/value/derive resolve together to that Git revision **without source overrides**.
 > Equivalent rebuilt-schema proof reuse and live native Reverb/Pusher delivery are qualified below.
 > Ordinary crates.io 7.2.1 lacks the required APIs/fixes. Crates.io publication is blocked until the engine APIs
@@ -44,20 +44,23 @@ cargo add laravel-lighthouse --no-default-features
 ## Temporary engine fork
 
 The [declared dependency](Cargo.toml) is `async-graphql = 7.2.1` with exact version constraint `=7.2.1` and Git
-`rev = "a8fa3b11d9c70358f27d5f8b90fd24f512801eee"` from
+`rev = "092793e3e3cb3d77054d1ade339e1598c8e31358"` from
 [`AKurmaleev/async-graphql`](https://github.com/AKurmaleev/async-graphql), compatibility branch
 `fix/7.2-native-capabilities`. The immutable revision, not the moving branch name, determines the source.
 This revision retains safe equivalent-schema rebuild reuse and the accepted completion contracts. Separate
 prerequisite commits check infallible String formatting, document cancelled batch replies, and align the
 7.x SQLx examples to released 0.8.6, and check disconnected WebSocket close/forwarding outcomes without retry.
 Public forwarding characterizations cover normal acknowledgement and terminal transport failure.
+Rejected or cancelled delayed DataLoader tasks now drain only their own queued batch and wake every queued
+caller through the documented panic boundary; later same-loader/same-key calls can retry. Detached accepted
+batches and newer queues retain their owners. Public rejection/retry and concurrent-batch controls cover both lines.
 No feature gate or error-discard lint was disabled.
 Earlier formatter-only and behavioral acceptance pins remain historical evidence, not current source identities. Its workspace dependencies keep parser/value/derive
 at the same Git source/revision; the graph has no
 mixed registry/8.x engine identities, local engine paths or command-scoped source overrides.
 
 Supporting upstream **draft** [PR #1854](https://github.com/async-graphql/async-graphql/pull/1854) targets upstream
-`master` on the **8.0.0-rc.5** line. Its observed head is `ebbd1183d84515e4016fde8d3a141948f85d46d5`,
+`master` on the **8.0.0-rc.5** line. Its observed head is `50aedfd8fc7c64f4968dad79b08c10bb7e169c83`,
 **not the package's 7.2.1 pin**. Recorded CI at that head is `action_required`, with zero jobs/check runs;
 maintainer workflow approval is needed. This is not CI green, upstream approval, a merge or a release.
 
