@@ -59,6 +59,8 @@ or release is implied. See [README](README.md) and [test provenance](tests/PORTS
 
 ### Fixed
 
+- Native Reverb verification supervisor attempts remaining cleanup after wait, reader or pipe failures;
+  failure-injection tests preserve original error context and reject cleanup failure as success.
 - Alias/non-null bubbling and scalar list-item error completion, including indexed paths and nullable boundaries,
   through supporting engine completion fixes rather than response rewriting or nullability changes.
 - Nullable object subscription events, root-fragment selection and event-local error accumulation through the

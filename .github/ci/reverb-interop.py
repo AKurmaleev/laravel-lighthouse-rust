@@ -22,6 +22,44 @@ def checked(args, env, timeout=600):
     return result.stdout
 
 
+def cleanup_server(server, reader):
+    """Attempt every owned cleanup step; callers must fail on returned errors."""
+    errors = []
+    if server is None:
+        return errors
+    try:
+        if server.poll() is None:
+            server.terminate()
+    except OSError as error:
+        errors.append(f"terminate: {error}")
+    try:
+        server.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        try:
+            server.kill()
+        except OSError as error:
+            errors.append(f"kill: {error}")
+        try:
+            server.wait(timeout=10)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            errors.append(f"wait: {error}")
+    except OSError as error:
+        errors.append(f"wait: {error}")
+    if reader is not None:
+        try:
+            reader.join(timeout=5)
+            if reader.is_alive():
+                errors.append("server output reader did not terminate")
+        except RuntimeError as error:
+            errors.append(f"reader join: {error}")
+    if server.stdout is not None:
+        try:
+            server.stdout.close()
+        except OSError as error:
+            errors.append(f"stdout close: {error}")
+    return errors
+
+
 def main():
     env = dict(os.environ)
     # The caller owns target/home caches; this runner owns only this empty app directory.
@@ -46,7 +84,6 @@ def main():
         server = None
         reader = None
         pending = queue.Queue(maxsize=256)
-        errors = []
         try:
             server = subprocess.Popen([artifacts[0], "reverb:start", "--host=127.0.0.1", "--port=0"],
                                       cwd=directory, env=server_env, stdin=subprocess.DEVNULL,
@@ -85,30 +122,9 @@ def main():
                      "real_native_reverb_delivers_queued_subscription", "--", "--ignored", "--exact",
                      "--test-threads=1"], dict(env, LIGHTHOUSE_REVERB_TEST_ENDPOINT=endpoint))
         finally:
+            errors = cleanup_server(server, reader)
             if server is not None:
-                try:
-                    if server.poll() is None:
-                        server.terminate()
-                except OSError as error:
-                    errors.append(f"terminate: {error}")
-                try:
-                    server.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    try:
-                        server.kill()
-                    except OSError as error:
-                        errors.append(f"kill: {error}")
-                    try:
-                        server.wait(timeout=10)
-                    except (OSError, subprocess.TimeoutExpired) as error:
-                        errors.append(f"wait: {error}")
-                if reader is not None:
-                    reader.join(timeout=5)
-                    if reader.is_alive():
-                        errors.append("server output reader did not terminate")
-                if server.stdout is not None:
-                    server.stdout.close()
-                print(json.dumps({"server_pid": server.pid, "waited": server.poll() is not None,
+                print(json.dumps({"server_pid": server.pid, "waited": server.returncode is not None,
                                   "cleanup_errors": errors}), flush=True)
             if errors:
                 raise RuntimeError("; ".join(errors))

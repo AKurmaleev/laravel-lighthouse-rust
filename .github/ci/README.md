@@ -43,7 +43,10 @@ shared external services, deployment or release steps. The stable/default job ad
 `python3 .github/ci/reverb-interop.py`: one explicit opt-in test against a task-owned real native
 Reverb process. The runner discovers its executable through Cargo JSON, binds loopback port 0,
 uses an empty temporary application directory and synthetic credentials, and stops/waits/removes
-its owned resources in finally. Ordinary suites ignore this opt-in case; the explicit CI step
+its owned resources in finally. `python3 -B .github/ci/test_reverb_interop.py` separately checks
+terminate/wait/kill/reader/pipe cleanup failures, combined errors and original error context through
+the real supervisor with mocked OS boundaries. Cleanup errors remain failures; later cleanup attempts
+are not skipped. Ordinary suites ignore this opt-in case; the explicit CI step
 must pass before claiming live native Reverb/Pusher wire qualification. No browser Echo SDK or
 cross-process SQLite durability claim follows. Fork workflow approval and exact
 revision results must be inspected before declaring CI green. MSRV is a required
