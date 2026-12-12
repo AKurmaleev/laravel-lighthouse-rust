@@ -4,6 +4,64 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project follows
 [Semantic Versioning](https://semver.org/) (0.x releases may change the API between minor versions).
 
+## [Unreleased]
+
+**Implemented locally on the declared immutable remote graph; publication/CI/MSRV pending.** The temporary
+[async-graphql fork](https://github.com/AKurmaleev/async-graphql/tree/d1936e160954249d4e25793bace2508671534a5c)
+is pinned to `d1936e160954249d4e25793bace2508671534a5c`, version `=7.2.1`; engine/parser/value/derive share
+that Git revision. Final acceptance used this manifest graph without source overrides, not an uncommitted local
+engine patch. Required APIs are not released on crates.io; registry publication remains blocked until released
+engine APIs or an approved publication solution exists.
+
+Supporting upstream [draft PR #1854](https://github.com/async-graphql/async-graphql/pull/1854) is an **8.x**
+master adaptation at observed head `94ecdbfc92ffba053a7162f1810483c9e3f76609`, not this package's dependency.
+Its recorded CI is `action_required` with zero jobs/check runs, not green. No package version bump, upstream merge
+or release is implied. See [README](README.md) and [test provenance](tests/PORTS.md).
+
+### Added
+
+- Five native lifecycle contracts: schema `ManipulateAST`, operation `StartExecution`, `BuildExtensionsResponse`,
+  `ManipulateResult`, `EndExecution`; fresh per-operation callback state, explicit ordinary-error finalization and
+  cancellation limits.
+- Executable field directives/global middleware with consuming continuations, retained definitions/defaults,
+  repeatability, explicit metadata-only registration and opt-in `@field` resolver replacement.
+- Directional `ScalarCodec` parsing/serialization and explicit scalar aliases, preserving legacy predicate-only
+  bindings. Conversion remains per affected field argument, not operation-wide transactional coercion.
+- Automatic parsed-query cache (enabled by default) and opt-in structural-validation reuse, independent controls,
+  named typed stores, bounded memory/TTL/admission and actual-work counters. Opaque entries are process-local and
+  shared only by a compiled schema and its clones; outages fall back to cold execution with enforcement intact.
+- Lighthouse-style HTTP Subscription registration/receipts and `@subscription`/`@broadcast`, native registration,
+  channel authorization/filter/resolve callbacks, explicit context restoration, bounded storage and sync/queued
+  publication. Native retaining-cache, legacy/native signed authorization, Echo event and explicit native queue
+  adapters; complete worker/HTTP path is tested against loopback, not certified against live Reverb/Echo browsers.
+- Pinned original Lighthouse test adaptations and full MIT provenance, separate from added Rust safety/concurrency,
+  queue/transport and engine-completion controls.
+
+### Changed
+
+- Replaced validation-only engine path overrides with the declared temporary immutable 7.2.1 Git fork dependency;
+  coordinated parser/value/derive identities are verified at the same source revision. This enables Git consumers,
+  not safe crates.io publication against ordinary registry 7.2.1.
+- Schema registration now rejects inert/unregistered executable annotations, incompatible definitions/locations,
+  invalid or duplicate directive-use arguments, unsupported schema annotations and recursive omitted-default
+  expansion cycles. Custom metadata cannot silently select native model/table/scope behavior.
+- Subscription registration is committed only after successful field wrappers and lifecycle completion; no receipt
+  precedes successful storage. Subscription-root `@canResolved` / `@can(resolved: true)` is deliberately unsupported.
+- Native subscriber storage rejects built-in discard and all failover configurations; memory remains supported but
+  process-local. Native cache/transport/queue failures use safe package categories, including debug/log paths.
+- Public `Settings` and `LighthouseConfig` gained cache/subscription controls; downstream exhaustive struct literals
+  need updates. Query caching now defaults on, validation reuse defaults off; native document TTL is 300 seconds.
+
+### Fixed
+
+- Alias/non-null bubbling and scalar list-item error completion, including indexed paths and nullable boundaries,
+  through supporting engine completion fixes rather than response rewriting or nullability changes.
+- Nullable object subscription events, root-fragment selection and event-local error accumulation through the
+  supporting engine fix; indexed scalar errors survive publication without contaminating the next clean event.
+- Materialized defaults obey live legacy scalar predicates on warm requests; scalar parsers are not run twice to
+  validate defaults. Complexity now follows the actual supplied AST with both caches off and no lifecycle hooks,
+  including empty-source restored subscription delivery; rejected requests do not run affected resolvers.
+
 ## [0.3.0] - 2026-12-09
 
 ### Changed
