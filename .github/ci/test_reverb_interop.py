@@ -209,11 +209,13 @@ class ProcessTreeTests(unittest.TestCase):
                 print(json.dumps({'mode': mode, 'owned': identities, 'gone': True,
                                   'later_server_and_tmp_cleanup': True}), flush=True)
             finally:
-                if sender is not None:
-                    sender.join(timeout=6)
-                    self.assertFalse(sender.is_alive())
-                    self.assertEqual(sender_errors, [])
-                self.fallback_cleanup(directory)
+                try:
+                    if sender is not None:
+                        sender.join(timeout=6)
+                        self.assertFalse(sender.is_alive())
+                        self.assertEqual(sender_errors, [])
+                finally:
+                    self.fallback_cleanup(directory)
 
     def test_timeout_cleans_tree_before_later_main_cleanup(self):
         self.scenario('timeout')
