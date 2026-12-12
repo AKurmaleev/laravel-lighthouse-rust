@@ -127,11 +127,11 @@ def checked(args, env, timeout=600):
         primary = None
         max_bytes = 16 * 1024 * 1024
         try:
-            with launch_signals() as pending:
+            with launch_signals() as launch_pending:
                 child = subprocess.Popen(args, cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
                                          stdout=output, stderr=subprocess.STDOUT,
                                          start_new_session=True, shell=False)
-            raise_pending(pending)
+            raise_pending(launch_pending)
             # Popen completed setsid before exec. Never poll()/wait()/communicate()
             # before cleanup: WNOWAIT observes exit without releasing PID/PGID ownership.
             start = process_stat(child.pid)[3]
@@ -237,12 +237,12 @@ def main():
         reader = None
         pending = queue.Queue(maxsize=256)
         try:
-            with launch_signals() as pending:
+            with launch_signals() as launch_pending:
                 server = subprocess.Popen([artifacts[0], "reverb:start", "--host=127.0.0.1", "--port=0"],
                                           cwd=directory, env=server_env, stdin=subprocess.DEVNULL,
                                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                           text=True, encoding="utf-8", errors="replace", shell=False)
-            raise_pending(pending)
+            raise_pending(launch_pending)
             print(json.dumps({"owned_server_pid": server.pid, "cwd": directory,
                               "cleanup_owner": "reverb-interop.py finally"}), flush=True)
 
