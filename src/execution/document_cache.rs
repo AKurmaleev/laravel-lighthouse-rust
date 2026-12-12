@@ -18,8 +18,9 @@ use futures_util::future::BoxFuture;
 
 /// Independent controls. Parsed caching defaults on; structural validation
 /// reuse is opt-in. Both may be explicitly disabled without storage I/O.
-/// Entries are process/parser-version-local; rebuilding a schema invalidates
-/// validation proofs even with identical SDL. Reuse `GraphQL` or its clones.
+/// Entries are process/parser-version-local. Equivalent schema builds can reuse
+/// proofs through the same injected store/namespace; engine registry and rule
+/// identity checks remain authoritative, never SDL or a selector hash alone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DocumentCacheConfig {
     /// Cache parsed source automatically in execution and explicit preparation.
@@ -172,19 +173,16 @@ pub(crate) struct DocumentCaches {
 }
 impl DocumentCaches {
     pub(crate) fn new(config: DocumentCacheConfig, store: Option<Arc<dyn DocumentCacheStorage>>) -> Arc<Self> {
-        static NEXT: Mutex<u64> = Mutex::new(0);
-        let instance = {
-            let mut next = NEXT.lock().expect("schema cache identity poisoned");
-            let instance = *next;
-            *next = next.checked_add(1).expect("schema cache identity exhausted");
-            instance
-        };
-        let prefix = format!("lighthouse-document-v1:{}:{instance}:", std::process::id());
+        // One process-local keyed selector permits equivalent rebuilds to find
+        // entries in the same injected store. Exact source and engine-owned
+        // structural proof identity, not this selector, authorize reuse.
+        static HASHER: std::sync::OnceLock<RandomState> = std::sync::OnceLock::new();
+        let prefix = format!("lighthouse-document-v2:{}:", std::process::id());
         let store = store.unwrap_or_else(|| Arc::new(MemoryDocumentCache::new(config.capacity)));
         Arc::new(Self {
             config,
             prefix,
-            key_hasher: RandomState::new(),
+            key_hasher: HASHER.get_or_init(RandomState::new).clone(),
             store,
             parses: AtomicUsize::new(0),
             structures: AtomicUsize::new(0),
@@ -356,8 +354,12 @@ impl Extension for CacheExtension {
                 self.shared.structures.fetch_add(1, Ordering::Relaxed);
                 return next.run(ctx).await;
             }
-            next.run_with_cache(ctx, ValidationCache::new(CacheStorage(Arc::clone(&self.shared))))
-                .await
+            // This package installs only its fixed structural counting hook.
+            // User middleware, scalar predicates, cost and authorization callbacks
+            // execute on the live path, not in validation_structure.
+            let cache = ValidationCache::new(CacheStorage(Arc::clone(&self.shared)))
+                .with_schema_identity(format!("lighthouse-structure-v1:{}", self.shared.config.namespace));
+            next.run_with_cache(ctx, cache).await
         })
     }
     fn validation_structure<'a, 'b, 'c, 'd, 'f>(

@@ -3,12 +3,14 @@
 The library keeps its existing ignored root `Cargo.lock` convention. This reviewed
 fixture preserves the dependency resolution used for native-capability acceptance:
 
-- `Cargo.lock` SHA-256: `de2d7fb462ea1f24148a74f266000d521ca79cc0f751a98927343689b367f003`.
+- `Cargo.lock` SHA-256: `0f7f00d11e9b4b32f71230974f98dafb42b28c902cca4cb713ec5a15b651ce12`.
 - `async-graphql`, parser, value and derive: `7.2.1`, all from
   `https://github.com/AKurmaleev/async-graphql` at
-  `6545e9b43f5f93ecf29282191e3f5ea82f54e4ee`.
-- Formatter-only successor to historical engine pin `d1936e160954249d4e25793bace2508671534a5c`;
-  only the four Git source identities changed in the lock, not dependency versions/features.
+  `b86e949d0dff18169bc1f1aeec95e1c66ba9dd9d`.
+- Safe rebuilt-schema reuse successor to historical formatter pin `6545e9b43f5f93ecf29282191e3f5ea82f54e4ee`.
+  Four coordinated Git identities change. Test-only real Reverb/Pusher qualification adds
+  `laravel-rust-reverb 0.3.0`, `tokio-tungstenite/tungstenite 0.29.0`, and `data-encoding 2.11.1`;
+  existing dependency versions are unchanged. Dependency feature/platform edges are reviewed with the fixture.
 - No local source overrides, registry engine duplicate or 8.x substitution.
 
 [CI](../workflows/ci.yml) copies this file to the ignored root lockfile, then uses
@@ -37,7 +39,13 @@ in the crate's explicit package file list.
 
 The workflow uses unprivileged `pull_request`/`push`, read-only repository
 permissions, checkout without persisted credentials, finite job deadlines and no
-external services, deployment or release steps. Fork workflow approval and exact
+shared external services, deployment or release steps. The stable/default job additionally runs
+`python3 .github/ci/reverb-interop.py`: one explicit opt-in test against a task-owned real native
+Reverb process. The runner discovers its executable through Cargo JSON, binds loopback port 0,
+uses an empty temporary application directory and synthetic credentials, and stops/waits/removes
+its owned resources in finally. Ordinary suites ignore this opt-in case; the explicit CI step
+must pass before claiming live native Reverb/Pusher wire qualification. No browser Echo SDK or
+cross-process SQLite durability claim follows. Fork workflow approval and exact
 revision results must be inspected before declaring CI green. MSRV is a required
 CI gate, not inferred from a stable-only local pass.
 

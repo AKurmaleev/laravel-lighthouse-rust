@@ -42,7 +42,7 @@ search = ["laravel", "laravel-rust/search"]
 [dependencies]
 laravel-rust = { version = "0.3", default-features = false, optional = true }
 # Unreleased native APIs; parser/value/derive are workspace path dependencies at this same Git revision.
-async-graphql = { git = "https://github.com/AKurmaleev/async-graphql", rev = "6545e9b43f5f93ecf29282191e3f5ea82f54e4ee", version = "=7.2.1", default-features = false, features = ["dynamic-schema", "dataloader"] }
+async-graphql = { git = "https://github.com/AKurmaleev/async-graphql", rev = "b86e949d0dff18169bc1f1aeec95e1c66ba9dd9d", version = "=7.2.1", default-features = false, features = ["dynamic-schema", "dataloader"] }
 base64 = "0.23"
 # Unpredictable private subscription identities; OS entropy failure is propagated.
 getrandom = "0.4"
@@ -59,11 +59,16 @@ tracing = "0.1"
 
 [dev-dependencies]
 # The tests run against the framework's in-memory SQLite whichever backend the crate is built for.
-laravel-rust = { version = "0.3", default-features = false, features = ["database-sqlite"] }
+laravel-rust = { version = "0.3", default-features = false, features = ["database-sqlite", "reverb"] }
+tokio-tungstenite = "0.29"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "test-util"] }
 
 [[example]]
 name = "plain"
+
+[[example]]
+name = "reverb_fixture"
+required-features = ["laravel"]
 
 [[example]]
 name = "app"

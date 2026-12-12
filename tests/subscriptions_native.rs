@@ -270,6 +270,165 @@ async fn provider_queue_worker_delivers_through_native_cache_and_http() {
     );
 }
 
+// Explicit live-adapter qualification, run by .github/ci/reverb-interop.py.
+// Default tests do not silently substitute a synthetic receiver for this server.
+#[tokio::test]
+#[ignore = "requires the isolated native Reverb process managed by the interop runner"]
+async fn real_native_reverb_delivers_queued_subscription() {
+    use futures_util::{SinkExt, StreamExt};
+    use laravel::testing::MakesConsoleRequests;
+    use laravel_lighthouse::{LighthouseServiceProvider, integration::NativeSubscriptionQueue};
+    use tokio_tungstenite::tungstenite::Message;
+    let endpoint = std::env::var("LIGHTHOUSE_REVERB_TEST_ENDPOINT").expect("run the isolated interop runner");
+    assert!(endpoint.starts_with("http://127.0.0.1:"));
+    let queue = Arc::new(NativeSubscriptionQueue::new());
+    let registered_queue = queue.clone();
+    let allowed = Arc::new(AtomicBool::new(true));
+    let decision = allowed.clone();
+    let broadcaster = endpoint.clone();
+    let app = Arc::new(Application::configure().for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_envs([("CACHE_STORE","memory"),("SESSION_DRIVER","memory"),("QUEUE_CONNECTION","database"),("BROADCAST_CONNECTION","discard"),("OTEL_SDK_DISABLED","true")])
+        .with_config(move |config, _| {
+            config.database.default = "live_reverb".into();
+            let mut connection = ConnectionConfig::new("sqlite::memory:"); connection.max_connections = 1;
+            config.database.add_connection("live_reverb", connection);
+            config.broadcasting.default = "live_reverb".into();
+            config.broadcasting.add_connection("live_reverb", Reverb::new("p3", "test-key", "test-signing-material").endpoint(broadcaster));
+        })
+        .with_providers(move |providers| { providers.add(LighthouseServiceProvider::new(Lighthouse::new()
+            .schema_sdl(r#"type Query { foo: String } type Subscription { changed: String } type Mutation { publish: String @field(resolver: "Publish") @broadcast(subscription: "changed", shouldQueue: true) }"#)
+            .resolver("Publish", |_| async { Ok(json!("worker HTTP")) })
+            .subscription("changed", SubscriptionHandler::new().authorize(move |_, _| { let allowed = decision.load(Ordering::SeqCst); async move { Ok(allowed) } }))
+            .subscription_queue(registered_queue))); }).create());
+    queue.attach(&app).unwrap();
+    app.scope(async || {
+        laravel::db::default_connection().unwrap().query("CREATE TABLE jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, queue VARCHAR(255) NOT NULL, payload TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, reserved_at TIMESTAMP(6), available_at TIMESTAMP(6) NOT NULL, created_at TIMESTAMP(6) NOT NULL)").statement().await.unwrap();
+        laravel::db::default_connection().unwrap().query("CREATE TABLE failed_jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, job_id VARCHAR(36) NOT NULL UNIQUE, connection VARCHAR(255) NOT NULL, queue VARCHAR(255) NOT NULL, payload TEXT NOT NULL, error TEXT NOT NULL, failed_at TIMESTAMP(6) NOT NULL)").statement().await.unwrap();
+    }).await;
+    let receipt = app
+        .post("/graphql")
+        .json(json!({"query":"subscription { changed }"}))
+        .await;
+    receipt.assert_ok();
+    let receipt = receipt.json();
+    let channel = receipt["extensions"]["lighthouse_subscriptions"]["channel"]
+        .as_str()
+        .unwrap();
+    let websocket = endpoint.replacen("http://", "ws://", 1);
+    let (mut socket, _) = tokio::time::timeout(
+        Duration::from_secs(5),
+        tokio_tungstenite::connect_async(format!(
+            "{websocket}/app/test-key?protocol=7&client=rust-interop&version=1"
+        )),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let established = tokio::time::timeout(Duration::from_secs(5), socket.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let established: Value = serde_json::from_str(established.to_text().unwrap()).unwrap();
+    assert_eq!(established["event"], "pusher:connection_established");
+    let data = if let Some(text) = established["data"].as_str() {
+        serde_json::from_str::<Value>(text).unwrap()
+    } else {
+        established["data"].clone()
+    };
+    let grant = app
+        .post("/graphql/subscriptions/native-auth")
+        .json(json!({"channel_name":channel,"socket_id":data["socket_id"]}))
+        .await;
+    grant.assert_ok();
+    let grant = grant.json();
+    socket
+        .send(Message::Text(
+            json!({"event":"pusher:subscribe","data":{"channel":channel,"auth":grant["auth"]}})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    let joined = tokio::time::timeout(Duration::from_secs(5), socket.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let joined: Value = serde_json::from_str(joined.to_text().unwrap()).unwrap();
+    assert_eq!(joined["event"], "pusher_internal:subscription_succeeded");
+    assert_eq!(joined["channel"], channel);
+    app.post("/graphql")
+        .json(json!({"query":"mutation { publish }"}))
+        .await
+        .assert_ok();
+    tokio::time::timeout(
+        Duration::from_secs(15),
+        app.command("queue:work --queue=lighthouse-subscriptions --stop-when-empty --max-jobs=1"),
+    )
+    .await
+    .unwrap()
+    .assert_successful();
+    let event = tokio::time::timeout(Duration::from_secs(5), socket.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let event: Value = serde_json::from_str(event.to_text().unwrap()).unwrap();
+    assert_eq!(event["event"], "lighthouse-subscription");
+    assert_eq!(event["channel"], channel);
+    let payload = if let Some(text) = event["data"].as_str() {
+        serde_json::from_str::<Value>(text).unwrap()
+    } else {
+        event["data"].clone()
+    };
+    assert_eq!(payload, json!({"data":{"data":{"changed":"worker HTTP"}}}));
+    socket
+        .send(Message::Text(
+            json!({"event":"pusher:unsubscribe","data":{"channel":channel}})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    socket
+        .send(Message::Text(
+            json!({"event":"pusher:ping","data":{}}).to_string().into(),
+        ))
+        .await
+        .unwrap();
+    let pong = tokio::time::timeout(Duration::from_secs(5), socket.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let pong: Value = serde_json::from_str(pong.to_text().unwrap()).unwrap();
+    assert_eq!(pong["event"], "pusher:pong");
+    app.post("/graphql")
+        .json(json!({"query":"mutation { publish }"}))
+        .await
+        .assert_ok();
+    tokio::time::timeout(
+        Duration::from_secs(15),
+        app.command("queue:work --queue=lighthouse-subscriptions --stop-when-empty --max-jobs=1"),
+    )
+    .await
+    .unwrap()
+    .assert_successful();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), socket.next())
+            .await
+            .is_err(),
+        "unsubscribed socket received a broadcast"
+    );
+    allowed.store(false, Ordering::SeqCst);
+    app.post("/graphql/subscriptions/native-auth")
+        .json(json!({"channel_name":channel,"socket_id":data["socket_id"]}))
+        .await
+        .assert_status(403);
+    socket.close(None).await.unwrap();
+}
+
 // Real HTTP refusal, not a broadcaster fake. Synthetic response credentials
 // must not cross the package's debug/log/failed-job boundary.
 #[tokio::test]

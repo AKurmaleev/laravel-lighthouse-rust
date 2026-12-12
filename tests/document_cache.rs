@@ -875,10 +875,10 @@ async fn disabled_caches_never_access_store() {
 }
 
 // ValidationCachingTest.php::{testSameSchemaAndSameQueryHaveSameKeys,
-// testDifferentSchemasHasDifferentKeys}. Only compiled-schema clones reuse:
-// rebuilt identical schemas intentionally miss (not PHP cross-container parity).
+// testDifferentSchemasHasDifferentKeys}. Recreate the application/schema with
+// the same external store: equivalent builds must reuse the successful proof.
 #[tokio::test]
-async fn schema_clones_reuse_but_rebuilds_and_changes_miss() {
+async fn equivalent_rebuilt_schemas_reuse_but_schema_and_namespace_changes_miss() {
     use laravel_lighthouse::MemoryDocumentCache;
     let store = Arc::new(MemoryDocumentCache::new(32));
     let make = |sdl: &str, namespace: &str| {
@@ -907,16 +907,57 @@ async fn schema_clones_reuse_but_rebuilds_and_changes_miss() {
         json!({"data":{"foo":42}})
     );
     assert_eq!(first.document_cache_stats().structural_validation_calls, 1);
-    for rebuilt in [make(sdl, "v1"), make(sdl, "v2")] {
+    for (rebuilt, checks) in [(make(sdl, "v1"), 0), (make(sdl, "v2"), 1)] {
         assert_eq!(
             rebuilt.execute_json("{ foo }", context()).await,
             json!({"data":{"foo":42}})
         );
-        assert_eq!(rebuilt.document_cache_stats().structural_validation_calls, 1);
+        assert_eq!(rebuilt.document_cache_stats().structural_validation_calls, checks);
     }
     let changed = make(r#"type Query { bar: Int! @field(resolver: "Foo") }"#, "v1");
     assert!(changed.execute_json("{ foo }", context()).await.get("errors").is_some());
     assert_eq!(changed.document_cache_stats().structural_validation_calls, 1);
+}
+
+// Equivalent structure is not authority to reuse captured predicates or results.
+#[tokio::test]
+async fn rebuilt_schema_rechecks_new_scalar_predicate_and_resolver() {
+    use std::sync::atomic::AtomicBool;
+    let store = Arc::new(laravel_lighthouse::MemoryDocumentCache::new(16));
+    let allowed = Arc::new(AtomicBool::new(true));
+    let calls = Arc::new(AtomicUsize::new(0));
+    for (enabled, result) in [(true, 42), (true, 77), (false, 0)] {
+        allowed.store(enabled, Ordering::SeqCst);
+        let gate = allowed.clone();
+        let effects = calls.clone();
+        let graphql = GraphQL::build(
+            Lighthouse::new()
+                .schema_sdl(r#"scalar Mutable type Query { foo(n: Mutable!): Int! @field(resolver: "Foo") }"#)
+                .document_cache(DocumentCacheConfig {
+                    validation_enabled: true,
+                    store: "shared".into(),
+                    ..Default::default()
+                })
+                .document_cache_store("shared", store.clone())
+                .scalar("Mutable", move |_| gate.load(Ordering::SeqCst))
+                .resolver("Foo", move |_| {
+                    effects.fetch_add(1, Ordering::SeqCst);
+                    async move { Ok(json!(result)) }
+                }),
+        )
+        .unwrap();
+        let response = graphql.execute_json("{ foo(n: 1) }", context()).await;
+        if enabled {
+            assert_eq!(response, json!({"data":{"foo":result}}));
+        } else {
+            assert!(response.get("errors").is_some());
+        }
+        assert_eq!(
+            graphql.document_cache_stats().structural_validation_calls,
+            usize::from(result == 42)
+        );
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
 }
 
 // Additional Rust limit control: omitted variables use operation defaults even

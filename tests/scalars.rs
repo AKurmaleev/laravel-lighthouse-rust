@@ -194,6 +194,84 @@ async fn invalid_output_is_client_safe() {
     assert!(!response.to_string().contains("private-invalid-domain"));
 }
 
+// DateScalarTestBase::{invalidDateValues,validDates,canonicalizeDates}, with
+// DateTest's literal date/canonicalization pair. Jiff replaces Carbon identity;
+// GraphQL nullability (not a direct PHP serialize(null) call) owns null values.
+#[tokio::test]
+async fn date_scalar_provider_values_cross_the_public_execution_boundary() {
+    let codec = ScalarCodec::new(
+        |value| {
+            let Value::String(text) = value else {
+                return Err(Error::client("Invalid date"));
+            };
+            jiff::civil::Date::strptime("%Y-%m-%d", text)
+                .map(|date| json!(date.to_string()))
+                .map_err(|_| Error::client("Invalid date"))
+        },
+        |value| {
+            value
+                .as_str()
+                .and_then(|text| jiff::civil::Date::strptime("%Y-%m-%d", text).ok())
+                .map(|date| Value::String(date.to_string()))
+                .ok_or_else(|| Error::internal("Invalid date domain"))
+        },
+    );
+    let output = Arc::new(std::sync::Mutex::new(Json::Null));
+    let resolved_output = output.clone();
+    let graphql = GraphQL::build(Lighthouse::new()
+        .schema_sdl(r#"scalar Date type Query { echo(value: Date!): Date! @field(resolver: "Echo") output: Date @field(resolver: "Output") }"#)
+        .scalar_codec("Date", codec)
+        .resolver("Echo", |info| async move { Ok(info.args["value"].clone()) })
+        .resolver("Output", move |_| { let value = resolved_output.lock().unwrap().clone(); async move { Ok(value) } }))
+        .unwrap();
+    for (value, literal) in [
+        (json!(1), "1"),
+        (json!("rolf"), "\"rolf\""),
+        (Json::Null, "null"),
+        (json!(""), "\"\""),
+    ] {
+        for request in [
+            Request::new(format!("{{ echo(value: {literal}) }}")),
+            Request::new("query($value: Date!) { echo(value: $value) }")
+                .variables(Variables::from_json(json!({"value":value}))),
+        ] {
+            let response = graphql.execute_json(request, context()).await;
+            assert_eq!(response["data"], Json::Null, "{value}: {response}");
+            assert_eq!(response["errors"].as_array().unwrap().len(), 1, "{value}: {response}");
+            assert!(response["errors"][0].get("extensions").is_none());
+        }
+        *output.lock().unwrap() = value.clone();
+        let response = graphql.execute_json("{ output }", context()).await;
+        assert_eq!(response["data"], json!({"output":null}));
+        if value.is_null() {
+            assert!(
+                response.get("errors").is_none(),
+                "GraphQL null bypasses scalar serialization"
+            );
+        } else {
+            assert_eq!(response["errors"][0]["message"], "Internal server error");
+            assert_eq!(response["errors"][0]["path"], json!(["output"]));
+        }
+    }
+    for value in ["2020-04-20", "2020-4-20"] {
+        for request in [
+            Request::new(format!("{{ echo(value: {value:?}) }}")),
+            Request::new("query($value: Date!) { echo(value: $value) }")
+                .variables(Variables::from_json(json!({"value":value}))),
+        ] {
+            assert_eq!(
+                graphql.execute_json(request, context()).await,
+                json!({"data":{"echo":"2020-04-20"}})
+            );
+        }
+        *output.lock().unwrap() = json!(value);
+        assert_eq!(
+            graphql.execute_json("{ output }", context()).await,
+            json!({"data":{"output":"2020-04-20"}})
+        );
+    }
+}
+
 // Additional Rust contract: directions need not share wire domains; exact and
 // basename @scalar bindings work without aliases. Legacy predicates still run.
 #[tokio::test]

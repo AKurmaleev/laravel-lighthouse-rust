@@ -6,16 +6,16 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
-**Implemented locally on the declared immutable remote graph; publication/CI/MSRV pending.** The temporary
-[async-graphql fork](https://github.com/AKurmaleev/async-graphql/tree/6545e9b43f5f93ecf29282191e3f5ea82f54e4ee)
-is pinned to `6545e9b43f5f93ecf29282191e3f5ea82f54e4ee`, version `=7.2.1`; engine/parser/value/derive share
-that Git revision. This formatter-only successor preserves the behavior accepted at historical pin
-`d1936e160954249d4e25793bace2508671534a5c`. Final acceptance used the declared graph without source overrides, not an uncommitted local
+**Unreleased draft on the declared immutable remote graph.** Current-revision CI results must be inspected before readiness; upstream review and registry release remain separate gates. The temporary
+[async-graphql fork](https://github.com/AKurmaleev/async-graphql/tree/b86e949d0dff18169bc1f1aeec95e1c66ba9dd9d)
+is pinned to `b86e949d0dff18169bc1f1aeec95e1c66ba9dd9d`, version `=7.2.1`; engine/parser/value/derive share
+that Git revision. It adds safe equivalent-schema rebuild reuse; earlier pin
+`d1936e160954249d4e25793bace2508671534a5c` remains historical acceptance evidence. Final acceptance used the declared graph without source overrides, not an uncommitted local
 engine patch. Required APIs are not released on crates.io; registry publication remains blocked until released
 engine APIs or an approved publication solution exists.
 
 Supporting upstream [draft PR #1854](https://github.com/async-graphql/async-graphql/pull/1854) is an **8.x**
-master adaptation at observed head `94ecdbfc92ffba053a7162f1810483c9e3f76609`, not this package's dependency.
+master adaptation at observed head `b9d2a81ba8e2848af578198741dc0314753f087c`, not this package's dependency.
 Its recorded CI is `action_required` with zero jobs/check runs, not green. No package version bump, upstream merge
 or release is implied. See [README](README.md) and [test provenance](tests/PORTS.md).
 
@@ -30,11 +30,15 @@ or release is implied. See [README](README.md) and [test provenance](tests/PORTS
   bindings. Conversion remains per affected field argument, not operation-wide transactional coercion.
 - Automatic parsed-query cache (enabled by default) and opt-in structural-validation reuse, independent controls,
   named typed stores, bounded memory/TTL/admission and actual-work counters. Opaque entries are process-local and
-  shared only by a compiled schema and its clones; outages fall back to cold execution with enforcement intact.
+  reused across equivalent builds through the same injected store/namespace, with engine-owned typed registry,
+  rule/extension and configuration authority. Mutable predicates/coercion/limits/auth remain live; outages execute cold.
 - Lighthouse-style HTTP Subscription registration/receipts and `@subscription`/`@broadcast`, native registration,
   channel authorization/filter/resolve callbacks, explicit context restoration, bounded storage and sync/queued
   publication. Native retaining-cache, legacy/native signed authorization, Echo event and explicit native queue
-  adapters; complete worker/HTTP path is tested against loopback, not certified against live Reverb/Echo browsers.
+  adapters. A finite isolated real native Reverb/Pusher WebSocket test now covers signed join, queued worker
+  delivery, exact payload, unsubscribe and denial; not browser Echo SDK or distributed durability certification.
+- Literal nullable ErrorTest fixture plus DateTest's concrete valid/canonical strings and all four invalid-value
+  provider entries through literal/variable/output execution, preserving native GraphQL null bypass and Carbon adaptation.
 - Pinned original Lighthouse test adaptations and full MIT provenance, separate from added Rust safety/concurrency,
   queue/transport and engine-completion controls.
 

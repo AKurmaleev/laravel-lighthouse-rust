@@ -19,10 +19,10 @@ reusing a PHP schema or its extension implementations. Execution runs on
 > **Unreleased native-capability work — temporary fork dependency.** This source tree implements lifecycle hooks,
 > executable extensions/scalar codecs, document caches and HTTP/Echo-style subscriptions. `Cargo.toml` now declares
 > async-graphql **7.2.1** from the public fork at immutable revision
-> [`6545e9b43f5f93ecf29282191e3f5ea82f54e4ee`](https://github.com/AKurmaleev/async-graphql/tree/6545e9b43f5f93ecf29282191e3f5ea82f54e4ee).
-> Engine/parser/value/derive resolve together to that Git revision; historical local acceptance used its
-> formatter-only predecessor's declared remote graph **without source overrides**. Ordinary crates.io 7.2.1 lacks the required APIs/fixes. Package publication,
-> exact pushed-head CI and MSRV verification remain pending; crates.io publication is blocked until the engine APIs
+> [`b86e949d0dff18169bc1f1aeec95e1c66ba9dd9d`](https://github.com/AKurmaleev/async-graphql/tree/b86e949d0dff18169bc1f1aeec95e1c66ba9dd9d).
+> Engine/parser/value/derive resolve together to that Git revision **without source overrides**.
+> Equivalent rebuilt-schema proof reuse and live native Reverb/Pusher delivery are qualified below.
+> Ordinary crates.io 7.2.1 lacks the required APIs/fixes. Crates.io publication is blocked until the engine APIs
 > are released or an approved registry-publication solution exists. See [dependency status](#temporary-engine-fork)
 > and [test provenance](tests/PORTS.md). The installation commands below select published packages, not this work.
 
@@ -44,16 +44,16 @@ cargo add laravel-lighthouse --no-default-features
 ## Temporary engine fork
 
 The [declared dependency](Cargo.toml) is `async-graphql = 7.2.1` with exact version constraint `=7.2.1` and Git
-`rev = "6545e9b43f5f93ecf29282191e3f5ea82f54e4ee"` from
+`rev = "b86e949d0dff18169bc1f1aeec95e1c66ba9dd9d"` from
 [`AKurmaleev/async-graphql`](https://github.com/AKurmaleev/async-graphql), compatibility branch
 `fix/7.2-native-capabilities`. The immutable revision, not the moving branch name, determines the source.
-This is the formatter-only successor to historical acceptance pin `d1936e160954249d4e25793bace2508671534a5c`;
-engine behavior, manifests and test assertions are unchanged. Its workspace dependencies keep parser/value/derive
+This revision adds explicit safe equivalent-schema rebuild reuse and a behavior-preserving Request lint fix.
+Earlier formatter-only and behavioral acceptance pins remain historical evidence, not current source identities. Its workspace dependencies keep parser/value/derive
 at the same Git source/revision; the graph has no
 mixed registry/8.x engine identities, local engine paths or command-scoped source overrides.
 
 Supporting upstream **draft** [PR #1854](https://github.com/async-graphql/async-graphql/pull/1854) targets upstream
-`master` on the **8.0.0-rc.5** line. Its observed head is `94ecdbfc92ffba053a7162f1810483c9e3f76609`,
+`master` on the **8.0.0-rc.5** line. Its observed head is `b9d2a81ba8e2848af578198741dc0314753f087c`,
 **not the package's 7.2.1 pin**. Recorded CI at that head is `action_required`, with zero jobs/check runs;
 maintainer workflow approval is needed. This is not CI green, upstream approval, a merge or a release.
 
@@ -459,7 +459,12 @@ hooks, including restored subscription delivery whose source text is empty; cach
 Register an injected typed store with `Lighthouse::document_cache_store(name, Arc<dyn DocumentCacheStorage>)`.
 Unknown enabled names fail build. The trait provides fallible boxed-future `get(key)` and `insert(key, entry, ttl)`;
 entries are opaque, cloneable and **process/parser-version-local**, not a serialized Redis/framework-store format.
-Only the same compiled schema and its clones warm entries; rebuilding identical SDL deliberately misses.
+Equivalent schema builds can reuse successful proofs through the same injected store and namespace.
+The package versions its fixed structural-extension contract; the engine compares typed registry inputs,
+validation mode/limits and the actual parsed AST. Changed schemas/configuration invalidate incompatible
+proofs. Scalar/default predicates, variables, coercion, costs, operation selection, middleware and authorization
+remain live—even when new callbacks capture different state. Hashes/SDL alone never authorize a hit.
+Without shared injected storage a newly built default memory store is empty. No cross-process proof format is promised.
 
 Built-in FIFO memory storage bounds combined entry count and monotonic TTL. Zero TTL/capacity or oversized
 source/AST executes cold. Injected stores own capacity, TTL, I/O deadlines and cancellation/partial-write semantics.
@@ -525,7 +530,13 @@ With `laravel`, the provider supplies native `CacheSubscriptionStorage` and `Ech
 
 Native tests cover cache → HTTP mutation → serialized database job → actual worker → native HTTP broadcaster,
 exact signed grant vectors and transport refusal/retry, using in-memory SQLite and real loopback receivers.
-**These are not a live Reverb server or Echo browser interoperability certification.** A separate public-package
+The separate finite `python3 .github/ci/reverb-interop.py` qualification now starts the real framework
+Reverb server on an exclusive loopback port: native HTTP registration and signed channel auth → real Pusher
+WebSocket join → serialized SQLite job → actual worker → exact `lighthouse-subscription` payload, followed
+by unsubscribe/no-delivery and denied reauthorization. CI's stable/default job runs it explicitly. Its one
+opt-in test is ignored by ordinary suites, never silently replaced by a synthetic receiver. The runner owns
+and stops/waits the server and removes its isolated application directory on success/failure.
+This is native Reverb/Pusher wire interoperability, not a browser Echo SDK, distributed durability or production certification. A separate public-package
 characterization preserves an aliased scalar list item's single indexed error, then delivers a clean next
 publication without inherited errors/receipts. The engine fix owns true continuing-stream error isolation;
 recording that package transport is not another live-adapter or PHP-port claim. Subscriber storage/queue
@@ -556,13 +567,14 @@ previously accepted writes/sends remain. See [`src/subscriptions`](src/subscript
   is supported; annotated schema definitions/extensions and unsupported locations fail closed.
 - Scalar conversion is per affected field argument, not operation-wide PHP coercion/transactional behavior.
   Carbon/date-provider/class identity and PHP serializer formats are not emulated.
-- Document caches are typed process-local, compiled-schema-instance/clone caches, not PHP OPcache/hybrid modes,
-  shared serialized stores or same-SDL rebuilt-container reuse. Native TTL defaults to 300 seconds, not PHP's 86400.
+- Document caches are typed process-local caches, including equivalent rebuilt-schema reuse in a shared injected store, not PHP OPcache/hybrid modes,
+  shared serialized stores or cross-process proof reuse. Same SDL alone is insufficient authority.
+  Native TTL defaults to 300 seconds, not PHP's 86400.
 - Only the five documented lifecycle stages are implemented; cancelled futures do not await PHP-style finalizers.
 - HTTP subscription registration, legacy/native authorization and native publication are supported with the
   documented adapters, not a built-in GraphQL WebSocket server or PHP serialized subscriber interchange.
-  Subscription-root resolved-object authorization is rejected. Live Reverb/Echo-browser and distributed
-  storage/durability qualification remain separate from loopback/native worker evidence.
+  Subscription-root resolved-object authorization is rejected. Real native Reverb/Pusher wire delivery is
+  qualified separately; browser Echo SDK and distributed storage/durability remain unclaimed.
 - Correct non-null/alias/list errors, nullable-object/root-fragment subscription completion and per-event error
   isolation depend on the **temporary pinned 7.2.1 fork**. Current local acceptance uses the declared immutable
   remote graph without overrides; ordinary crates.io 7.2.1 and the separate 8.x draft PR are not substitutes.

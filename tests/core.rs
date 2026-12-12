@@ -273,6 +273,25 @@ async fn preserves_aliased_non_null_error_path() {
     assert_eq!(response["errors"][0]["path"], json!(["visibleFailure"]), "{response}");
 }
 
+// nuwave/lighthouse 574cdcfe20331cb8bb8c3a82288a3d78f9656561,
+// ErrorTest::testReturnsPartialDataIfNullableFieldFails. Same Int fixture and
+// literal success/fail values; native errors replace PHP exception identity.
+#[tokio::test]
+async fn nullable_field_failure_preserves_original_success_fixture() {
+    let mut lighthouse = Lighthouse::new()
+        .schema_sdl(r#"type Query { success: Int! @field(resolver: "Success") fail: Int @field(resolver: "Fail") }"#)
+        .resolver("Success", |_| async { Ok(json!(1)) })
+        .resolver("Fail", |_| async { Err(laravel_lighthouse::Error::internal("fail")) });
+    lighthouse.settings_mut().debug = true;
+    let graphql = GraphQL::build(lighthouse).unwrap();
+    let response = run(&graphql, Arc::new(Memory::default()), "{ success fail }").await;
+    assert_eq!(response["data"], json!({"success":1,"fail":null}));
+    assert_eq!(response["errors"].as_array().unwrap().len(), 1);
+    assert_eq!(response["errors"][0]["message"], "Internal server error");
+    assert_eq!(response["errors"][0]["extensions"], json!({"debugMessage":"fail"}));
+    assert_eq!(response["errors"][0]["path"], json!(["fail"]));
+}
+
 #[test]
 fn prints_the_client_schema_with_generated_types() {
     let sdl = GraphQL::build(lighthouse()).unwrap().sdl();

@@ -45,6 +45,9 @@ jobs:
           cargo check --locked --workspace --all-targets "${feature_args[@]}"
           cargo clippy --locked --workspace --all-targets "${feature_args[@]}" -- -D unused_must_use -D clippy::let_underscore_must_use -D clippy::unused_result_ok
           cargo test --locked --workspace --no-fail-fast "${feature_args[@]}" -- --test-threads=1
+      - name: Qualify native Reverb and queued WebSocket delivery
+        if: matrix.toolchain == 'stable' && matrix.features == 'default'
+        run: python3 .github/ci/reverb-interop.py
 
   drivers:
     name: Build ${{ matrix.driver }} adapter
