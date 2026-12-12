@@ -19,7 +19,7 @@ reusing a PHP schema or its extension implementations. Execution runs on
 > **Unreleased native-capability work — temporary fork dependency.** This source tree implements lifecycle hooks,
 > executable extensions/scalar codecs, document caches and HTTP/Echo-style subscriptions. `Cargo.toml` now declares
 > async-graphql **7.2.1** from the public fork at immutable revision
-> [`a770905b6a3d03e73d9eba623f7492197417fc79`](https://github.com/AKurmaleev/async-graphql/tree/a770905b6a3d03e73d9eba623f7492197417fc79).
+> [`0ee639d4edd7312f9bad616033ef8bbc50eb8145`](https://github.com/AKurmaleev/async-graphql/tree/0ee639d4edd7312f9bad616033ef8bbc50eb8145).
 > Engine/parser/value/derive resolve together to that Git revision **without source overrides**.
 > Equivalent rebuilt-schema proof reuse and live native Reverb/Pusher delivery are qualified below.
 > Ordinary crates.io 7.2.1 lacks the required APIs/fixes. Crates.io publication is blocked until the engine APIs
@@ -44,7 +44,7 @@ cargo add laravel-lighthouse --no-default-features
 ## Temporary engine fork
 
 The [declared dependency](Cargo.toml) is `async-graphql = 7.2.1` with exact version constraint `=7.2.1` and Git
-`rev = "a770905b6a3d03e73d9eba623f7492197417fc79"` from
+`rev = "0ee639d4edd7312f9bad616033ef8bbc50eb8145"` from
 [`AKurmaleev/async-graphql`](https://github.com/AKurmaleev/async-graphql), compatibility branch
 `fix/7.2-native-capabilities`. The immutable revision, not the moving branch name, determines the source.
 This revision retains safe equivalent-schema rebuild reuse and the accepted completion contracts. Separate
@@ -57,7 +57,7 @@ at the same Git source/revision; the graph has no
 mixed registry/8.x engine identities, local engine paths or command-scoped source overrides.
 
 Supporting upstream **draft** [PR #1854](https://github.com/async-graphql/async-graphql/pull/1854) targets upstream
-`master` on the **8.0.0-rc.5** line. Its observed head is `caf229ed34bda353a6d6cdeeef09d593610cc528`,
+`master` on the **8.0.0-rc.5** line. Its observed head is `21464a3b1516e62da23ca20df8979c11547591e3`,
 **not the package's 7.2.1 pin**. Recorded CI at that head is `action_required`, with zero jobs/check runs;
 maintainer workflow approval is needed. This is not CI green, upstream approval, a merge or a release.
 
@@ -73,7 +73,7 @@ Rust `1.99.0` and stable matrix, formatting, mandatory error-discard Clippy gate
 compilation checks. The ignored root lockfile convention remains unchanged. A defined workflow is not a
 passing run: inspect results for the exact PR revision; fork approval or pending MSRV remains a blocker.
 
-Previous source `253a1f7e93cdc982583d553a8f358d70491c8419` passed [all six fork jobs](https://github.com/AKurmaleev/laravel-lighthouse-rust/actions/runs/48996206443):
+Previous source `a285d859de7ee2f9a965a4365a848ef119aeeb89` passed [all six fork jobs](https://github.com/AKurmaleev/laravel-lighthouse-rust/actions/runs/48997437198):
 Rust 1.99.0/stable core and default, both alternate-driver builds, and the explicit stable/default live Reverb step.
 An independent tiny project consumed that normal Git dependency without path/command patches and passed equivalent
 rebuilt-schema execution. This is not registry availability: `cargo package --locked` archive verification fails
