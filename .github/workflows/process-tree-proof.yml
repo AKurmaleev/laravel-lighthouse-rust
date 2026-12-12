@@ -1,0 +1,24 @@
+name: Process tree regression proof
+on:
+  push:
+    branches: [ci/process-tree-20261212]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Run actual public-main regression with finite outer custody
+        run: python3 -B .github/ci/process-tree-proof.py
+      - name: Retain exact source and cleanup evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: process-tree-proof
+          path: process-proof/
+          retention-days: 14
