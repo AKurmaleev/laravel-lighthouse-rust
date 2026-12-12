@@ -7,15 +7,17 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 **Unreleased draft on the declared immutable remote graph.** Current-revision CI results must be inspected before readiness; upstream review and registry release remain separate gates. The temporary
-[async-graphql fork](https://github.com/AKurmaleev/async-graphql/tree/b86e949d0dff18169bc1f1aeec95e1c66ba9dd9d)
-is pinned to `b86e949d0dff18169bc1f1aeec95e1c66ba9dd9d`, version `=7.2.1`; engine/parser/value/derive share
-that Git revision. It adds safe equivalent-schema rebuild reuse; earlier pin
+[async-graphql fork](https://github.com/AKurmaleev/async-graphql/tree/f5dfa4310c8033279e4e85e6a5cf347f938a8168)
+is pinned to `f5dfa4310c8033279e4e85e6a5cf347f938a8168`, version `=7.2.1`; engine/parser/value/derive share
+that Git revision. Separate prerequisite commits check formatting/batch results and align released SQLx example
+drivers, while retaining safe equivalent-schema rebuild reuse and all accepted native contracts. Cargo's reviewed
+lock refresh keeps crate versions/checksums unchanged; Windows-only edges are not Windows runtime qualification. Earlier pin
 `d1936e160954249d4e25793bace2508671534a5c` remains historical acceptance evidence. Final acceptance used the declared graph without source overrides, not an uncommitted local
 engine patch. Required APIs are not released on crates.io; registry publication remains blocked until released
 engine APIs or an approved publication solution exists.
 
 Supporting upstream [draft PR #1854](https://github.com/async-graphql/async-graphql/pull/1854) is an **8.x**
-master adaptation at observed head `bdb632bb7d72b612f931ebbe0cf3ca289cfaab82`, not this package's dependency.
+master adaptation at observed head `d61930c65f82bf7481d133debefe064c22568cc4`, not this package's dependency.
 Its recorded CI is `action_required` with zero jobs/check runs, not green. No package version bump, upstream merge
 or release is implied. See [README](README.md) and [test provenance](tests/PORTS.md).
 

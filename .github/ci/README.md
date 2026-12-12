@@ -3,14 +3,17 @@
 The library keeps its existing ignored root `Cargo.lock` convention. This reviewed
 fixture preserves the dependency resolution used for native-capability acceptance:
 
-- `Cargo.lock` SHA-256: `0f7f00d11e9b4b32f71230974f98dafb42b28c902cca4cb713ec5a15b651ce12`.
+- `Cargo.lock` SHA-256: `6c7340a9c2346ecff12d05895b3080ce1cd9375291b424d751f388026c178a68`.
 - `async-graphql`, parser, value and derive: `7.2.1`, all from
   `https://github.com/AKurmaleev/async-graphql` at
-  `b86e949d0dff18169bc1f1aeec95e1c66ba9dd9d`.
-- Safe rebuilt-schema reuse successor to historical formatter pin `6545e9b43f5f93ecf29282191e3f5ea82f54e4ee`.
-  Four coordinated Git identities change. Test-only real Reverb/Pusher qualification adds
-  `laravel-rust-reverb 0.3.0`, `tokio-tungstenite/tungstenite 0.29.0`, and `data-encoding 2.11.1`;
-  existing dependency versions are unchanged. Dependency feature/platform edges are reviewed with the fixture.
+  `f5dfa4310c8033279e4e85e6a5cf347f938a8168`.
+- Cargo-generated prerequisite refresh changes the four coordinated Git identities, with no crate-version
+  or checksum changes. Cargo also reselects already-locked Windows-only `windows-sys` edges for `errno`,
+  `fs-set-times`, `io-extras`, `rustix`, `rustls-platform-verifier`, `tempfile`, `winapi-util` and `winx` within
+  their declared ranges. Linux CI is not Windows runtime qualification.
+- Earlier real Reverb/Pusher qualification added `laravel-rust-reverb 0.3.0`,
+  `tokio-tungstenite/tungstenite 0.29.0`, and `data-encoding 2.11.1`; those versions are retained.
+  Historical formatter pin `6545e9b43f5f93ecf29282191e3f5ea82f54e4ee` is not current acceptance authority.
 - No local source overrides, registry engine duplicate or 8.x substitution.
 
 [CI](../workflows/ci.yml) copies this file to the ignored root lockfile, then uses
