@@ -46,6 +46,29 @@ def cleanup_signals():
             signal.signal(sig, handler)
 
 
+@contextmanager
+def launch_signals():
+    # Defer Python cancellation until Popen has returned into the owner's try/finally.
+    # Caught (not ignored/blocked) dispositions reset on exec, preserving child signals.
+    pending = []
+    def deferred(signum, frame):
+        if not pending:
+            pending.append(signum)
+    previous = {sig: signal.signal(sig, deferred) for sig in (signal.SIGINT, signal.SIGTERM)}
+    try:
+        yield pending
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+
+
+def raise_pending(pending):
+    if pending:
+        if pending[0] == signal.SIGINT:
+            raise KeyboardInterrupt
+        raise InterruptedError('Supervisor received SIGTERM during launch')
+
+
 def process_stat(pid):
     fields = Path('/proc', str(pid), 'stat').read_text().rsplit(')', 1)[1].split()
     return fields[0], int(fields[2]), int(fields[3]), fields[19]
@@ -104,9 +127,11 @@ def checked(args, env, timeout=600):
         primary = None
         max_bytes = 16 * 1024 * 1024
         try:
-            child = subprocess.Popen(args, cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
-                                     stdout=output, stderr=subprocess.STDOUT,
-                                     start_new_session=True, shell=False)
+            with launch_signals() as pending:
+                child = subprocess.Popen(args, cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
+                                         stdout=output, stderr=subprocess.STDOUT,
+                                         start_new_session=True, shell=False)
+            raise_pending(pending)
             # Popen completed setsid before exec. Never poll()/wait()/communicate()
             # before cleanup: WNOWAIT observes exit without releasing PID/PGID ownership.
             start = process_stat(child.pid)[3]
@@ -212,10 +237,12 @@ def main():
         reader = None
         pending = queue.Queue(maxsize=256)
         try:
-            server = subprocess.Popen([artifacts[0], "reverb:start", "--host=127.0.0.1", "--port=0"],
-                                      cwd=directory, env=server_env, stdin=subprocess.DEVNULL,
-                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                      text=True, encoding="utf-8", errors="replace", shell=False)
+            with launch_signals() as pending:
+                server = subprocess.Popen([artifacts[0], "reverb:start", "--host=127.0.0.1", "--port=0"],
+                                          cwd=directory, env=server_env, stdin=subprocess.DEVNULL,
+                                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                          text=True, encoding="utf-8", errors="replace", shell=False)
+            raise_pending(pending)
             print(json.dumps({"owned_server_pid": server.pid, "cwd": directory,
                               "cleanup_owner": "reverb-interop.py finally"}), flush=True)
 

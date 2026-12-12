@@ -1,4 +1,5 @@
 """Independent finite Linux proof harness, not the implementation under test."""
+import ctypes
 import hashlib
 import json
 import os
@@ -18,12 +19,18 @@ if evidence.exists() or temporary.exists():
     raise SystemExit('Proof destinations must be absent')
 evidence.mkdir()
 temporary.mkdir()
-result = {'command': [sys.executable, '-B', '.github/ci/test_reverb_interop.py',
-                      'ProcessTreeTests.test_timeout_cleans_tree_before_later_main_cleanup'],
+result = {'command': [sys.executable, '-B', '.github/ci/test_reverb_interop.py'],
           'source': {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in
                      map(Path, ['.github/ci/reverb-interop.py', '.github/ci/test_reverb_interop.py',
                                 '.github/ci/process_tree_fixture.py'])}, 'cleanup_errors': []}
 child = None
+libc = ctypes.CDLL(None, use_errno=True)
+if libc.prctl(36, 1, 0, 0, 0):
+    raise OSError(ctypes.get_errno(), 'proof subreaper')
+
+def interrupted(signum, frame):
+    raise InterruptedError('Proof interrupted')
+signal.signal(signal.SIGTERM, interrupted)
 
 def members(group):
     rows = []
@@ -43,13 +50,15 @@ try:
                                  env=dict(os.environ, TMPDIR=str(temporary)), shell=False)
         fields = Path('/proc', str(child.pid), 'stat').read_text().rsplit(')', 1)[1].split()
         result['owned_group'] = {'pid': child.pid, 'start': fields[19], 'session': child.pid}
-        deadline = time.monotonic() + 30
+        deadline = time.monotonic() + 60
         while os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is None:
             if time.monotonic() >= deadline:
                 result['watchdog_timeout'] = True
                 break
             time.sleep(.05)
 finally:
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, signal.SIG_IGN)
     if child is not None:
         # Never poll/reap the leader until the final group signal: its identity remains reserved.
         for sig in (signal.SIGTERM, signal.SIGKILL):
@@ -67,6 +76,43 @@ finally:
         except (OSError, subprocess.TimeoutExpired) as error:
             result['cleanup_errors'].append(repr(error))
         result['live_after_kill'] = [p for p in result['remaining_before_reap'] if p['state'] != 'Z']
+    # A broken implementation may have created nested sessions. Only synchronized
+    # fixture records in this exclusive directory authorize these pidfd operations.
+    fixtures = []
+    for record in temporary.rglob('*.json'):
+        item = json.loads(record.read_text())
+        if set(('pid', 'start', 'role')).issubset(item):
+            fixtures.append(item)
+    for item in fixtures:
+        try:
+            descriptor = os.pidfd_open(item['pid'])
+            try:
+                fields = Path('/proc', str(item['pid']), 'stat').read_text().rsplit(')', 1)[1].split()
+                if fields[19] == item['start']:
+                    signal.pidfd_send_signal(descriptor, signal.SIGKILL)
+            finally:
+                os.close(descriptor)
+        except (FileNotFoundError, ProcessLookupError):
+            pass
+    deadline = time.monotonic() + 3
+    while fixtures and time.monotonic() < deadline:
+        remaining = []
+        for item in fixtures:
+            try:
+                os.waitpid(item['pid'], os.WNOHANG)
+            except ChildProcessError:
+                pass
+            try:
+                fields = Path('/proc', str(item['pid']), 'stat').read_text().rsplit(')', 1)[1].split()
+                if fields[19] == item['start']:
+                    remaining.append(item)
+            except FileNotFoundError:
+                pass
+        fixtures = remaining
+        time.sleep(.02)
+    result['fixture_remaining'] = fixtures
+    if fixtures:
+        result['cleanup_errors'].append('Recorded fixture identities remain')
     try:
         shutil.rmtree(temporary)
     except OSError as error:

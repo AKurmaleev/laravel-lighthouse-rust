@@ -152,7 +152,7 @@ class ProcessTreeTests(unittest.TestCase):
         print(json.dumps({'fixture_cleanup': identities, 'remaining': remaining}), flush=True)
         self.assertEqual(remaining, [], 'Test finally must not leak even against the broken helper')
 
-    def scenario(self, mode):
+    def scenario(self, mode, reject_term=False):
         fixture = Path(__file__).with_name('process_tree_fixture.py').resolve()
         original_checked = interop.checked
         with tempfile.TemporaryDirectory(prefix='lighthouse-tree-test-') as name:
@@ -174,21 +174,31 @@ class ProcessTreeTests(unittest.TestCase):
                         sender_errors.append('fixture readiness deadline')
                         return
                     time.sleep(.01)
-                os.kill(os.getpid(), signal.SIGINT)
+                os.kill(os.getpid(), signal.SIGTERM if mode == 'terminate' else signal.SIGINT)
+            original_killpg = os.killpg
+            def group_signal(group, sig):
+                if reject_term and sig == signal.SIGTERM:
+                    raise PermissionError('injected TERM refusal')
+                original_killpg(group, sig)
             sender = None
             try:
-                if mode == 'interrupt':
+                if mode in ('interrupt', 'terminate'):
                     sender = threading.Thread(target=interrupt_after_ready)
                     sender.start()
                 started = time.monotonic()
                 expected = KeyboardInterrupt if mode == 'interrupt' else subprocess.TimeoutExpired
+                if mode == 'terminate':
+                    expected = InterruptedError
                 if mode == 'orphan':
                     expected = RuntimeError
                 with patch.object(interop, 'checked', side_effect=command), \
                         patch.dict(os.environ, LIGHTHOUSE_PROCESS_TEST_DIR=name), \
+                        patch.object(interop.os, 'killpg', side_effect=group_signal), \
                         patch.object(tempfile, 'tempdir', name):
-                    with self.assertRaises(expected):
+                    with self.assertRaises(expected) as raised:
                         interop.main()
+                if reject_term:
+                    self.assertIn('injected TERM refusal', '\n'.join(raised.exception.__notes__))
                 self.assertLess(time.monotonic() - started, 10, 'Supervisor must return within its total budget')
                 self.assertTrue((directory / 'ready').exists(), 'Real grandchild synchronized before cancellation')
                 identities = self.identities(directory)
@@ -213,6 +223,38 @@ class ProcessTreeTests(unittest.TestCase):
 
     def test_exited_root_does_not_hide_stdout_holding_orphans(self):
         self.scenario('orphan')
+
+    def test_sigterm_cleans_tree_before_later_main_cleanup(self):
+        self.scenario('terminate')
+
+    def test_term_failure_still_kills_tree_and_preserves_original_timeout(self):
+        self.scenario('timeout', reject_term=True)
+
+
+class PlatformTests(unittest.TestCase):
+    def test_unsupported_platform_rejects_before_any_launch_or_directory(self):
+        with patch.object(interop.sys, 'platform', 'win32'), \
+                patch.object(interop.subprocess, 'Popen') as launch, \
+                patch.object(interop.tempfile, 'TemporaryDirectory') as directory, \
+                patch.object(interop.tempfile, 'TemporaryFile') as capture:
+            for call in (interop.main, lambda: interop.checked(['unused'], {})):
+                with self.assertRaisesRegex(RuntimeError, 'requires Linux'):
+                    call()
+            launch.assert_not_called()
+            directory.assert_not_called()
+            capture.assert_not_called()
+
+    @unittest.skipUnless(sys.platform == 'linux', 'Linux group primitives')
+    def test_changed_anchor_refuses_all_group_signals_but_still_waits(self):
+        child = Mock(pid=123)
+        with patch.object(interop, 'process_stat', return_value=('Z', 999, 999, 'foreign')), \
+                patch.object(interop, 'live_group_members', return_value=[]), \
+                patch.object(interop.os, 'killpg') as group_signal:
+            errors = interop.cleanup_command(child, 'owned')
+        self.assertEqual(len(errors), 2)
+        self.assertTrue(all('anchor changed' in error for error in errors))
+        group_signal.assert_not_called()
+        child.wait.assert_called_once_with(timeout=2)
 
 
 if __name__ == "__main__":
