@@ -53,8 +53,7 @@ fn hook_added_directive_constants_are_validated_on_final_ast() {
         Ok(())
     }));
     let error = result
-        .err()
-        .expect("hook-added invalid directive constant must fail")
+        .expect_err("hook-added invalid directive constant must fail")
         .to_string();
     assert!(
         error.contains("@tag on [Query.foo] has an invalid value for `n`"),
@@ -85,8 +84,7 @@ fn hidden_directive_constants_still_fail_with_ast_hooks() {
         .schema_sdl("type Query { foo: Int @field(resolver: \"Foo\") hidden: Int @hide(env: [\"local\"]) @tag(n: \"invalid\") }")
         .manipulate_ast(|_| Ok(())));
     let error = result
-        .err()
-        .expect("builtin visibility must not erase invalid constants")
+        .expect_err("builtin visibility must not erase invalid constants")
         .to_string();
     assert!(
         error.contains("@tag on [Query.hidden] has an invalid value for `n`"),
