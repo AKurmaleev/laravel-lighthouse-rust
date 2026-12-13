@@ -143,7 +143,7 @@ Only external data-source/cache boundaries use fixtures; the parser/planner/wrap
   configured resolver/middleware, denial with aliased sibling success, one safe error/path/no private extensions,
   no denied resolver invocation, and a clean successive HTTP request. Immediate pass: characterization.
 
-`tests/review_regressions.rs` contains only these directive-owned controls:
+`tests/review_regressions.rs` includes these original directive-owned extraction controls:
 
 - `custom_directive_model_does_not_change_native_query_ownership`
 - `duplicate_directive_use_arguments_are_rejected_before_map_conversion`
@@ -152,6 +152,22 @@ Only external data-source/cache boundaries use fixtures; the parser/planner/wrap
 Each reproduced an actual intended behavioral failure in the isolated extraction before its package fix was
 introduced, then passed unchanged on the same registry graph. That proves sensitivity of these extracted
 contracts; it is not a claim about historical test-first development of the retained monolith.
+
+Independent static review added native controls only (no additional PHP-method ports):
+
+- `rejects_executable_resolver_on_interface_fields` and `rejects_executable_middleware_on_interface_fields`:
+  separate actual behavior reds for silently accepted interface callbacks, then unchanged build-rejection/no-callback
+  assertions pass. `interface_field_metadata_remains_supported` is a positive characterization.
+- `directive_argument_annotations_reject_unknown_directives`: actual behavior red in both registration/source SDL,
+  then unchanged semantic rejection passes. `directive_argument_annotations_enforce_semantic_contracts` characterizes
+  wrong location, required/invalid values, non-repeatability, valid/repeatable metadata and pre-map duplicate rejection.
+- `generated_enum_directive_defaults_validate_after_builtin_transforms` and
+  `generated_enum_directive_values_validate_after_builtin_transforms`: separately frozen intended behavior reds for
+  valid generated `Trashed` enum default/supplied values, then identical greens after moving constant validation to
+  the final builtin-transformed document. `final_directive_constants_reject_invalid_enum_and_non_input_references`
+  and `private_builtin_annotations_remain_unavailable_in_source_sdl` retain negative admission/type controls.
+
+These review fixes require new-head qualification; historical candidate/fork passes do not transfer automatically.
 
 The consuming `Next` compile-fail doctest rejects second use. A compiling module example exercises shared/Send
 callbacks and genuine continuation lifetimes. Wrapper errors/cancellation do not promise rollback of completed

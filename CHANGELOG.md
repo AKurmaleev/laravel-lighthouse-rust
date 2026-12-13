@@ -41,6 +41,16 @@ All notable changes to this project are documented here. The format follows
   cancellation do not roll back completed native or callback effects.
 
 
+### Fixed
+
+- Reject executable custom resolver/middleware annotations on interface fields without adding inheritance;
+  explicitly registered metadata remains supported.
+- Validate annotations on directive-definition arguments with the same semantic and repeatability rules as
+  other argument definitions, preserving pre-map duplicate rejection.
+- Validate custom directive constants/defaults after builtin input types are generated, without weakening
+  early annotation admission or treating private generated annotations as valid source SDL.
+
+
 ## [0.3.0] - 2026-12-09
 
 ### Changed

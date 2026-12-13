@@ -506,12 +506,19 @@ fn check_with_location(
 pub(crate) fn validate_constants(document: &Document) -> Result<(), SchemaError> {
     for definition in document.directive_definitions.values() {
         for arg in &definition.args {
-            if let Some(default) = &arg.default && !valid_constant(document, &arg.ty, default) {
+            if let Some(default) = &arg.default
+                && !valid_constant(document, &arg.ty, default)
+            {
                 return Err(SchemaError::definition(format!(
-                    "The directive @{} has an invalid default for `{}`.", definition.name, arg.name
+                    "The directive @{} has an invalid default for `{}`.",
+                    definition.name, arg.name
                 )));
             }
-            check_constants(arg.directives(), &format!("[@{}({}:)]", definition.name, arg.name), document)?;
+            check_constants(
+                arg.directives(),
+                &format!("[@{}({}:)]", definition.name, arg.name),
+                document,
+            )?;
         }
     }
     for ty in document.types.values() {
@@ -519,7 +526,11 @@ pub(crate) fn validate_constants(document: &Document) -> Result<(), SchemaError>
         for field in ty.fields() {
             check_constants(field.directives(), &format!("[{}.{}]", ty.name, field.name), document)?;
             for arg in &field.args {
-                check_constants(arg.directives(), &format!("[{}.{}({}:)]", ty.name, field.name, arg.name), document)?;
+                check_constants(
+                    arg.directives(),
+                    &format!("[{}.{}({}:)]", ty.name, field.name, arg.name),
+                    document,
+                )?;
             }
         }
         for field in ty.input_fields() {
@@ -539,7 +550,9 @@ fn check_constants(directives: &[Directive], place: &str, document: &Document) -
         if document.registered_directives.contains(&directive.name) {
             let definition = &document.directive_definitions[&directive.name];
             for arg in &definition.args {
-                if let Some(value) = directive.args.get(&arg.name) && !valid_constant(document, &arg.ty, value) {
+                if let Some(value) = directive.args.get(&arg.name)
+                    && !valid_constant(document, &arg.ty, value)
+                {
                     return Err(SchemaError::definition(format!(
                         "The directive @{} on {place} has an invalid value for `{}` (expected {}).",
                         directive.name, arg.name, arg.ty
@@ -691,9 +704,15 @@ fn validate_document(document: &Document, stage: ValidationStage<'_>) -> Result<
 
             check_repeated(arg.directives(), document)?;
             for directive in arg.directives() {
-                check(directive, Location::Argument, &format!("[@{}({}:)]", definition.name, arg.name), document, stage)?;
-            }
 
+                check(
+                    directive,
+                    Location::Argument,
+                    &format!("[@{}({}:)]", definition.name, arg.name),
+                    document,
+                    stage,
+                )?;
+            }
         }
     }
     for ty in document.types.values() {

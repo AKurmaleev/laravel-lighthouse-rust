@@ -263,8 +263,13 @@ or context after authorization own any additional checks. No synchronous lock is
 Definitions must agree exactly, including descriptions, argument order/types/defaults, locations and repeatability.
 Later callbacks replace earlier same-name callbacks only when definitions agree. Invalid or unknown annotations,
 duplicate arguments/declarations, invalid defaults, wrong locations and unregistered executable annotations fail
-schema construction. Executable callbacks support only `FIELD_DEFINITION`; only a resolver for `@field` can explicitly
-opt into `.override_builtin()`. Schema-definition/extension annotations remain unsupported and fail closed.
+schema construction. Executable callbacks support only object `FIELD_DEFINITION` locations: resolver and middleware
+annotations on interface fields fail closed instead of silently doing nothing; explicit metadata remains supported there.
+Only a resolver for `@field` can explicitly opt into `.override_builtin()`. Schema-definition/extension annotations remain
+unsupported and fail closed. Annotations on directive-declaration arguments follow `ARGUMENT_DEFINITION` rules,
+including location, required arguments and repeatability. Names/placement/admission are checked before builtin transforms;
+custom constants and defaults are checked against the final transformed document, including generated input types.
+Private generated builtin annotations are not thereby admitted from source SDL.
 `GraphQL::document()` retains server annotations; exported client SDL intentionally omits them.
 
 Callbacks run only when their futures are polled and are awaited in the operation. Panics propagate; cancellation

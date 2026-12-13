@@ -61,42 +61,90 @@ fn directive_argument_annotations_reject_unknown_directives() {
     let definition = "directive @answer(value: Int @unknown) on FIELD_DEFINITION";
     let mut outcomes = Vec::new();
     for in_source in [false, true] {
-        let source = format!("{} type Query {{ foo: Int @answer }}", if in_source { definition } else { "" });
-        let result = GraphQL::build(Lighthouse::new().schema_sdl(source)
-            .directive(laravel_lighthouse::DirectiveExtension::resolver(definition, |_, _| async {
+        let source = format!(
+            "{} type Query {{ foo: Int @answer }}",
+            if in_source { definition } else { "" }
+        );
+        let result = GraphQL::build(Lighthouse::new().schema_sdl(source).directive(
+            laravel_lighthouse::DirectiveExtension::resolver(definition, |_, _| async {
                 panic!("invalid declaration annotations must be rejected before callbacks")
-            })));
+            }),
+        ));
         outcomes.push(match result {
-            Err(SchemaError::Definition(message)) => message.contains("No directive found for `unknown`") && message.contains("@answer(value:)"),
+            Err(SchemaError::Definition(message)) => {
+                message.contains("No directive found for `unknown`") && message.contains("@answer(value:)")
+            }
             _ => false,
         });
     }
-    assert_eq!(outcomes, [true, true], "registration and source SDL must validate declaration-argument annotations");
+    assert_eq!(
+        outcomes,
+        [true, true],
+        "registration and source SDL must validate declaration-argument annotations"
+    );
 }
 
 #[test]
 fn directive_argument_annotations_enforce_semantic_contracts() {
     for (annotations, mark, rejection) in [
-        ("@mark(amount: 1)", "directive @mark(amount: Int!) on OBJECT", Some("can not be used")),
-        ("@mark", "directive @mark(amount: Int!) on ARGUMENT_DEFINITION", Some("requires the argument `amount`")),
-        ("@mark(amount: \"bad\")", "directive @mark(amount: Int!) on ARGUMENT_DEFINITION", Some("invalid value")),
-        ("@mark(amount: 1) @mark(amount: 2)", "directive @mark(amount: Int!) on ARGUMENT_DEFINITION", Some("not repeatable")),
-        ("@mark(amount: 1, amount: 2)", "directive @mark(amount: Int!) on ARGUMENT_DEFINITION", Some("Duplicate argument [amount]")),
-        ("@mark(amount: 1)", "directive @mark(amount: Int!) on ARGUMENT_DEFINITION", None),
-        ("@mark @mark(amount: 2)", "directive @mark(amount: Int! = 1) repeatable on ARGUMENT_DEFINITION", None),
+        (
+            "@mark(amount: 1)",
+            "directive @mark(amount: Int!) on OBJECT",
+            Some("can not be used"),
+        ),
+        (
+            "@mark",
+            "directive @mark(amount: Int!) on ARGUMENT_DEFINITION",
+            Some("requires the argument `amount`"),
+        ),
+        (
+            "@mark(amount: \"bad\")",
+            "directive @mark(amount: Int!) on ARGUMENT_DEFINITION",
+            Some("invalid value"),
+        ),
+        (
+            "@mark(amount: 1) @mark(amount: 2)",
+            "directive @mark(amount: Int!) on ARGUMENT_DEFINITION",
+            Some("not repeatable"),
+        ),
+        (
+            "@mark(amount: 1, amount: 2)",
+            "directive @mark(amount: Int!) on ARGUMENT_DEFINITION",
+            Some("Duplicate argument [amount]"),
+        ),
+        (
+            "@mark(amount: 1)",
+            "directive @mark(amount: Int!) on ARGUMENT_DEFINITION",
+            None,
+        ),
+        (
+            "@mark @mark(amount: 2)",
+            "directive @mark(amount: Int! = 1) repeatable on ARGUMENT_DEFINITION",
+            None,
+        ),
     ] {
         for in_source in [false, true] {
             let definition = format!("directive @answer(value: Int {annotations}) on FIELD_DEFINITION");
-            let source = format!("{} type Query {{ foo: Int @answer }}", if in_source { definition.as_str() } else { "" });
-            let result = GraphQL::build(Lighthouse::new().schema_sdl(source)
-                .directive(laravel_lighthouse::DirectiveExtension::metadata(mark))
-                .directive(laravel_lighthouse::DirectiveExtension::resolver(definition, |_, _| async {
-                    panic!("declaration checks must not invoke callbacks")
-                })));
+            let source = format!(
+                "{} type Query {{ foo: Int @answer }}",
+                if in_source { definition.as_str() } else { "" }
+            );
+            let result = GraphQL::build(
+                Lighthouse::new()
+                    .schema_sdl(source)
+                    .directive(laravel_lighthouse::DirectiveExtension::metadata(mark))
+                    .directive(laravel_lighthouse::DirectiveExtension::resolver(
+                        definition,
+                        |_, _| async { panic!("declaration checks must not invoke callbacks") },
+                    )),
+            );
             if let Some(message) = rejection {
                 let error = result.expect_err("invalid directive-argument annotations must fail build");
                 assert!(matches!(error, SchemaError::Definition(_)));
-                assert!(error.to_string().contains(message), "{in_source}: {annotations}: {error}");
+                assert!(
+                    error.to_string().contains(message),
+                    "{in_source}: {annotations}: {error}"
+                );
             } else {
                 let graphql = result.expect("valid explicit ARGUMENT_DEFINITION metadata must be retained");
                 let retained = &graphql.document().directive_definitions["answer"].args[0].directives;
@@ -109,27 +157,37 @@ fn directive_argument_annotations_enforce_semantic_contracts() {
 
 #[test]
 fn generated_enum_directive_defaults_validate_after_builtin_transforms() {
-    let graphql = GraphQL::build(Lighthouse::new()
-        .schema_sdl("type Query { users: [User!]! @all @softDeletes @tag } type User { id: ID! }")
-        .directive(laravel_lighthouse::DirectiveExtension::metadata(
-            "directive @tag(mode: Trashed = WITH) on FIELD_DEFINITION",
-        )))
-        .expect("valid defaults must be checked after builtin-generated enum types exist");
+    let graphql = GraphQL::build(
+        Lighthouse::new()
+            .schema_sdl("type Query { users: [User!]! @all @softDeletes @tag } type User { id: ID! }")
+            .directive(laravel_lighthouse::DirectiveExtension::metadata(
+                "directive @tag(mode: Trashed = WITH) on FIELD_DEFINITION",
+            )),
+    )
+    .expect("valid defaults must be checked after builtin-generated enum types exist");
     assert!(graphql.document().types.contains_key("Trashed"));
-    assert!(matches!(graphql.document().directive_definitions["tag"].args[0].default.as_ref(),
-        Some(async_graphql::Value::Enum(name)) if name.as_str() == "WITH"));
+    assert!(
+        matches!(graphql.document().directive_definitions["tag"].args[0].default.as_ref(),
+        Some(async_graphql::Value::Enum(name)) if name.as_str() == "WITH")
+    );
 }
 
 #[test]
 fn generated_enum_directive_values_validate_after_builtin_transforms() {
-    let graphql = GraphQL::build(Lighthouse::new()
-        .schema_sdl("type Query { users: [User!]! @all @softDeletes @tag(mode: WITH) } type User { id: ID! }")
-        .directive(laravel_lighthouse::DirectiveExtension::metadata(
-            "directive @tag(mode: Trashed) on FIELD_DEFINITION",
-        )))
-        .expect("supplied constants must be checked after builtin-generated enum types exist");
+    let graphql = GraphQL::build(
+        Lighthouse::new()
+            .schema_sdl("type Query { users: [User!]! @all @softDeletes @tag(mode: WITH) } type User { id: ID! }")
+            .directive(laravel_lighthouse::DirectiveExtension::metadata(
+                "directive @tag(mode: Trashed) on FIELD_DEFINITION",
+            )),
+    )
+    .expect("supplied constants must be checked after builtin-generated enum types exist");
     assert!(graphql.document().types.contains_key("Trashed"));
-    let tag = graphql.document().types["Query"].fields()[0].directives.iter().find(|directive| directive.name == "tag").unwrap();
+    let tag = graphql.document().types["Query"].fields()[0]
+        .directives
+        .iter()
+        .find(|directive| directive.name == "tag")
+        .unwrap();
     assert!(matches!(&tag.args["mode"], async_graphql::Value::Enum(name) if name.as_str() == "WITH"));
 }
 
@@ -143,12 +201,16 @@ fn final_directive_constants_reject_invalid_enum_and_non_input_references() {
         ("Missing", "@tag(mode: WITH)", "not an input type"),
         ("Missing = WITH", "@tag", "not an input type"),
     ] {
-        let error = GraphQL::build(Lighthouse::new()
-            .schema_sdl(format!("type Query {{ users: [User!]! @all @softDeletes {annotation} }} type User {{ id: ID! }}"))
-            .directive(laravel_lighthouse::DirectiveExtension::metadata(format!(
-                "directive @tag(mode: {argument}) on FIELD_DEFINITION"
-            ))))
-            .expect_err("final validation must reject invalid generated-enum constants and input references");
+        let error = GraphQL::build(
+            Lighthouse::new()
+                .schema_sdl(format!(
+                    "type Query {{ users: [User!]! @all @softDeletes {annotation} }} type User {{ id: ID! }}"
+                ))
+                .directive(laravel_lighthouse::DirectiveExtension::metadata(format!(
+                    "directive @tag(mode: {argument}) on FIELD_DEFINITION"
+                ))),
+        )
+        .expect_err("final validation must reject invalid generated-enum constants and input references");
         assert!(matches!(error, SchemaError::Definition(_)));
         assert!(error.to_string().contains(message), "{argument}: {annotation}: {error}");
     }
@@ -158,7 +220,12 @@ fn final_directive_constants_reject_invalid_enum_and_non_input_references() {
 fn private_builtin_annotations_remain_unavailable_in_source_sdl() {
     let error = GraphQL::build(Lighthouse::new().schema_sdl("type Query { foo: Int @lighthouseNodeField }"))
         .expect_err("final constant checks must not launder private generated annotations from source SDL");
-    assert!(error.to_string().contains("No directive found for `lighthouseNodeField`"), "{error}");
+    assert!(
+        error
+            .to_string()
+            .contains("No directive found for `lighthouseNodeField`"),
+        "{error}"
+    );
 }
 
 #[test]
