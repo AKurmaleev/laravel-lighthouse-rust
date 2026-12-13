@@ -226,5 +226,17 @@ pub(crate) fn prepare(document: &mut Document, lighthouse: &mut Lighthouse) -> s
         document.registered_directives.insert(name.clone());
         lighthouse.directive_map.insert(name, extension.clone());
     }
+    for ty in document.types.values().filter(|ty| matches!(ty.kind, super::Kind::Interface { .. })) {
+        for field in ty.fields() {
+            for directive in &field.directives {
+                if lighthouse.directive_map.get(&directive.name).is_some_and(|extension| matches!(extension.behavior, Behavior::Resolver(_) | Behavior::Middleware(_))) {
+                    return Err(SchemaError::definition(format!(
+                        "Executable @{} is not supported on interface field [{}.{}].",
+                        directive.name, ty.name, field.name
+                    )));
+                }
+            }
+        }
+    }
     Ok(())
 }

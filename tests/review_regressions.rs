@@ -12,6 +12,51 @@ use std::sync::{
 };
 
 #[test]
+fn rejects_executable_resolver_on_interface_fields() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let effects = Arc::clone(&calls);
+    let result = GraphQL::build(Lighthouse::new()
+        .schema_sdl("interface Item { value: Int @deny } type Thing implements Item { value: Int } type Query { thing: Thing @field(resolver: \"Thing\") }")
+        .resolver("Thing", |_| async { panic!("schema validation must not execute object resolvers") })
+        .directive(laravel_lighthouse::DirectiveExtension::resolver(
+            "directive @deny on FIELD_DEFINITION",
+            move |_, _| { effects.fetch_add(1, Ordering::SeqCst); async { Err(laravel_lighthouse::Error::client("denied")) } },
+        )));
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    let error = result.expect_err("interface resolver annotation must not be admitted without execution");
+    assert!(matches!(error, SchemaError::Definition(_)));
+    assert!(error.to_string().contains("interface field [Item.value]"), "{error}");
+}
+
+#[test]
+fn rejects_executable_middleware_on_interface_fields() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let effects = Arc::clone(&calls);
+    let result = GraphQL::build(Lighthouse::new()
+        .schema_sdl("interface Item { value: Int @deny } type Thing implements Item { value: Int } type Query { thing: Thing @field(resolver: \"Thing\") }")
+        .resolver("Thing", |_| async { panic!("schema validation must not execute object resolvers") })
+        .directive(laravel_lighthouse::DirectiveExtension::middleware(
+            "directive @deny on FIELD_DEFINITION",
+            move |_, _, _| { effects.fetch_add(1, Ordering::SeqCst); Box::pin(async { Err(laravel_lighthouse::Error::client("denied")) }) },
+        )));
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    let error = result.expect_err("interface middleware annotation must not be admitted without execution");
+    assert!(matches!(error, SchemaError::Definition(_)));
+    assert!(error.to_string().contains("interface field [Item.value]"), "{error}");
+}
+
+#[test]
+fn interface_field_metadata_remains_supported() {
+    let graphql = GraphQL::build(Lighthouse::new()
+        .schema_sdl("interface Item { value: Int @label } type Thing implements Item { value: Int } type Query { thing: Thing @field(resolver: \"Thing\") }")
+        .resolver("Thing", |_| async { Ok(json!({"value":42})) })
+        .directive(laravel_lighthouse::DirectiveExtension::metadata("directive @label on FIELD_DEFINITION")))
+        .expect("explicit metadata on an interface field is intentional, not an executable callback");
+    assert_eq!(graphql.document().types["Item"].fields()[0].directives[0].name, "label");
+    assert!(!graphql.sdl().contains("@label"));
+}
+
+#[test]
 fn schema_annotations_are_not_silently_discarded() {
     for schema in [
         "schema @answer { query: Query }",
