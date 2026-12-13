@@ -228,6 +228,52 @@ rest of your application. Failures look like Lighthouse's:
 }
 ```
 
+## Executable directives and field middleware
+
+Register callbacks alongside an SDL directive definition; a declaration alone does not make an annotation executable.
+These APIs work both in the framework-independent core and through `LighthouseServiceProvider::new(lighthouse)`.
+
+```rust
+use laravel_lighthouse::{DirectiveExtension, GraphQL, Lighthouse};
+use serde_json::json;
+
+let graphql = GraphQL::build(Lighthouse::new()
+    .schema_sdl("type Query { answer: Int @answer @prefix }")
+    .directive(DirectiveExtension::resolver(
+        "directive @answer on FIELD_DEFINITION",
+        |_, _| async { Ok(json!(42)) },
+    ))
+    .directive(DirectiveExtension::middleware(
+        "directive @prefix on FIELD_DEFINITION",
+        |_, info, next| Box::pin(async move { next.run(info).await }),
+    ))
+    .field_middleware(|info, next| Box::pin(async move { next.run(info).await })))?;
+# Ok::<(), laravel_lighthouse::SchemaError>(())
+```
+
+Global wrappers enter in registration order, then field wrappers in SDL order; results unwind in reverse.
+Native guards, throttling, input coercion/validation/transforms and pre-resolution authorization run first.
+The continuation includes builtin resolution, attribute reads, field-result cache lookup, native mutation
+transactions, resolved authorization, result transforms and events. It can be consumed at most once, or dropped
+to short-circuit. Modified `ResolveInfo` is forwarded without repeating input processing or rebuilding captured
+native query/nested-mutation plans. Callbacks are trusted code, not a security sandbox: callbacks changing inputs
+or context after authorization own any additional checks. No synchronous lock is held by this chain across a callback.
+
+`DirectiveExtension::metadata` explicitly admits declarative-only annotations at retained type-system locations.
+Definitions must agree exactly, including descriptions, argument order/types/defaults, locations and repeatability.
+Later callbacks replace earlier same-name callbacks only when definitions agree. Invalid or unknown annotations,
+duplicate arguments/declarations, invalid defaults, wrong locations and unregistered executable annotations fail
+schema construction. Executable callbacks support only `FIELD_DEFINITION`; only a resolver for `@field` can explicitly
+opt into `.override_builtin()`. Schema-definition/extension annotations remain unsupported and fail closed.
+`GraphQL::document()` retains server annotations; exported client SDL intentionally omits them.
+
+Callbacks run only when their futures are polled and are awaited in the operation. Panics propagate; cancellation
+drops owned work rather than running an asynchronous finalizer. A later callback error or cancellation does not
+roll back completed native transactions or external effects; retry/idempotency and recovery belong to the host.
+No lifecycle-hook API, scalar codec, document cache, subscription or transport is introduced here. Existing `@cache`
+is field-result caching, not query-document/validation caching. See [tests/PORTS.md](tests/PORTS.md) for focused
+original-test provenance, native controls, exclusions and validation boundaries.
+
 ## Testing
 
 ```rust
@@ -366,9 +412,9 @@ header. `@node` adds the Relay `Node` interface and `Query.node(id:)`, and `@glo
 
 ## Coverage
 
-Lighthouse's directive reference lists 98 directives (93 plus the five `@can*` variants). `@namespace` does not
-apply to Rust. Of the other 97, 92 are implemented (95%). Not implemented: `@async`, `@bind`, `@broadcast`,
-`@feature` and `@subscription`; a schema that uses one fails to build with a message naming it.
+The builtin directive inventory is defined in `src/schema/directives.rs`. `@namespace` does not apply to Rust.
+`@async`, `@bind`, `@broadcast`, `@feature` and `@subscription` remain unsupported; schemas using them fail to build.
+The focused test adaptations below are not a percentage of Lighthouse or proof of complete PHP compatibility.
 
 | Feature | Status |
 | --- | --- |
@@ -391,10 +437,12 @@ apply to Rust. Of the other 97, 92 are implemented (95%). Not implemented: `@asy
 | Query cache, validation cache, persisted queries | not done |
 | `@defer`, tracing | not done |
 | Lifecycle events (`StartRequest`, `ManipulateAST`, ...) | not done |
-| Custom directive classes, code generators, IDE helper | not done |
+| Native executable directives/global field middleware/explicit metadata | supported; see contract above |
+| PHP directive classes, code generators, IDE helper | not implemented |
 | Schema cache | not applicable: the schema is built once per process |
 
-Counting directives and the features above together, about 91% of Lighthouse's applicable surface is covered (106 of 117 items).
+Original PHP tests are consulted as selected contract oracles, not executed as a PHP suite; native adaptations
+and additional controls are listed separately in `tests/PORTS.md`.
 
 ## OzSuite packages
 

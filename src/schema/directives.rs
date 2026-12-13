@@ -391,6 +391,17 @@ fn check(
     document: &Document,
     stage: ValidationStage<'_>,
 ) -> Result<(), SchemaError> {
+    check_with_location(directive, location, place, document, stage, None)
+}
+
+fn check_with_location(
+    directive: &Directive,
+    location: Location,
+    place: &str,
+    document: &Document,
+    stage: ValidationStage<'_>,
+    declared_location: Option<async_graphql::parser::types::DirectiveLocation>,
+) -> Result<(), SchemaError> {
     if directive.name == "lighthouseNodeField" {
         return Err(SchemaError::definition(format!(
             "The reserved directive @lighthouseNodeField on {place} requires an unchanged builtin-generated field."
@@ -399,9 +410,53 @@ fn check(
     if matches!(stage, ValidationStage::ReservedSource) {
         return Ok(());
     }
-    if matches!(directive.name.as_str(), "specifiedBy" | "oneOf")
-        || document.declared_directives.contains(&directive.name)
-    {
+
+    if document.registered_directives.contains(&directive.name) {
+        use async_graphql::parser::types::DirectiveLocation as L;
+        let declared_location = declared_location.unwrap_or(match location {
+            Location::Field => L::FieldDefinition,
+            Location::Argument => L::ArgumentDefinition,
+            Location::InputField => L::InputFieldDefinition,
+            Location::Object => L::Object,
+            Location::EnumValue => L::EnumValue,
+            Location::Scalar => L::Scalar,
+            Location::Interface => L::Interface,
+            Location::Union => L::Union,
+            Location::InputObject => L::InputObject,
+        });
+        let definition = &document.directive_definitions[&directive.name];
+        if !definition.locations.contains(&declared_location) {
+            return Err(SchemaError::definition(format!(
+                "The directive @{} can not be used on {place}.",
+                directive.name
+            )));
+        }
+        for name in directive.args.keys() {
+            if !definition.args.iter().any(|arg| &arg.name == name) {
+                return Err(SchemaError::definition(format!(
+                    "The directive @{} on {place} has no argument `{name}`.",
+                    directive.name
+                )));
+            }
+        }
+        for arg in &definition.args {
+            if let Some(value) = directive.args.get(&arg.name) {
+                if !valid_constant(document, &arg.ty, value) {
+                    return Err(SchemaError::definition(format!(
+                        "The directive @{} on {place} has an invalid value for `{}` (expected {}).",
+                        directive.name, arg.name, arg.ty
+                    )));
+                }
+            } else if arg.ty.is_non_null() && arg.default.is_none() {
+                return Err(SchemaError::definition(format!(
+                    "The directive @{} on {place} requires the argument `{}`.",
+                    directive.name, arg.name
+                )));
+            }
+        }
+        return Ok(());
+    }
+    if matches!(directive.name.as_str(), "specifiedBy" | "oneOf") {
         return Ok(());
     }
 
@@ -413,6 +468,12 @@ fn check(
             )));
         }
 
+        if document.directive_definitions.contains_key(&directive.name) {
+            return Err(SchemaError::definition(format!(
+                "No executable directive registered for @{} on {place}.",
+                directive.name
+            )));
+        }
         return Err(SchemaError::definition(format!(
             "No directive found for `{}` on {place}.",
             directive.name
@@ -444,6 +505,67 @@ fn check(
         }
     }
 
+    Ok(())
+}
+
+pub(crate) fn valid_constant(document: &Document, ty: &super::document::Ty, value: &async_graphql::Value) -> bool {
+    use super::document::Ty;
+    use async_graphql::Value as V;
+    if value == &V::Null {
+        return !ty.is_non_null();
+    }
+    match ty.nullable() {
+        Ty::List(item) => match value {
+            V::List(values) => values.iter().all(|value| valid_constant(document, item, value)),
+            value => valid_constant(document, item, value),
+        },
+        Ty::Named(name) => match name.as_str() {
+            "Int" => matches!(value, V::Number(n) if n.as_i64().is_some_and(|n| i32::try_from(n).is_ok())),
+            "Float" => matches!(value, V::Number(_)),
+            "String" => matches!(value, V::String(_)),
+            "Boolean" => matches!(value, V::Boolean(_)),
+            "ID" => matches!(value, V::String(_)) || matches!(value, V::Number(n) if n.is_i64() || n.is_u64()),
+            _ => match document.get(name).map(|def| &def.kind) {
+                Some(Kind::Enum { values }) => {
+                    matches!(value, V::Enum(name) if values.iter().any(|def| def.name == name.as_str()))
+                }
+                Some(Kind::Input { fields }) => match value {
+                    V::Object(values) => {
+                        values
+                            .keys()
+                            .all(|name| fields.iter().any(|def| def.name == name.as_str()))
+                            && fields.iter().all(|def| {
+                                values
+                                    .get(def.name.as_str())
+                                    .map_or(!def.ty.is_non_null() || def.default.is_some(), |value| {
+                                        valid_constant(document, &def.ty, value)
+                                    })
+                            })
+                    }
+                    _ => false,
+                },
+                Some(Kind::Scalar) => true,
+                _ => false,
+            },
+        },
+        Ty::NonNull(_) => unreachable!("nullable removes non-null wrapper"),
+    }
+}
+
+fn check_repeated(directives: &[Directive], document: &Document) -> Result<(), SchemaError> {
+    let mut seen = std::collections::HashSet::new();
+    for directive in directives {
+        if let Some(definition) = document.directive_definitions.get(&directive.name)
+            && document.registered_directives.contains(&directive.name)
+            && !definition.repeatable
+            && !seen.insert(&directive.name)
+        {
+            return Err(SchemaError::definition(format!(
+                "The directive @{} is not repeatable.",
+                directive.name
+            )));
+        }
+    }
     Ok(())
 }
 
@@ -498,6 +620,36 @@ enum ValidationStage<'a> {
 
 fn validate_document(document: &Document, stage: ValidationStage<'_>) -> Result<(), SchemaError> {
     let mut relay_node_seen = false;
+    for definition in document.directive_definitions.values() {
+        let mut names = std::collections::HashSet::new();
+        let mut locations = Vec::new();
+        for location in &definition.locations {
+            if locations.contains(location) {
+                return Err(SchemaError::definition(format!(
+                    "A location of @{} is defined more than once.",
+                    definition.name
+                )));
+            }
+            locations.push(*location);
+        }
+        for arg in &definition.args {
+            if !names.insert(&arg.name) {
+                return Err(SchemaError::definition(format!(
+                    "The argument @{}({}:) is defined more than once.",
+                    definition.name, arg.name
+                )));
+            }
+
+            if let Some(default) = &arg.default
+                && !valid_constant(document, &arg.ty, default)
+            {
+                return Err(SchemaError::definition(format!(
+                    "The directive @{} has an invalid default for `{}`.",
+                    definition.name, arg.name
+                )));
+            }
+        }
+    }
     for ty in document.types.values() {
         let location = match ty.kind {
             Kind::Object { .. } => Location::Object,
@@ -508,12 +660,24 @@ fn validate_document(document: &Document, stage: ValidationStage<'_>) -> Result<
             Kind::Enum { .. } => Location::Object,
         };
 
+        check_repeated(ty.directives(), document)?;
         for directive in ty.directives() {
-            check(directive, location, &format!("type [{}]", ty.name), document, stage)?;
+
+            let enum_location =
+                matches!(ty.kind, Kind::Enum { .. }).then_some(async_graphql::parser::types::DirectiveLocation::Enum);
+            check_with_location(
+                directive,
+                location,
+                &format!("type [{}]", ty.name),
+                document,
+                stage,
+                enum_location,
+            )?;
         }
 
         for field in ty.fields() {
             let place = format!("[{}.{}]", ty.name, field.name);
+            check_repeated(field.directives(), document)?;
             for directive in field.directives() {
                 if let ValidationStage::Manipulated(generated) = stage
                     && directive.name == "lighthouseNodeField"
@@ -526,6 +690,7 @@ fn validate_document(document: &Document, stage: ValidationStage<'_>) -> Result<
                 check(directive, Location::Field, &place, document, stage)?;
             }
             for arg in &field.args {
+                check_repeated(arg.directives(), document)?;
                 for directive in arg.directives() {
                     check(
                         directive,
@@ -539,6 +704,7 @@ fn validate_document(document: &Document, stage: ValidationStage<'_>) -> Result<
         }
 
         for field in ty.input_fields() {
+            check_repeated(field.directives(), document)?;
             for directive in field.directives() {
                 check(
                     directive,
@@ -552,6 +718,7 @@ fn validate_document(document: &Document, stage: ValidationStage<'_>) -> Result<
 
         if let Kind::Enum { values } = &ty.kind {
             for value in values {
+                check_repeated(value.directives(), document)?;
                 for directive in value.directives() {
                     check(
                         directive,

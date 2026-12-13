@@ -12,6 +12,7 @@ use serde_json::Value as Json;
 use crate::datasource::{AuthUser, Context, Row};
 use crate::error::Result;
 use crate::query::QuerySpec;
+use crate::schema::extensions::{DirectiveExtension, Middleware, Next};
 
 /// Engine settings. The `laravel` feature fills them from the `lighthouse` config section.
 #[derive(Debug, Clone, PartialEq)]
@@ -143,6 +144,9 @@ pub struct Lighthouse {
     pub(crate) source: Option<SchemaSource>,
     pub(crate) settings: Settings,
     pub(crate) resolvers: HashMap<String, ResolverFn>,
+    pub(crate) directives: Vec<DirectiveExtension>,
+    pub(crate) field_middleware: Vec<Middleware>,
+    pub(crate) directive_map: HashMap<String, DirectiveExtension>,
     pub(crate) methods: HashMap<(String, String), MethodFn>,
     pub(crate) scopes: HashMap<(String, String), ScopeFn>,
     pub(crate) builders: HashMap<String, BuilderFn>,
@@ -231,6 +235,24 @@ impl Lighthouse {
     /// The current settings, to change single fields.
     pub fn settings_mut(&mut self) -> &mut Settings {
         &mut self.settings
+    }
+
+    /// Wrap every field, in registration order, after native input processing and pre-authorization.
+    /// Callback errors propagate; later failures do not roll back completed side effects.
+    #[must_use]
+    pub fn field_middleware<F>(mut self, middleware: F) -> Self
+    where
+        F: for<'a> Fn(ResolveInfo, Next<'a>) -> BoxFuture<'a, Result<Json>> + Send + Sync + 'static,
+    {
+        self.field_middleware.push(Arc::new(middleware));
+        self
+    }
+
+    /// Register an executable directive with its SDL contract.
+    #[must_use]
+    pub fn directive(mut self, directive: DirectiveExtension) -> Self {
+        self.directives.push(directive);
+        self
     }
 
     /// Register a `@field(resolver: "name")` resolver. The name is matched as written, so both `"Hello"` and

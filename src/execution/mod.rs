@@ -151,7 +151,7 @@ impl GraphQL {
     ///
     /// [`SchemaError`] when the schema cannot be read, does not parse, uses an unknown directive or references
     /// something that is not registered (a resolver, scope, gate or search).
-    pub fn build(lighthouse: Lighthouse) -> Result<Self, SchemaError> {
+    pub fn build(mut lighthouse: Lighthouse) -> Result<Self, SchemaError> {
         let sdl = match &lighthouse.source {
             Some(SchemaSource::Path(path)) => load_schema_file(path)?,
             Some(SchemaSource::Sdl(sdl)) => sdl.clone(),
@@ -159,6 +159,7 @@ impl GraphQL {
         };
 
         let mut document = Document::parse(&sdl)?;
+        crate::schema::extensions::prepare(&mut document, &mut lighthouse)?;
         if lighthouse.ast_hooks.is_empty() {
             directives::validate(&document)?;
             check_type_hooks(&document, &lighthouse)?;
@@ -175,6 +176,7 @@ impl GraphQL {
             directives::validate_manipulated(&document, &generated)?;
             check_type_hooks(&document, &lighthouse)?;
         }
+        check_type_hooks(&document, &lighthouse)?;
 
         if document.types.contains_key("Subscription") {
             return Err(SchemaError::definition(

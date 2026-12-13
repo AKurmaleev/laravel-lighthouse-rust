@@ -23,6 +23,30 @@ SOFTWARE.
 */
 //! The framework-independent core: schema loading, checks, manipulation and execution over a custom data source.
 
+/*
+MIT License
+
+Copyright (c) 2018 Christopher Moore
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+*/
+
 use std::sync::{Arc, Mutex};
 
 use futures_util::future::BoxFuture;
@@ -260,6 +284,25 @@ async fn executes_directives_over_a_custom_data_source() {
         json!({ "data": { "createUser": { "id": "3", "role": "MEMBER" } } })
     );
     assert_eq!(source.tables.lock().unwrap()["users"][2]["role"], "member");
+}
+
+// nuwave/lighthouse 574cdcfe20331cb8bb8c3a82288a3d78f9656561,
+// ErrorTest::testReturnsPartialDataIfNullableFieldFails. Same Int fixture and
+// literal success/fail values; native errors replace PHP exception identity.
+#[tokio::test]
+async fn nullable_field_failure_preserves_original_success_fixture() {
+    let mut lighthouse = Lighthouse::new()
+        .schema_sdl(r#"type Query { success: Int! @field(resolver: "Success") fail: Int @field(resolver: "Fail") }"#)
+        .resolver("Success", |_| async { Ok(json!(1)) })
+        .resolver("Fail", |_| async { Err(laravel_lighthouse::Error::internal("fail")) });
+    lighthouse.settings_mut().debug = true;
+    let graphql = GraphQL::build(lighthouse).unwrap();
+    let response = run(&graphql, Arc::new(Memory::default()), "{ success fail }").await;
+    assert_eq!(response["data"], json!({"success":1,"fail":null}));
+    assert_eq!(response["errors"].as_array().unwrap().len(), 1);
+    assert_eq!(response["errors"][0]["message"], "Internal server error");
+    assert_eq!(response["errors"][0]["extensions"], json!({"debugMessage":"fail"}));
+    assert_eq!(response["errors"][0]["path"], json!(["fail"]));
 }
 
 #[test]

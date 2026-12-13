@@ -8,6 +8,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+
 - Typed schema AST hooks through `Lighthouse::manipulate_ast`, after built-in transforms and before final
   validation and field planning; generated pagination and Relay node fields remain visible to hooks.
 - Operation-owned lifecycle callbacks for start, extension contributions, response mutation and end through
@@ -22,6 +23,23 @@ All notable changes to this project are documented here. The format follows
   errors without blocking hook repairs to surviving placeholders or missing references.
 - Complexity admission uses the request's authoritative parsed operation and selected-operation variable
   defaults, including requests without lifecycle hooks, before resolver effects.
+
+### Added
+
+- Native executable directive registrations (`DirectiveExtension::resolver` and `middleware`), explicit
+  metadata-only annotations, global field middleware, and a consuming `Next` continuation.
+- Retained directive definitions/descriptions/arguments/defaults/locations/repeatability, with build-time
+  validation and fail-closed rejection of inert annotations, duplicate arguments/declarations and unsupported
+  schema annotations. Only explicit `@field` resolver replacement is supported for builtin overrides.
+- Focused PHP-contract adaptations and native middleware, ownership, error, provider HTTP and parser regressions;
+  exact provenance and exclusions are recorded in `tests/PORTS.md`.
+
+### Changed
+
+- Wrappers run after native guards/input processing/pre-authorization, including for builtin resolvers,
+  attributes and field-result cache hits. Native CRUD and transaction ownership is unchanged. Errors and
+  cancellation do not roll back completed native or callback effects.
+
 
 ## [0.3.0] - 2026-12-09
 

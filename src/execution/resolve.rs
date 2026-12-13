@@ -138,8 +138,35 @@ pub(crate) async fn run(shared: &Shared, plan: &FieldPlan, call: Call<'_>) -> Re
         }
     }
 
+    let info = ResolveInfo {
+        root: root.cloned(),
+        args: final_args,
+        context: context.clone(),
+        parent_type: plan.parent.clone(),
+        field_name: plan.field.name.clone(),
+    };
+    let mut next = crate::schema::extensions::Next::new(move |info| {
+        Box::pin(async move { finish(shared, plan, call.loader, info, builder, nested).await })
+    });
+    for middleware in plan.middleware.iter().rev() {
+        next = crate::schema::extensions::Next::new(move |info| middleware(info, next));
+    }
+    next.run(info).await
+}
+
+async fn finish(
+    shared: &Shared,
+    plan: &FieldPlan,
+    loader: Option<&DataLoader<BatchLoader>>,
+    info: ResolveInfo,
+    builder: BuilderArgs,
+    nested: Vec<super::nested::NestedOp>,
+) -> Result<Json> {
+    let context = &info.context;
+    let root = info.root.as_ref();
+    let final_args = &info.args;
     let cache_key = match &plan.cache {
-        Some(cache) => Some(super::cache::key(shared, plan, cache, context, root, &final_args).await?),
+        Some(cache) => Some(super::cache::key(shared, plan, cache, context, root, final_args).await?),
         None => None,
     };
     if let Some(key) = &cache_key
@@ -152,7 +179,7 @@ pub(crate) async fn run(shared: &Shared, plan: &FieldPlan, call: Call<'_>) -> Re
         let work = async {
             let mut attributes = final_args.clone();
             let after = super::nested::apply_before(shared, context, &plan.model_type, nested, &mut attributes).await?;
-            let result = resolve(shared, plan, context, call.loader, root, &attributes, &builder).await?;
+            let result = resolve(shared, plan, loader, &info, &attributes, &builder).await?;
             match &result {
                 Json::Array(rows) if !after.is_empty() => {
                     for row in rows {
@@ -165,11 +192,11 @@ pub(crate) async fn run(shared: &Shared, plan: &FieldPlan, call: Call<'_>) -> Re
         };
         context.source().transaction(Box::pin(work)).await?
     } else {
-        resolve(shared, plan, context, call.loader, root, &final_args, &builder).await?
+        resolve(shared, plan, loader, &info, final_args, &builder).await?
     };
 
     for can in plan.cans.iter().filter(|can| can.bool("resolved").unwrap_or(false)) {
-        let outcome = authorize(shared, plan, can, context, &final_args, root, &builder, Some(&result)).await;
+        let outcome = authorize(shared, plan, can, context, final_args, root, &builder, Some(&result)).await;
         if let Some(value) = can_outcome(can, outcome)? {
             return Ok(value);
         }
@@ -191,7 +218,7 @@ pub(crate) async fn run(shared: &Shared, plan: &FieldPlan, call: Call<'_>) -> Re
     }
 
     for directive in &plan.clear_caches {
-        super::cache::clear(shared, directive, context, &final_args, &result).await?;
+        super::cache::clear(shared, directive, context, final_args, &result).await?;
     }
 
     for event in &plan.events {
@@ -370,12 +397,13 @@ fn single(rows: Vec<Row>) -> Json {
 async fn resolve(
     shared: &Shared,
     plan: &FieldPlan,
-    context: &Context,
     loader: Option<&DataLoader<BatchLoader>>,
-    root: Option<&Row>,
+    info: &ResolveInfo,
     final_args: &Row,
     builder: &BuilderArgs,
 ) -> Result<Json> {
+    let context = &info.context;
+    let root = info.root.as_ref();
     let source = context.source();
     let model = &plan.model;
 
@@ -399,8 +427,8 @@ async fn resolve(
                 root: root.cloned(),
                 args: final_args.clone(),
                 context: context.clone(),
-                parent_type: plan.parent.clone(),
-                field_name: plan.field.name.clone(),
+                parent_type: info.parent_type.clone(),
+                field_name: info.field_name.clone(),
             })
             .await
         }

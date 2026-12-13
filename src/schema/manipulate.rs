@@ -451,6 +451,19 @@ pub(crate) fn check_references(document: &Document) -> Result<(), SchemaError> {
         return Err(SchemaError::definition("The schema must define a Query type."));
     }
 
+    for definition in document.directive_definitions.values() {
+        for arg in &definition.args {
+            if !input_ok(arg.ty.base()) {
+                return Err(SchemaError::definition(format!(
+                    "The type [{}] of [@{}({}:)] is not defined or is not an input type.",
+                    arg.ty.base(),
+                    definition.name,
+                    arg.name
+                )));
+            }
+        }
+    }
+
     for ty in document.types.values() {
         for field in ty.fields() {
             if !output_ok(field.ty.base()) {

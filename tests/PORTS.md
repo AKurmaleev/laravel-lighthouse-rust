@@ -1,3 +1,4 @@
+
 # Lifecycle test provenance
 
 ## Identity and limits
@@ -90,3 +91,95 @@ remain outside this slice. Their source/tests and mixed engine-completion contro
 aggregate under author custody. Existing field-result cache/auth/native transaction behavior is unchanged;
 Subscription schema rejection remains covered by baseline regressions. No aggregate test totals or historical
 fork results are attributed to this candidate.
+
+# Directive and middleware test provenance
+
+## Oracle and limits
+
+Oracle: [nuwave/lighthouse v6.72.5](https://github.com/nuwave/lighthouse/tree/574cdcfe20331cb8bb8c3a82288a3d78f9656561),
+commit `574cdcfe20331cb8bb8c3a82288a3d78f9656561`. Original PHP sources were read, not executed.
+Adapted portions retain **Copyright (c) 2018 Christopher Moore** and the complete original MIT notice in
+`NOTICE`, `tests/extensions.rs`, and `tests/core.rs`. This project's `LICENSE` is unchanged.
+
+The slice adapts **nine selected original method contracts**: eight directive/middleware contracts and one
+nullable-error compatibility fixture. These are not nine full PHP-method parity claims, a PHP suite result,
+or a percentage of Lighthouse. Additional native controls are listed separately. No aggregate historical
+cache/scalar/subscription counts or engine-fork results apply to this registry-only slice.
+
+All PHP links below are relative to the immutable oracle root above. The selected methods have no providers.
+Public seams are `GraphQL::build`/`execute_json` and the real `LighthouseServiceProvider` application `/graphql` route.
+Only external data-source/cache boundaries use fixtures; the parser/planner/wrapper/executor remain real.
+
+## Selected original methods
+
+| Original PHP path / method | Rust destination | Observable contract and adaptation | Extraction sensitivity |
+|---|---|---|---|
+| `tests/Unit/Schema/DirectiveLocatorTest.php::testCreateSingleDirective` | `extensions.rs::test_create_single_directive` | Named callback binds `answer`, `Query`, `foo`; response is exactly `foo: 42`. Replaces PHP `FieldResolver` instance inspection, not `@hasMany` relationship semantics. | Missing registration/module API red, then identical green. |
+| `tests/Integration/FieldMiddlewareTest.php::testTransformsArgsBeforeCustomFieldMiddleware` | `extensions.rs::test_transforms_args_before_custom_field_middleware` | Padded literal input becomes exact `foo.id == "foo"` before middleware observes it. Native callback replaces PHP class discovery. | Missing middleware API red, then identical green. |
+| `tests/Integration/FieldMiddlewareTest.php::testFieldMiddlewareResolveInDefinitionOrder` | `extensions.rs::test_field_middleware_resolve_in_definition_order` | Guard denies before gate/custom callback with exact `Unauthenticated.`. Not complete PHP internal ordering or a non-null completion proof. | Immediate pass after middleware extraction: characterization. |
+| `tests/Integration/FieldMiddlewareTest.php::testHydratesGlobalFieldMiddleware` | `extensions.rs::test_hydrates_global_field_middleware` | Global callback sees Query/foo/empty args and returns true. `ResolveInfo` replaces PHP definition-node/container identity. | Characterization. |
+| `tests/Unit/Schema/Factories/DirectiveFactoryTest.php::testConvertDirectiveFromNodeToExecutable` | `extensions.rs::test_convert_directive_from_node_to_executable` | Exact foo/baz names/descriptions, Int argument, OBJECT location and repeatability. Owned declaration metadata, not PHP executable/AST object identity. | Missing retained-definition API red, then identical green. |
+| `tests/Unit/Schema/DirectiveLocatorTest.php::testResolvesExplicitlySetClassInsteadOfScannedNamespaces` | `extensions.rs::test_resolves_explicitly_set_callback_instead_of_builtin` | Explicit `@field` callback override; second registration returns 42. No PHP namespace discovery; last-registration execution is additional. | Missing override API red, then identical green. |
+| `tests/Unit/Schema/DirectiveLocatorTest.php::testThrowsIfDirectiveNameCanNotBeResolved` | `extensions.rs::test_throws_if_directive_name_cannot_be_resolved` | Rejects unknown foobar with native `SchemaError`, not PHP exception identity. | Characterization. |
+| `tests/Unit/Schema/DirectiveLocatorTest.php::testThrowsExceptionWhenMultipleFieldResolverDirectives` | `extensions.rs::test_throws_when_multiple_field_resolver_directives` | Rejects custom/custom and custom/builtin multiple resolvers. PHP fixture instead uses hasMany/belongsTo and class-qualified exception text. | Characterization. |
+| `tests/Integration/ErrorTest.php::testReturnsPartialDataIfNullableFieldFails` | `core.rs::nullable_field_failure_preserves_original_success_fixture` | Original Int fixture: `{"success":1,"fail":null}`, one safe internal error, debug-only `fail`, exact `["fail"]` path. Native returned errors replace PHP exceptions. | Immediate pass on accepted-main registry baseline and candidate: characterization, not fabricated red. |
+
+## Additional native controls
+
+`tests/extensions.rs` separately covers:
+
+- Entry order: global registration order, then SDL field order, reverse unwind, processed literal/variable inputs,
+  modified `ResolveInfo`, native guards and pre-resolution authorization before short-circuit callbacks.
+- Builtin resolvers, attribute fast paths and **field-result** `@cache` hits all pass through wrappers.
+- Explicit metadata, exact definition agreement, valid locations/arguments/defaults/input references, exclusive
+  resolvers, explicit builtin override, repeatable occurrences and independent default hydration.
+- Released-parser repeatability recovery, including comments, quoted/block strings, Unicode, CRLF and a leading `|`.
+- `middleware_preserves_downstream_errors`: `{ failure: foo success }`, exact data
+  `{"failure":null,"success":42}`, one `denied` error, exact `["failure"]` path. Missing global middleware API
+  was compile red; the unchanged runtime contract passes on released 7.2.1 after minimal middleware extraction.
+- Native declaration-duplication rejection and final builtin-generated input-type reference validation; these
+  are newly authored native controls, not the lifecycle agent's AST-hook tests.
+- `http::configured_directive_executes_and_denies_over_http`: actual provider and in-memory SQLite application,
+  configured resolver/middleware, denial with aliased sibling success, one safe error/path/no private extensions,
+  no denied resolver invocation, and a clean successive HTTP request. Immediate pass: characterization.
+
+`tests/review_regressions.rs` contains only these directive-owned controls:
+
+- `custom_directive_model_does_not_change_native_query_ownership`
+- `duplicate_directive_use_arguments_are_rejected_before_map_conversion`
+- `schema_annotations_are_not_silently_discarded`
+
+Each reproduced an actual intended behavioral failure in the isolated extraction before its package fix was
+introduced, then passed unchanged on the same registry graph. That proves sensitivity of these extracted
+contracts; it is not a claim about historical test-first development of the retained monolith.
+
+The consuming `Next` compile-fail doctest rejects second use. A compiling module example exercises shared/Send
+callbacks and genuine continuation lifetimes. Wrapper errors/cancellation do not promise rollback of completed
+native transactions or external effects; no new whole-operation transaction or asynchronous-drop finalizer exists.
+
+## Dependency and verification boundary
+
+Accepted source base: `8e6b5b522d39224fa793f6b0eb5b217e1b8f2b24` (upstream main), independently of pending CI/hooks.
+The manifest retains registry `async-graphql = "7.2"`; engine/parser/value/derive resolve together to crates.io
+**7.2.1** with no Git/path/patch/vendor/config override. The candidate-owned ignored `Cargo.lock` is generated
+and frozen for validation; no pending CI fixture/workflow is shipped here. Downstream consumers resolve their
+own dependency graph; an ignored contributor lock does not constrain them.
+
+Qualification evidence is tied to exact source/lock/compiler/features in the implementation handoff, not to
+historical monolith results. Required gates are core/default MSRV 1.99 and stable check, mandatory error-discard
+Clippy, full workspace tests/doctests, formatting, PostgreSQL/MySQL compile-only and ordinary clean
+`cargo package --locked`. A local native run does not establish another platform/MSRV, package publication,
+upstream execution approval or maintainer acceptance. Any blocked/unrun gate remains explicitly unqualified.
+
+## Exclusions and retained ownership
+
+PHP directive object identity, inheritance, automatic namespace scanning, base/non-base hydration and container
+semantics are not ported. `testCreateMultipleDirectives`' PHP class-count fixture is not claimed by runtime
+wrapper-order coverage. Existing builtin directive tests are compatibility coverage, not new original method ports.
+
+AST-hook repair/final-reference tests belong to the independent lifecycle slice and are omitted. This slice has
+no lifecycle public API, scalar codec, query-document/validation cache, subscription/broadcast/queue/transport,
+Reverb, or unreleased engine API. Existing non-null baseline engine limitations are not redefined or claimed fixed.
+The original monolith, mixed scalar/cache tests and engine/evidence trees remain with the user/parent custodian;
+no source is retired by this extraction.
+
