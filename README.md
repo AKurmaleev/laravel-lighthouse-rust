@@ -269,7 +269,8 @@ Only a resolver for `@field` can explicitly opt into `.override_builtin()`. Sche
 unsupported and fail closed. Annotations on directive-declaration arguments follow `ARGUMENT_DEFINITION` rules,
 including location, required arguments and repeatability. Names/placement/admission are checked before builtin transforms;
 custom constants and defaults are checked against the final transformed document, including generated input types.
-Private generated builtin annotations are not thereby admitted from source SDL.
+Original custom usages on fields and their arguments remain subject to these checks even when `@hide` or `@show`
+removes the field from the final schema. Private generated builtin annotations are not thereby admitted from source SDL.
 `GraphQL::document()` retains server annotations; exported client SDL intentionally omits them.
 
 Callbacks run only when their futures are polled and are awaited in the operation. Panics propagate; cancellation

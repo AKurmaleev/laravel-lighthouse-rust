@@ -49,6 +49,8 @@ All notable changes to this project are documented here. The format follows
   other argument definitions, preserving pre-map duplicate rejection.
 - Validate custom directive constants/defaults after builtin input types are generated, without weakening
   early annotation admission or treating private generated annotations as valid source SDL.
+- Retain original custom annotation usages through visibility transforms, so `@hide`/`@show` cannot erase
+  invalid constants on fields or their arguments; resolve those constants against final generated input types.
 
 
 ## [0.3.0] - 2026-12-09

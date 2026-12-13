@@ -167,6 +167,16 @@ Independent static review added native controls only (no additional PHP-method p
   the final builtin-transformed document. `final_directive_constants_reject_invalid_enum_and_non_input_references`
   and `private_builtin_annotations_remain_unavailable_in_source_sdl` retain negative admission/type controls.
 
+A subsequent visibility-boundary review added native controls only (no new PHP ports):
+
+- `visibility_does_not_discard_invalid_custom_directive_constants`: one frozen behavior regression covers
+  `@hide`/`@show` on object fields and their arguments. All four invalid schemas built successfully before
+  retaining admitted usages; the identical test then rejects each invalid literal against final input types.
+- `visibility_retains_interface_metadata_constant_checks`: post-fix characterization rejects invalid metadata
+  constants on removed interface fields and their arguments, not an independently claimed red/green cycle.
+- `hidden_custom_directive_constants_use_final_generated_types`: post-fix characterization accepts generated
+  `Trashed` defaults/supplied values on hidden fields/arguments while verifying those fields stay out of client SDL.
+
 These review fixes require new-head qualification; historical candidate/fork passes do not transfer automatically.
 
 The consuming `Next` compile-fail doctest rejects second use. A compiling module example exercises shared/Send

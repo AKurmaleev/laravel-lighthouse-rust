@@ -501,9 +501,9 @@ fn check_with_location(
     Ok(())
 }
 
-// Admission precedes transforms, which may add private builtin annotations and input types.
-// Recheck only custom constants here: never admit private annotations by rerunning a permissive validator.
-pub(crate) fn validate_constants(document: &Document) -> Result<(), SchemaError> {
+// Preserve admitted usages even when visibility removes fields, but resolve constants against final input types.
+// Check only custom constants here: never admit private annotations by rerunning a permissive validator.
+pub(crate) fn validate_constants(document: &Document, admitted: &Document) -> Result<(), SchemaError> {
     for definition in document.directive_definitions.values() {
         for arg in &definition.args {
             if let Some(default) = &arg.default
@@ -521,7 +521,7 @@ pub(crate) fn validate_constants(document: &Document) -> Result<(), SchemaError>
             )?;
         }
     }
-    for ty in document.types.values() {
+    for ty in admitted.types.values() {
         check_constants(ty.directives(), &format!("type [{}]", ty.name), document)?;
         for field in ty.fields() {
             check_constants(field.directives(), &format!("[{}.{}]", ty.name, field.name), document)?;
@@ -632,7 +632,7 @@ fn check_repeated(directives: &[Directive], document: &Document) -> Result<(), S
 /// [`SchemaError::Definition`] naming the first offending directive.
 pub fn validate(document: &Document) -> Result<(), SchemaError> {
     validate_admission(document)?;
-    validate_constants(document)
+    validate_constants(document, document)
 }
 
 pub(crate) fn validate_admission(document: &Document) -> Result<(), SchemaError> {

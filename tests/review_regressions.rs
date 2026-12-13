@@ -12,6 +12,112 @@ use std::sync::{
 };
 
 #[test]
+fn visibility_does_not_discard_invalid_custom_directive_constants() {
+    let mut outcomes = Vec::new();
+    for visibility in ["@hide(env: [\"production\"])", "@show(env: [\"local\"])"] {
+        for on_argument in [false, true] {
+            let hidden = if on_argument {
+                format!("hidden(value: Int @tag(amount: \"bad\")): Int {visibility}")
+            } else {
+                format!("hidden: Int {visibility} @tag(amount: \"bad\")")
+            };
+            let mut lighthouse = Lighthouse::new()
+                .schema_sdl(format!("type Query {{ ok: Int {hidden} }}"))
+                .directive(laravel_lighthouse::DirectiveExtension::metadata(
+                    "directive @tag(amount: Int!) on FIELD_DEFINITION | ARGUMENT_DEFINITION",
+                ));
+            lighthouse.settings_mut().environment = "production".to_owned();
+            let result = GraphQL::build(lighthouse);
+            eprintln!("{visibility}, on_argument={on_argument}: {result:?}");
+            outcomes.push(match result {
+                Err(SchemaError::Definition(message)) => {
+                    message.contains("@tag")
+                        && message.contains(if on_argument {
+                            "[Query.hidden(value:)]"
+                        } else {
+                            "[Query.hidden]"
+                        })
+                        && message.contains("invalid value for `amount` (expected Int!)")
+                }
+                _ => false,
+            });
+        }
+    }
+    assert_eq!(
+        outcomes,
+        [true, true, true, true],
+        "hide/show must not erase invalid custom literals on fields or their arguments"
+    );
+}
+
+#[test]
+fn visibility_retains_interface_metadata_constant_checks() {
+    for visibility in ["@hide(env: [\"production\"])", "@show(env: [\"local\"])"] {
+        for on_argument in [false, true] {
+            let hidden = if on_argument {
+                format!("hidden(value: Int @tag(amount: \"bad\")): Int {visibility}")
+            } else {
+                format!("hidden: Int {visibility} @tag(amount: \"bad\")")
+            };
+            let mut lighthouse = Lighthouse::new()
+                .schema_sdl(format!(
+                    "interface Item {{ kept: Int {hidden} }} type Query {{ ok: Int }}"
+                ))
+                .directive(laravel_lighthouse::DirectiveExtension::metadata(
+                    "directive @tag(amount: Int!) on FIELD_DEFINITION | ARGUMENT_DEFINITION",
+                ));
+            lighthouse.settings_mut().environment = "production".to_owned();
+            let error =
+                GraphQL::build(lighthouse).expect_err("interface visibility must not erase metadata constant checks");
+            assert!(matches!(error, SchemaError::Definition(_)));
+            assert!(error.to_string().contains("invalid value for `amount`"), "{error}");
+            assert!(
+                error.to_string().contains(if on_argument {
+                    "[Item.hidden(value:)]"
+                } else {
+                    "[Item.hidden]"
+                }),
+                "{error}"
+            );
+        }
+    }
+}
+
+#[test]
+fn hidden_custom_directive_constants_use_final_generated_types() {
+    for visibility in ["@hide(env: [\"production\"])", "@show(env: [\"local\"])"] {
+        for on_argument in [false, true] {
+            for supplied in [false, true] {
+                let annotation = if supplied { "@tag(mode: WITH)" } else { "@tag" };
+                let hidden = if on_argument {
+                    format!("hidden(value: Int {annotation}): Int {visibility}")
+                } else {
+                    format!("hidden: Int {visibility} {annotation}")
+                };
+                let mut lighthouse = Lighthouse::new()
+                    .schema_sdl(format!(
+                        "type Query {{ users: [User!]! @all @softDeletes {hidden} }} type User {{ id: ID! }}"
+                    ))
+                    .directive(laravel_lighthouse::DirectiveExtension::metadata(
+                        "directive @tag(mode: Trashed = WITH) on FIELD_DEFINITION | ARGUMENT_DEFINITION",
+                    ));
+                lighthouse.settings_mut().environment = "production".to_owned();
+                let graphql = GraphQL::build(lighthouse)
+                    .expect("retained hidden literals and defaults must use final builtin-generated types");
+                assert!(graphql.document().types.contains_key("Trashed"));
+                assert!(
+                    !graphql.document().types["Query"]
+                        .fields()
+                        .iter()
+                        .any(|field| field.name == "hidden")
+                );
+                assert!(!graphql.sdl().contains("hidden"));
+            }
+        }
+    }
+}
+
+#[test]
 fn rejects_executable_resolver_on_interface_fields() {
     let calls = Arc::new(AtomicUsize::new(0));
     let effects = Arc::clone(&calls);

@@ -160,6 +160,8 @@ impl GraphQL {
 
         let mut document = Document::parse(&sdl)?;
         crate::schema::extensions::prepare(&mut document, &mut lighthouse)?;
+        // Visibility transforms may remove fields and their argument annotations.
+        let admitted_document = document.clone();
         if lighthouse.ast_hooks.is_empty() {
             directives::validate_admission(&document)?;
             check_type_hooks(&document, &lighthouse)?;
@@ -176,7 +178,8 @@ impl GraphQL {
             directives::validate_manipulated(&document, &generated)?;
             check_type_hooks(&document, &lighthouse)?;
         }
-        directives::validate_constants(&document)?;
+        directives::validate_constants(&document, &admitted_document)?;
+        drop(admitted_document);
         check_type_hooks(&document, &lighthouse)?;
 
         if document.types.contains_key("Subscription") {
