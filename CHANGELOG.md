@@ -4,6 +4,21 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project follows
 [Semantic Versioning](https://semver.org/) (0.x releases may change the API between minor versions).
 
+## [Unreleased]
+
+### Added
+
+- Typed schema AST hooks through `Lighthouse::manipulate_ast`, after built-in transforms and before final
+  validation and field planning; generated pagination and Relay node fields remain visible to hooks.
+- Operation-owned lifecycle callbacks for start, extension contributions, response mutation and end through
+  `Lighthouse::lifecycle`. Ordinary errors preserve primary failures and attempt every end callback;
+  cancellation drops state without asynchronous finalization or rollback guarantees.
+
+### Fixed
+
+- Complexity admission uses the request's authoritative parsed operation and selected-operation variable
+  defaults, including requests without lifecycle hooks, before resolver effects.
+
 ## [0.3.0] - 2026-12-09
 
 ### Changed

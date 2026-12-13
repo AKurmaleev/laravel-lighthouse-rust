@@ -159,9 +159,21 @@ impl GraphQL {
         };
 
         let mut document = Document::parse(&sdl)?;
-        directives::validate(&document)?;
-        check_type_hooks(&document, &lighthouse)?;
-        manipulate::manipulate(&mut document, &lighthouse.settings)?;
+        if lighthouse.ast_hooks.is_empty() {
+            directives::validate(&document)?;
+            check_type_hooks(&document, &lighthouse)?;
+            manipulate::manipulate(&mut document, &lighthouse.settings)?;
+        } else {
+            manipulate::transform(&mut document, &lighthouse.settings)?;
+            for hook in &lighthouse.ast_hooks {
+                hook(crate::lifecycle::ManipulateAST {
+                    document: &mut document,
+                })?;
+            }
+            manipulate::check_references(&document)?;
+            directives::validate_manipulated(&document)?;
+            check_type_hooks(&document, &lighthouse)?;
+        }
 
         if document.types.contains_key("Subscription") {
             return Err(SchemaError::definition(
@@ -297,10 +309,34 @@ impl GraphQL {
 
     /// Run a request with a per-request [`Context`].
     pub async fn execute(&self, request: impl Into<Request>, context: Context) -> Response {
-        let request = request.into();
+        let mut request = request.into();
+        if !self.shared.lighthouse.lifecycle.is_empty()
+            && let Err(error) = request.parsed_query()
+        {
+            return Response::from_errors(vec![error]);
+        }
+        let mut hooks = crate::lifecycle::OperationHooks::new(&self.shared.lighthouse.lifecycle);
+        let started = hooks
+            .start(crate::lifecycle::StartExecution {
+                document: &self.shared.document,
+                request: &request,
+                context: &context,
+            })
+            .await;
+        let response = if started.is_ok() {
+            self.execute_operation(request, context.clone()).await
+        } else {
+            Response::default()
+        };
+        hooks
+            .finish(response, &context, self.shared.lighthouse.settings.debug, started)
+            .await
+    }
 
+    async fn execute_operation(&self, mut request: Request, context: Context) -> Response {
+        // The engine reports parse failures; a supplied AST is authoritative even when source differs.
         if let Some(max) = self.shared.lighthouse.settings.max_query_complexity
-            && let Ok(document) = async_graphql::parser::parse_query(&request.query)
+            && let Ok(document) = request.parsed_query().cloned()
         {
             let complexity = analysis::complexity(
                 &self.shared,

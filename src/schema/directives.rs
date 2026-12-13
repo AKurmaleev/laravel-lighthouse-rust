@@ -1,6 +1,6 @@
 //! The directives this crate understands, where they may appear, and which arguments they take.
 
-use super::document::{Directive, Document, HasDirectives, Kind};
+use super::document::{Directive, Document, HasDirectives, Kind, Ty};
 use crate::error::SchemaError;
 
 /// Where a directive may appear.
@@ -438,6 +438,20 @@ fn check(directive: &Directive, location: Location, place: &str, document: &Docu
 ///
 /// [`SchemaError::Definition`] naming the first offending directive.
 pub fn validate(document: &Document) -> Result<(), SchemaError> {
+    validate_document(document, ValidationStage::Source)
+}
+
+pub(crate) fn validate_manipulated(document: &Document) -> Result<(), SchemaError> {
+    validate_document(document, ValidationStage::Manipulated)
+}
+
+#[derive(Clone, Copy)]
+enum ValidationStage {
+    Source,
+    Manipulated,
+}
+
+fn validate_document(document: &Document, stage: ValidationStage) -> Result<(), SchemaError> {
     for ty in document.types.values() {
         let location = match ty.kind {
             Kind::Object { .. } => Location::Object,
@@ -455,6 +469,19 @@ pub fn validate(document: &Document) -> Result<(), SchemaError> {
         for field in ty.fields() {
             let place = format!("[{}.{}]", ty.name, field.name);
             for directive in field.directives() {
+                // Built-in @node expansion adds this private resolver marker after source checks.
+                if matches!(stage, ValidationStage::Manipulated)
+                    && ty.name == "Query"
+                    && field.name == "node"
+                    && field.ty == Ty::named("Node")
+                    && field.args.len() == 1
+                    && field.args[0].name == "id"
+                    && field.args[0].ty == Ty::named_nn("ID")
+                    && directive.name == "lighthouseNodeField"
+                    && directive.args.is_empty()
+                {
+                    continue;
+                }
                 check(directive, Location::Field, &place, document)?;
             }
             for arg in &field.args {

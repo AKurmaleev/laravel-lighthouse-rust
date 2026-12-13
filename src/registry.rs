@@ -157,6 +157,8 @@ pub struct Lighthouse {
     pub(crate) builder_methods: HashMap<String, BuilderMethodFn>,
     pub(crate) validators: HashMap<String, ValidatorFn>,
     pub(crate) complexities: HashMap<String, ComplexityFn>,
+    pub(crate) ast_hooks: Vec<crate::lifecycle::AstHook>,
+    pub(crate) lifecycle: Vec<crate::lifecycle::LifecycleFactory>,
 }
 
 impl fmt::Debug for Lighthouse {
@@ -188,6 +190,34 @@ impl Lighthouse {
     #[must_use]
     pub fn schema_sdl(mut self, sdl: impl Into<String>) -> Self {
         self.source = Some(SchemaSource::Sdl(sdl.into()));
+        self
+    }
+
+    /// Manipulate the schema after built-in transforms, before final checks and field planning.
+    ///
+    /// Hooks run once in registration order. A returned error rejects the build; completed external
+    /// effects are not rolled back. Synchronous hooks must not block or perform I/O.
+    #[must_use]
+    pub fn manipulate_ast<F>(mut self, hook: F) -> Self
+    where
+        F: Fn(crate::lifecycle::ManipulateAST<'_>) -> std::result::Result<(), crate::SchemaError>
+            + Send
+            + Sync
+            + 'static,
+    {
+        self.ast_hooks.push(Arc::new(hook));
+        self
+    }
+
+    /// Register a factory invoked once per parsed operation, including each valid batch member.
+    ///
+    /// The shared factory must not retain request-specific state. Put that state in its fresh callbacks.
+    #[must_use]
+    pub fn lifecycle<F>(mut self, factory: F) -> Self
+    where
+        F: Fn() -> crate::lifecycle::ExecutionHooks + Send + Sync + 'static,
+    {
+        self.lifecycle.push(Arc::new(factory));
         self
     }
 

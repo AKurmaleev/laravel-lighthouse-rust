@@ -48,6 +48,51 @@ The provider registers the `lighthouse` config section, the `LighthouseServer` s
 `lighthouse:print-schema` and `lighthouse:validate-schema`. Then write `graphql/schema.graphql`; the crate ships
 Lighthouse's default schema in [`graphql/schema.graphql`](graphql/schema.graphql) as a starting point.
 
+## Schema and operation lifecycle hooks
+
+`Lighthouse::manipulate_ast` receives a mutable `schema::Document` once per build, after built-in transforms
+and before final reference/directive/type-hook checks and field planning. Hooks run in registration order,
+can repair missing references, and must not block or perform I/O. Syntax and built-in transform errors still
+reject the build. Without hooks, existing source checks and diagnostics are unchanged.
+
+`Lighthouse::lifecycle` registers a shared `Send + Sync` factory; every parsed operation, including each valid
+HTTP batch member, gets fresh `lifecycle::ExecutionHooks`. Keep user/request state in these operation-owned
+callbacks, not the factory. Callbacks require `Send`, not `Sync`; their boxed futures may borrow event payloads.
+
+```rust
+use laravel_lighthouse::{GraphQL, Lighthouse, SchemaError};
+use laravel_lighthouse::lifecycle::ExecutionHooks;
+use serde_json::json;
+
+let graphql = GraphQL::build(
+    Lighthouse::new()
+        .schema_sdl(r#"type Query { foo: Int @field(resolver: "Foo") }"#)
+        .resolver("Foo", |_| async { Ok(json!(42)) })
+        .lifecycle(|| ExecutionHooks::new().manipulate_result(|event| Box::pin(async move {
+            event.response.extensions.insert("processed".into(), true.into());
+            Ok(())
+        }))),
+)?;
+# let _ = graphql;
+# Ok::<(), SchemaError>(())
+```
+
+Stage order is start → complexity/engine validation and execution → extension contributions → result mutation →
+end. Within a stage, factory order then callback registration order applies. Later duplicate extension keys win;
+`None` contributes nothing, while explicit null is retained. Parse rejection creates no hooks. Complexity uses
+`Request::parsed_query`, selected operation name and variable defaults, not potentially mismatching source text.
+
+Start/extension/result errors stop later non-final callbacks. All constructed end callbacks are attempted once;
+errors append after existing primary errors, followed by end errors in order. Successful contributions and prior
+mutations remain. Internal errors follow the existing debug/privacy policy without fabricated query locations.
+Panics propagate. Cancellation/drop does **not** await end callbacks or spawn a background finalizer. Completed
+resolver/callback effects are not rolled back; callers own deadlines, idempotency and recovery.
+
+See [`lifecycle` rustdoc](https://docs.rs/laravel-lighthouse/latest/laravel_lighthouse/lifecycle/) for event types
+and [`tests/PORTS.md`](tests/PORTS.md) for test provenance. This hook API adds no executable custom directives,
+directional scalar codecs, automatic document cache or subscription support. Existing field-result `@cache`,
+authorization and native mutation transaction ownership remain unchanged; Subscription roots are still rejected.
+
 ## Configuration
 
 | Variable | Default | Purpose |
