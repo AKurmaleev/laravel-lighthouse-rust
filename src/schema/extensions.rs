@@ -226,6 +226,13 @@ pub(crate) fn prepare(document: &mut Document, lighthouse: &mut Lighthouse) -> s
         document.registered_directives.insert(name.clone());
         lighthouse.directive_map.insert(name, extension.clone());
     }
+    validate_interfaces(document, lighthouse)
+}
+
+pub(crate) fn validate_interfaces(
+    document: &Document,
+    lighthouse: &Lighthouse,
+) -> std::result::Result<(), SchemaError> {
     for ty in document
         .types
         .values()

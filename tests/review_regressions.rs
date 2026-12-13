@@ -326,11 +326,9 @@ fn final_directive_constants_reject_invalid_enum_and_non_input_references() {
 fn private_builtin_annotations_remain_unavailable_in_source_sdl() {
     let error = GraphQL::build(Lighthouse::new().schema_sdl("type Query { foo: Int @lighthouseNodeField }"))
         .expect_err("final constant checks must not launder private generated annotations from source SDL");
-    assert!(
-        error
-            .to_string()
-            .contains("No directive found for `lighthouseNodeField`"),
-        "{error}"
+    assert_eq!(
+        error.to_string(),
+        "The reserved directive @lighthouseNodeField on [Query.foo] requires an unchanged builtin-generated field."
     );
 }
 

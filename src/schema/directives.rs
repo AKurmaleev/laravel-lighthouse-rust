@@ -501,9 +501,8 @@ fn check_with_location(
     Ok(())
 }
 
-// Preserve admitted usages even when visibility removes fields, but resolve constants against final input types.
-// Check only custom constants here: never admit private annotations by rerunning a permissive validator.
-pub(crate) fn validate_constants(document: &Document, admitted: &Document) -> Result<(), SchemaError> {
+// Resolve constants against final input types without admitting private annotations through this check.
+pub(crate) fn validate_constants(document: &Document) -> Result<(), SchemaError> {
     for definition in document.directive_definitions.values() {
         for arg in &definition.args {
             if let Some(default) = &arg.default
@@ -521,7 +520,7 @@ pub(crate) fn validate_constants(document: &Document, admitted: &Document) -> Re
             )?;
         }
     }
-    for ty in admitted.types.values() {
+    for ty in document.types.values() {
         check_constants(ty.directives(), &format!("type [{}]", ty.name), document)?;
         for field in ty.fields() {
             check_constants(field.directives(), &format!("[{}.{}]", ty.name, field.name), document)?;
@@ -540,6 +539,24 @@ pub(crate) fn validate_constants(document: &Document, admitted: &Document) -> Re
             for value in values {
                 check_constants(value.directives(), &format!("[{}.{}]", ty.name, value.name), document)?;
             }
+        }
+    }
+    Ok(())
+}
+
+// Builtin visibility must not erase source errors, while surviving fields remain repairable by AST hooks.
+pub(crate) fn validate_discarded_constants(
+    document: &Document,
+    fields: &[(String, FieldDef)],
+) -> Result<(), SchemaError> {
+    for (parent, field) in fields {
+        check_constants(field.directives(), &format!("[{parent}.{}]", field.name), document)?;
+        for arg in &field.args {
+            check_constants(
+                arg.directives(),
+                &format!("[{parent}.{}({}:)]", field.name, arg.name),
+                document,
+            )?;
         }
     }
     Ok(())
@@ -615,7 +632,7 @@ pub(crate) fn valid_constant(document: &Document, ty: &super::document::Ty, valu
 /// [`SchemaError::Definition`] naming the first offending directive.
 pub fn validate(document: &Document) -> Result<(), SchemaError> {
     validate_admission(document)?;
-    validate_constants(document, document)
+    validate_constants(document)
 }
 
 pub(crate) fn validate_admission(document: &Document) -> Result<(), SchemaError> {
@@ -686,7 +703,6 @@ fn validate_document(document: &Document, stage: ValidationStage<'_>) -> Result<
             }
 
             for directive in arg.directives() {
-
                 check(
                     directive,
                     Location::Argument,
@@ -708,7 +724,6 @@ fn validate_document(document: &Document, stage: ValidationStage<'_>) -> Result<
         };
 
         for directive in ty.directives() {
-
             let enum_location =
                 matches!(ty.kind, Kind::Enum { .. }).then_some(async_graphql::parser::types::DirectiveLocation::Enum);
             check_with_location(

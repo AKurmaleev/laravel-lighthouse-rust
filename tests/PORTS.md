@@ -1,4 +1,11 @@
 
+# Test provenance
+
+Lifecycle hooks below are inherited from accepted PR #3 (`ccbec05784692910c67cbb83213936227ef84d76`).
+PR #4 adds eight distinct directive/middleware PHP method adaptations, not the already-owned nullable-error
+fixture: **13 distinct PHP methods total**, counted once. Historical extraction baselines and sensitivity records
+remain labelled below; no PHP suite was executed. Post-merge composition controls are native Rust tests only.
+
 # Lifecycle test provenance
 
 ## Identity and limits
@@ -101,8 +108,9 @@ commit `574cdcfe20331cb8bb8c3a82288a3d78f9656561`. Original PHP sources were rea
 Adapted portions retain **Copyright (c) 2018 Christopher Moore** and the complete original MIT notice in
 `NOTICE`, `tests/extensions.rs`, and `tests/core.rs`. This project's `LICENSE` is unchanged.
 
-The slice adapts **nine selected original method contracts**: eight directive/middleware contracts and one
-nullable-error compatibility fixture. These are not nine full PHP-method parity claims, a PHP suite result,
+The directive slice adds **eight selected original method contracts**. The ninth row below documents the
+shared nullable-error compatibility fixture already supplied by accepted lifecycle PR #3; it is not another
+port, test function or license block. These are not full PHP-method parity claims, a PHP suite result,
 or a percentage of Lighthouse. Additional native controls are listed separately. No aggregate historical
 cache/scalar/subscription counts or engine-fork results apply to this registry-only slice.
 
@@ -206,14 +214,35 @@ authorizes these contract changes, not weaker auth/visibility/error assertions:
   change with unchanged assertions, including transformed inputs, continuation forwarding, native authorization,
   cache hits, nested CRUD/transactions, alias/sibling errors and provider HTTP. No measured speedup claim.
 
-All nine PHP-method contract adaptations and complete license notices remain. No new PHP ports, inheritance,
-scalar codecs, caches, engine modifications or lifecycle dependency are introduced. Prior exact-head evidence
-remains historical; this revision requires its own full qualification. The maintainer's requested rebase is deferred
-until PR #3 is accepted into upstream main; this revision stays independently based on accepted main.
+All original PHP-method contract adaptations and complete license notices remain, with the shared nullable
+fixture counted once. No inheritance, scalar codecs, caches or engine modifications are introduced.
+
+## Post-merge composition
+
+PR #3 merged on 2026-12-13; PR #4 is rebased onto accepted main
+`ccbec05784692910c67cbb83213936227ef84d76`, not the former unmerged hooks branch.
+`tests/lifecycle.rs`, `src/lifecycle.rs` and authoritative request-AST complexity analysis are inherited unchanged.
+`tests/directive_lifecycle.rs` adds five native public-boundary controls:
+
+- Hook-added invalid directive constants and hook repairs to surviving constants each had an actual behavior
+  red on the initial rebased candidate, then passed with identical assertions after validating final AST usages.
+- Hook-added resolver and middleware annotations on interface fields both built silently; the frozen regression
+  then passed after reusing the existing interface validator at final admission, without adding inheritance.
+- Hidden-field invalid constants remain rejected against final types: characterization, not a new red claim.
+  Only builtin-discarded fields are retained outside the mutable AST, not an entire stale source document.
+- Generated input types/defaults, AST hooks, custom resolver/middleware, field input defaults and operation
+  hooks compose once; authoritative supplied AST plus selected-operation variable defaults reject excess
+  complexity before a second resolver/wrapper effect. Passing characterization; an initial fixture-only missing
+  default in the test complexity callback was corrected before freezing it, not counted as production red.
+
+The existing private-source-marker rejection now asserts accepted main's exact stronger reserved/provenance
+message instead of the pre-merge generic unknown-directive message. This is base-contract reconciliation,
+not relaxed rejection. Parser opt-in, deferred repeatability and the empty-middleware native path are unchanged.
 
 ## Dependency and verification boundary
 
-Accepted source base: `8e6b5b522d39224fa793f6b0eb5b217e1b8f2b24` (upstream main), independently of pending CI/hooks.
+Current accepted source base: `ccbec05784692910c67cbb83213936227ef84d76` (upstream main after PR #3).
+Original extraction base `8e6b5b522d39224fa793f6b0eb5b217e1b8f2b24` is historical; CI #2 is not a source dependency.
 The manifest retains registry `async-graphql = "7.2"`; engine/parser/value/derive resolve together to crates.io
 **7.2.1** with no Git/path/patch/vendor/config override. The candidate-owned ignored `Cargo.lock` is generated
 and frozen for validation; no pending CI fixture/workflow is shipped here. Downstream consumers resolve their
@@ -231,9 +260,9 @@ PHP directive object identity, inheritance, automatic namespace scanning, base/n
 semantics are not ported. `testCreateMultipleDirectives`' PHP class-count fixture is not claimed by runtime
 wrapper-order coverage. Existing builtin directive tests are compatibility coverage, not new original method ports.
 
-AST-hook repair/final-reference tests belong to the independent lifecycle slice and are omitted. This slice has
-no lifecycle public API, scalar codec, query-document/validation cache, subscription/broadcast/queue/transport,
-Reverb, or unreleased engine API. Existing non-null baseline engine limitations are not redefined or claimed fixed.
+AST-hook repair/final-reference tests and lifecycle public APIs belong to accepted main and are retained,
+not re-ported by the directive delta. No scalar codec, query-document/validation cache,
+subscription/broadcast/queue/transport, Reverb, or unreleased engine API is added. Existing non-null baseline engine limitations are not redefined or claimed fixed.
 The original monolith, mixed scalar/cache tests and engine/evidence trees remain with the user/parent custodian;
 no source is retired by this extraction.
 

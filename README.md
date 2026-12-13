@@ -270,10 +270,12 @@ strict parsing rejects duplicate declarations/arguments and unsupported schema-d
 Without a directive registration, `Document::parse` and schema construction preserve the earlier parser behavior,
 including accepting `schema @link(...)` and duplicate declarations; global middleware alone does not enable strict parsing.
 Annotations on directive-declaration arguments follow `ARGUMENT_DEFINITION` location and required-argument rules.
-Names/placement/admission are checked before builtin transforms;
-custom constants and defaults are checked against the final transformed document, including generated input types.
-Original custom usages on fields and their arguments remain subject to these checks even when `@hide` or `@show`
-removes the field from the final schema. Private generated builtin annotations are not thereby admitted from source SDL.
+Without AST hooks, names/placement/admission are checked before builtin transforms. With AST hooks, reserved
+source markers and builtin-discarded fields remain checked, while surviving fields are validated after hooks,
+allowing repairs before plans freeze. Custom constants and defaults are checked against the final document,
+including generated input types and hook-added usages. Builtin visibility removal retains hidden-field/argument
+constants for the same final-type checks; it does not erase errors. Interface callback rejection is also rechecked
+after hooks. Private Relay annotations still require unchanged builtin-generation provenance outside the mutable AST.
 `GraphQL::document()` retains server annotations; exported client SDL intentionally omits them.
 Repeatability is not enforced: released async-graphql-parser 7.2.1 reports `is_repeatable = true` even without the keyword.
 `DirectiveDefinition::repeatable` retains that raw flag, not a corrected contract. No second lexer is used; see the
@@ -284,7 +286,8 @@ or boxing a `Next`; custom resolver callbacks still receive their usual owned `R
 Callbacks run only when their futures are polled and are awaited in the operation. Panics propagate; cancellation
 drops owned work rather than running an asynchronous finalizer. A later callback error or cancellation does not
 roll back completed native transactions or external effects; retry/idempotency and recovery belong to the host.
-No lifecycle-hook API, scalar codec, document cache, subscription or transport is introduced here. Existing `@cache`
+Directives compose with the lifecycle-hook API already accepted in main; this directive delta adds no
+scalar codec, document cache, subscription or transport. Existing `@cache`
 is field-result caching, not query-document/validation caching. See [tests/PORTS.md](tests/PORTS.md) for focused
 original-test provenance, native controls, exclusions and validation boundaries.
 

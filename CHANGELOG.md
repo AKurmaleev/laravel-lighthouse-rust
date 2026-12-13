@@ -8,23 +8,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
-
 - Typed schema AST hooks through `Lighthouse::manipulate_ast`, after built-in transforms and before final
   validation and field planning; generated pagination and Relay node fields remain visible to hooks.
 - Operation-owned lifecycle callbacks for start, extension contributions, response mutation and end through
   `Lighthouse::lifecycle`. Ordinary errors preserve primary failures and attempt every end callback;
   cancellation drops state without asynchronous finalization or rollback guarantees.
 
-### Fixed
-
-- AST hooks cannot admit source-authored or forged private Relay resolver markers; admission requires
-  an unchanged definition recorded by actual builtin generation outside the mutable schema document.
-- Visibility transforms validate directives on fields/arguments before discarding them, preserving source
-  errors without blocking hook repairs to surviving placeholders or missing references.
-- Complexity admission uses the request's authoritative parsed operation and selected-operation variable
-  defaults, including requests without lifecycle hooks, before resolver effects.
-
-### Added
 
 - Native executable directive registrations (`DirectiveExtension::resolver` and `middleware`), explicit
   metadata-only annotations, global field middleware, and a consuming `Next` continuation.
@@ -43,9 +32,14 @@ All notable changes to this project are documented here. The format follows
   attributes and field-result cache hits. Native CRUD and transaction ownership is unchanged. Errors and
   cancellation do not roll back completed native or callback effects.
 
-
 ### Fixed
 
+- AST hooks cannot admit source-authored or forged private Relay resolver markers; admission requires
+  an unchanged definition recorded by actual builtin generation outside the mutable schema document.
+- Visibility transforms validate directives on fields/arguments before discarding them, preserving source
+  errors without blocking hook repairs to surviving placeholders or missing references.
+- Complexity admission uses the request's authoritative parsed operation and selected-operation variable
+  defaults, including requests without lifecycle hooks, before resolver effects.
 - Preserve the native borrowed-input execution path when planned middleware is empty, avoiding middleware-only
   `ResolveInfo` construction and boxed `Next` allocation without changing native guards, CRUD or transactions.
 
@@ -57,6 +51,8 @@ All notable changes to this project are documented here. The format follows
   early annotation admission or treating private generated annotations as valid source SDL.
 - Retain original custom annotation usages through visibility transforms, so `@hide`/`@show` cannot erase
   invalid constants on fields or their arguments; resolve those constants against final generated input types.
+- Validate hook-added directive constants and interface callbacks after AST manipulation, while allowing repairs
+  to surviving usages. Builtins transform once; only builtin-discarded fields are retained for hidden-constant checks.
 
 
 ## [0.3.0] - 2026-12-09

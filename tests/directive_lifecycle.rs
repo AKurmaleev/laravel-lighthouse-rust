@@ -1,0 +1,183 @@
+//! Native public-seam composition controls; no additional PHP method ports.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use futures_util::future::BoxFuture;
+use laravel_lighthouse::lifecycle::ExecutionHooks;
+use laravel_lighthouse::query::{Aggregate, QuerySpec};
+use laravel_lighthouse::schema::Document;
+use laravel_lighthouse::{
+    Context, DataSource, DirectiveExtension, GraphQL, Lighthouse, Mutation, MutationOutput, Request, Result, Row,
+};
+use serde_json::{Value, json};
+
+struct NoData;
+
+impl DataSource for NoData {
+    fn select(&self, _: QuerySpec) -> BoxFuture<'_, Result<Vec<Row>>> {
+        panic!("composition controls must not access a database")
+    }
+    fn aggregate(
+        &self,
+        _: QuerySpec,
+        _: Aggregate,
+        _: String,
+        _: Option<String>,
+    ) -> BoxFuture<'_, Result<Vec<(Value, Value)>>> {
+        panic!("composition controls must not access a database")
+    }
+    fn mutate(&self, _: Vec<Mutation>) -> BoxFuture<'_, Result<Vec<MutationOutput>>> {
+        panic!("composition controls must not access a database")
+    }
+}
+
+fn tagged() -> Lighthouse {
+    Lighthouse::new()
+        .schema_sdl("type Query { foo: Int @field(resolver: \"Foo\") }")
+        .resolver("Foo", |_| async { Ok(json!(42)) })
+        .directive(DirectiveExtension::metadata(
+            "directive @tag(n: Int!) on FIELD_DEFINITION",
+        ))
+}
+
+#[test]
+fn hook_added_directive_constants_are_validated_on_final_ast() {
+    let result = GraphQL::build(tagged().manipulate_ast(|event| {
+        let mut replacement =
+            Document::parse("type Query { foo: Int @field(resolver: \"Foo\") @tag(n: \"invalid\") }")?;
+        event
+            .document
+            .types
+            .insert("Query".into(), replacement.types.shift_remove("Query").unwrap());
+        Ok(())
+    }));
+    let error = result
+        .err()
+        .expect("hook-added invalid directive constant must fail")
+        .to_string();
+    assert!(
+        error.contains("@tag on [Query.foo] has an invalid value for `n`"),
+        "{error}"
+    );
+}
+
+#[test]
+fn hook_repairs_surviving_directive_constants_before_final_validation() {
+    let result = GraphQL::build(
+        tagged()
+            .schema_sdl("type Query { foo: Int @field(resolver: \"Foo\") @tag(n: \"invalid\") }")
+            .manipulate_ast(|event| {
+                let mut replacement = Document::parse("type Query { foo: Int @field(resolver: \"Foo\") @tag(n: 1) }")?;
+                event
+                    .document
+                    .types
+                    .insert("Query".into(), replacement.types.shift_remove("Query").unwrap());
+                Ok(())
+            }),
+    );
+    assert!(result.is_ok(), "{}", result.err().unwrap());
+}
+
+#[test]
+fn hidden_directive_constants_still_fail_with_ast_hooks() {
+    let result = GraphQL::build(tagged()
+        .schema_sdl("type Query { foo: Int @field(resolver: \"Foo\") hidden: Int @hide(env: [\"local\"]) @tag(n: \"invalid\") }")
+        .manipulate_ast(|_| Ok(())));
+    let error = result
+        .err()
+        .expect("builtin visibility must not erase invalid constants")
+        .to_string();
+    assert!(
+        error.contains("@tag on [Query.hidden] has an invalid value for `n`"),
+        "{error}"
+    );
+}
+
+#[test]
+fn hook_added_interface_callbacks_are_rejected() {
+    let mut errors = Vec::new();
+    for extension in [
+        DirectiveExtension::resolver("directive @answer on FIELD_DEFINITION", |_, _| async { Ok(json!(42)) }),
+        DirectiveExtension::middleware("directive @answer on FIELD_DEFINITION", |_, info, next| {
+            Box::pin(async move { next.run(info).await })
+        }),
+    ] {
+        let result = GraphQL::build(
+            Lighthouse::new()
+                .schema_sdl("type Query { foo: Int @field(resolver: \"Foo\") } interface Item { value: Int }")
+                .resolver("Foo", |_| async { Ok(json!(42)) })
+                .directive(extension)
+                .manipulate_ast(|event| {
+                    let mut replacement = Document::parse("interface Item { value: Int @answer }")?;
+                    event
+                        .document
+                        .types
+                        .insert("Item".into(), replacement.types.shift_remove("Item").unwrap());
+                    Ok(())
+                }),
+        );
+        errors.push(result.err().map(|error| error.to_string()));
+    }
+    assert_eq!(
+        errors,
+        vec![Some("Executable @answer is not supported on interface field [Item.value].".into()); 2]
+    );
+}
+
+#[tokio::test]
+async fn generated_input_ast_hooks_directives_and_operation_hooks_compose_once() {
+    let starts = Arc::new(AtomicUsize::new(0));
+    let ends = Arc::new(AtomicUsize::new(0));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let wrapped = Arc::new(AtomicUsize::new(0));
+    let factory_starts = Arc::clone(&starts);
+    let factory_ends = Arc::clone(&ends);
+    let resolver_calls = Arc::clone(&calls);
+    let middleware_calls = Arc::clone(&wrapped);
+    let mut lighthouse = Lighthouse::new()
+        .schema_sdl(r#"
+            directive @tag(order: [QueryUsersOrderByOrderByClause!] = [{column: ID, order: ASC}]) on FIELD_DEFINITION
+            type User { id: ID! }
+            type Query { users(orderBy: _ @orderBy(columns: ["id"])): [User!]! @all @tag foo(n: Int! = 2): Int @answer @wrap @complexity(resolver: "Cost") }
+        "#)
+        .directive(DirectiveExtension::metadata("directive @tag(order: [QueryUsersOrderByOrderByClause!] = [{column: ID, order: ASC}]) on FIELD_DEFINITION"))
+        .directive(DirectiveExtension::resolver("directive @answer on FIELD_DEFINITION", move |_, info| {
+            assert_eq!(info.args["n"], json!(2));
+            resolver_calls.fetch_add(1, Ordering::SeqCst);
+            async { Ok(json!(42)) }
+        }))
+        .directive(DirectiveExtension::middleware("directive @wrap on FIELD_DEFINITION", move |_, info, next| {
+            middleware_calls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move { next.run(info).await })
+        }))
+        .complexity("Cost", |children, args| usize::try_from(args.get("n").and_then(Value::as_u64).unwrap_or(2)).unwrap() + children)
+        .manipulate_ast(|event| {
+            assert!(event.document.types.contains_key("QueryUsersOrderByOrderByClause"));
+            Ok(())
+        })
+        .lifecycle(move || {
+            let starts = Arc::clone(&factory_starts);
+            let ends = Arc::clone(&factory_ends);
+            ExecutionHooks::new()
+                .start_execution(move |_| { starts.fetch_add(1, Ordering::SeqCst); Box::pin(async { Ok(()) }) })
+                .end_execution(move |_| { ends.fetch_add(1, Ordering::SeqCst); Box::pin(async { Ok(()) }) })
+        });
+    lighthouse.settings_mut().max_query_complexity = Some(2);
+    let graphql = GraphQL::build(lighthouse).unwrap();
+    assert_eq!(
+        graphql.execute_json("{ foo }", Context::new(Arc::new(NoData))).await,
+        json!({"data":{"foo":42}})
+    );
+    let mut request = Request::new("{");
+    request.set_parsed_query(async_graphql::parser::parse_query("query($n: Int! = 3) { foo(n: $n) }").unwrap());
+    let response = graphql.execute_json(request, Context::new(Arc::new(NoData))).await;
+    assert_eq!(
+        response["errors"][0]["message"],
+        "Max query complexity should be 2 but got 3."
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(wrapped.load(Ordering::SeqCst), 1);
+    assert_eq!(starts.load(Ordering::SeqCst), 2);
+    assert_eq!(ends.load(Ordering::SeqCst), 2);
+}

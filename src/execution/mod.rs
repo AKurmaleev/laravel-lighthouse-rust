@@ -164,26 +164,25 @@ impl GraphQL {
             Document::parse_for_extensions(&sdl)?
         };
         crate::schema::extensions::prepare(&mut document, &mut lighthouse)?;
-        // Visibility transforms may remove fields and their argument annotations.
-        let admitted_document = document.clone();
         if lighthouse.ast_hooks.is_empty() {
             directives::validate_admission(&document)?;
             check_type_hooks(&document, &lighthouse)?;
-            manipulate::manipulate(&mut document, &lighthouse.settings)?;
         } else {
             directives::validate_reserved_source(&document)?;
-            let generated = manipulate::transform(&mut document, &lighthouse.settings)?;
-            for hook in &lighthouse.ast_hooks {
-                hook(crate::lifecycle::ManipulateAST {
-                    document: &mut document,
-                })?;
-            }
-            manipulate::check_references(&document)?;
-            directives::validate_manipulated(&document, &generated)?;
-            check_type_hooks(&document, &lighthouse)?;
         }
-        directives::validate_constants(&document, &admitted_document)?;
-        drop(admitted_document);
+        let generated = manipulate::transform(&mut document, &lighthouse.settings)?;
+        for hook in &lighthouse.ast_hooks {
+            hook(crate::lifecycle::ManipulateAST {
+                document: &mut document,
+            })?;
+        }
+        manipulate::check_references(&document)?;
+        if !lighthouse.ast_hooks.is_empty() {
+            directives::validate_manipulated(&document, &generated)?;
+        }
+        crate::schema::extensions::validate_interfaces(&document, &lighthouse)?;
+        directives::validate_constants(&document)?;
+        directives::validate_discarded_constants(&document, &generated.discarded_fields)?;
         check_type_hooks(&document, &lighthouse)?;
 
         if document.types.contains_key("Subscription") {
