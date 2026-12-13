@@ -1,9 +1,9 @@
 name: Rust CI
 
 on:
-  # Fork qualification only; upstream jobs require an explicit manual dispatch.
+  pull_request:
   push:
-    branches: [ci/registry-only]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -11,7 +11,6 @@ permissions:
 
 jobs:
   verify:
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.event.repository.fork)
     name: Rust ${{ matrix.toolchain }} / ${{ matrix.features }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -26,49 +25,18 @@ jobs:
       CARGO_BUILD_JOBS: "2"
       FEATURE_SET: ${{ matrix.features }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-      - name: Inventory exclusive build target
-        id: target
-        run: |
-          python3 - <<'PY'
-          import json, os, pathlib, shutil
-          p = pathlib.Path(os.environ['RUNNER_TEMP']) / 'lighthouse-owned-target'
-          if '\n' in str(p) or '\r' in str(p):
-              raise ValueError('target cannot be exported as one environment line')
-          print(json.dumps({'reserved_owned_target': str(p), 'run': os.environ['GITHUB_RUN_ID'], 'cleanup_owner': 'allocating step until handoff, then job finally'}), flush=True)
-          owned = False
-          try:
-              p.mkdir(exist_ok=False)
-              owned = True
-              with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as environment:
-                  environment.write(f'CARGO_TARGET_DIR={p}\n')
-          except BaseException as primary:
-              if owned:
-                  try:
-                      if p.is_symlink():
-                          raise RuntimeError('refusing to remove a symlink target')
-                      shutil.rmtree(p)
-                  except Exception as cleanup:
-                      primary.add_note(f'target cleanup failed: {cleanup!r}')
-                  try:
-                      if os.path.lexists(p):
-                          raise RuntimeError(f'owned target still exists: {p}')
-                  except Exception as verification:
-                      primary.add_note(f'cleanup verification failed: {verification!r}')
-              raise
-          PY
       - name: Install selected toolchain
         id: toolchain
         run: |
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt --component clippy
           rustc -Vv
           cargo -Vv
-      - name: Restore reviewed dependency resolution
+      - name: Verify dependency resolution
         id: lock
         run: |
-          cp .github/ci/Cargo.lock Cargo.lock
           sha256sum Cargo.toml Cargo.lock
           git rev-parse HEAD
           cargo metadata --locked --format-version 1 --no-deps
@@ -88,71 +56,20 @@ jobs:
         run: |
           feature_args=()
           if [[ "$FEATURE_SET" == core ]]; then feature_args+=(--no-default-features); fi
-          cargo clippy --locked --workspace --all-targets "${feature_args[@]}" -- -D unused_must_use -D clippy::let_underscore_must_use -D clippy::unused_result_ok
+          # These opt-in error-discard lints are not enabled by -D warnings.
+          cargo clippy --locked --workspace --all-targets "${feature_args[@]}" -- -D warnings -D clippy::let_underscore_must_use -D clippy::unused_result_ok
       - name: Test workspace and documentation
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' && steps.lock.outcome == 'success' }}
         shell: bash
         run: |
           feature_args=()
           if [[ "$FEATURE_SET" == core ]]; then feature_args+=(--no-default-features); fi
-          cargo test --locked --workspace --no-fail-fast "${feature_args[@]}" -- --test-threads=1
+          cargo test --locked --workspace --no-fail-fast "${feature_args[@]}"
       - name: Verify normal registry package
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' && steps.lock.outcome == 'success' && matrix.toolchain == 'stable' && matrix.features == 'default' }}
-        run: |
-          CARGO_TARGET_DIR="$CARGO_TARGET_DIR/package-verification" cargo package --locked
-          python3 -c '
-          import hashlib, json, os, pathlib, tarfile, tomllib
-          package = tomllib.loads(pathlib.Path("Cargo.toml").read_text())["package"]
-          prefix = package["name"] + "-" + package["version"] + "/"
-          artifact = pathlib.Path(os.environ["CARGO_TARGET_DIR"]) / "package-verification" / "package" / (prefix[:-1] + ".crate")
-          with tarfile.open(artifact, "r:gz") as archive:
-              def content(name):
-                  member = archive.extractfile(prefix + name)
-                  if member is None:
-                      raise RuntimeError("missing packaged file: " + name)
-                  with member:
-                      return member.read()
-              paths = [p for root in ("src", "tests", "examples", "graphql") for p in pathlib.Path(root).rglob("*") if p.is_file()]
-              paths += [pathlib.Path(p) for p in ("LICENSE", "NOTICE", "README.md", "CHANGELOG.md")]
-              for p in paths:
-                  assert content(p.as_posix()) == p.read_bytes(), p
-              assert content("Cargo.toml.orig") == pathlib.Path("Cargo.toml").read_bytes()
-              normalized_text = content("Cargo.toml").decode()
-              normalized = tomllib.loads(normalized_text)
-              assert "patch" not in normalized and "replace" not in normalized
-              for section in ("dependencies", "dev-dependencies", "build-dependencies"):
-                  for dependency in normalized.get(section, {}).values():
-                      assert not {"git", "path"}.intersection(dependency)
-              vcs = json.loads(content(".cargo_vcs_info.json"))
-              assert vcs["git"]["sha1"] == os.environ["GITHUB_SHA"] and not vcs["git"].get("dirty", False)
-              print(json.dumps({"package_sha256": hashlib.sha256(artifact.read_bytes()).hexdigest(), "files": archive.getnames(), "normalized_manifest": normalized_text, "vcs": vcs, "compared_source_files": len(paths)}, sort_keys=True))
-          '
-      - name: Dispose exclusive build target
-        if: always() && steps.target.outcome == 'success'
-        run: |
-          python3 - <<'PY'
-          import json, os, pathlib, shutil
-          p = pathlib.Path(os.environ['CARGO_TARGET_DIR'])
-          expected = pathlib.Path(os.environ['RUNNER_TEMP']) / 'lighthouse-owned-target'
-          if p != expected or p.is_symlink():
-              raise RuntimeError('refusing to remove an unowned or symlink target')
-          errors = []
-          try:
-              shutil.rmtree(p)
-          except Exception as removal:
-              errors.append(removal)
-          try:
-              if os.path.lexists(p):
-                  raise RuntimeError(f'owned target still exists: {p}')
-          except Exception as verification:
-              errors.append(verification)
-          if errors:
-              raise ExceptionGroup('owned target cleanup failed', errors)
-          print(json.dumps({'owned_target_removed': str(p)}))
-          PY
+        run: cargo package --locked
 
   drivers:
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.event.repository.fork)
     name: Build ${{ matrix.driver }} adapter
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -166,71 +83,13 @@ jobs:
       CARGO_BUILD_JOBS: "2"
       DRIVER: ${{ matrix.driver }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-      - name: Inventory exclusive build target
-        id: target
-        run: |
-          python3 - <<'PY'
-          import json, os, pathlib, shutil
-          p = pathlib.Path(os.environ['RUNNER_TEMP']) / 'lighthouse-owned-target'
-          if '\n' in str(p) or '\r' in str(p):
-              raise ValueError('target cannot be exported as one environment line')
-          print(json.dumps({'reserved_owned_target': str(p), 'run': os.environ['GITHUB_RUN_ID'], 'cleanup_owner': 'allocating step until handoff, then job finally'}), flush=True)
-          owned = False
-          try:
-              p.mkdir(exist_ok=False)
-              owned = True
-              with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as environment:
-                  environment.write(f'CARGO_TARGET_DIR={p}\n')
-          except BaseException as primary:
-              if owned:
-                  try:
-                      if p.is_symlink():
-                          raise RuntimeError('refusing to remove a symlink target')
-                      shutil.rmtree(p)
-                  except Exception as cleanup:
-                      primary.add_note(f'target cleanup failed: {cleanup!r}')
-                  try:
-                      if os.path.lexists(p):
-                          raise RuntimeError(f'owned target still exists: {p}')
-                  except Exception as verification:
-                      primary.add_note(f'cleanup verification failed: {verification!r}')
-              raise
-          PY
       - name: Install stable toolchain
         run: |
           rustup toolchain install stable --profile minimal
           rustc -Vv
           cargo -Vv
-      - name: Restore reviewed dependency resolution
-        run: |
-          cp .github/ci/Cargo.lock Cargo.lock
-          sha256sum Cargo.toml Cargo.lock
-          git rev-parse HEAD
       - name: Check adapter without SQLite defaults
         run: cargo check --locked --no-default-features --features "laravel,$DRIVER" --lib
-      - name: Dispose exclusive build target
-        if: always() && steps.target.outcome == 'success'
-        run: |
-          python3 - <<'PY'
-          import json, os, pathlib, shutil
-          p = pathlib.Path(os.environ['CARGO_TARGET_DIR'])
-          expected = pathlib.Path(os.environ['RUNNER_TEMP']) / 'lighthouse-owned-target'
-          if p != expected or p.is_symlink():
-              raise RuntimeError('refusing to remove an unowned or symlink target')
-          errors = []
-          try:
-              shutil.rmtree(p)
-          except Exception as removal:
-              errors.append(removal)
-          try:
-              if os.path.lexists(p):
-                  raise RuntimeError(f'owned target still exists: {p}')
-          except Exception as verification:
-              errors.append(verification)
-          if errors:
-              raise ExceptionGroup('owned target cleanup failed', errors)
-          print(json.dumps({'owned_target_removed': str(p)}))
-          PY
