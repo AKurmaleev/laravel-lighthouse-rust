@@ -155,7 +155,7 @@ pub(crate) fn hydrate(document: &Document, mut directive: Directive) -> Directiv
 
 pub(crate) fn prepare(document: &mut Document, lighthouse: &mut Lighthouse) -> std::result::Result<(), SchemaError> {
     for extension in &lighthouse.directives {
-        let parsed = Document::parse(&extension.definition)?;
+        let parsed = Document::parse_for_extensions(&extension.definition)?;
         if !parsed.types.is_empty() || parsed.declared_directives.len() != 1 {
             return Err(SchemaError::definition(
                 "An executable registration requires exactly one directive definition.",

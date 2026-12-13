@@ -158,7 +158,11 @@ impl GraphQL {
             None => return Err(SchemaError::definition("No schema was configured.")),
         };
 
-        let mut document = Document::parse(&sdl)?;
+        let mut document = if lighthouse.directives.is_empty() {
+            Document::parse(&sdl)?
+        } else {
+            Document::parse_for_extensions(&sdl)?
+        };
         crate::schema::extensions::prepare(&mut document, &mut lighthouse)?;
         // Visibility transforms may remove fields and their argument annotations.
         let admitted_document = document.clone();

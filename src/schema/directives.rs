@@ -608,23 +608,6 @@ pub(crate) fn valid_constant(document: &Document, ty: &super::document::Ty, valu
     }
 }
 
-fn check_repeated(directives: &[Directive], document: &Document) -> Result<(), SchemaError> {
-    let mut seen = std::collections::HashSet::new();
-    for directive in directives {
-        if let Some(definition) = document.directive_definitions.get(&directive.name)
-            && document.registered_directives.contains(&directive.name)
-            && !definition.repeatable
-            && !seen.insert(&directive.name)
-        {
-            return Err(SchemaError::definition(format!(
-                "The directive @{} is not repeatable.",
-                directive.name
-            )));
-        }
-    }
-    Ok(())
-}
-
 /// Check that every directive in the document is known, placed where it may appear, and has valid arguments.
 ///
 /// # Errors
@@ -702,7 +685,6 @@ fn validate_document(document: &Document, stage: ValidationStage<'_>) -> Result<
                 )));
             }
 
-            check_repeated(arg.directives(), document)?;
             for directive in arg.directives() {
 
                 check(
@@ -725,7 +707,6 @@ fn validate_document(document: &Document, stage: ValidationStage<'_>) -> Result<
             Kind::Enum { .. } => Location::Object,
         };
 
-        check_repeated(ty.directives(), document)?;
         for directive in ty.directives() {
 
             let enum_location =
@@ -742,7 +723,6 @@ fn validate_document(document: &Document, stage: ValidationStage<'_>) -> Result<
 
         for field in ty.fields() {
             let place = format!("[{}.{}]", ty.name, field.name);
-            check_repeated(field.directives(), document)?;
             for directive in field.directives() {
                 if let ValidationStage::Manipulated(generated) = stage
                     && directive.name == "lighthouseNodeField"
@@ -755,7 +735,6 @@ fn validate_document(document: &Document, stage: ValidationStage<'_>) -> Result<
                 check(directive, Location::Field, &place, document, stage)?;
             }
             for arg in &field.args {
-                check_repeated(arg.directives(), document)?;
                 for directive in arg.directives() {
                     check(
                         directive,
@@ -769,7 +748,6 @@ fn validate_document(document: &Document, stage: ValidationStage<'_>) -> Result<
         }
 
         for field in ty.input_fields() {
-            check_repeated(field.directives(), document)?;
             for directive in field.directives() {
                 check(
                     directive,
@@ -783,7 +761,6 @@ fn validate_document(document: &Document, stage: ValidationStage<'_>) -> Result<
 
         if let Kind::Enum { values } = &ty.kind {
             for value in values {
-                check_repeated(value.directives(), document)?;
                 for directive in value.directives() {
                     check(
                         directive,

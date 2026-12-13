@@ -28,9 +28,12 @@ All notable changes to this project are documented here. The format follows
 
 - Native executable directive registrations (`DirectiveExtension::resolver` and `middleware`), explicit
   metadata-only annotations, global field middleware, and a consuming `Next` continuation.
-- Retained directive definitions/descriptions/arguments/defaults/locations/repeatability, with build-time
-  validation and fail-closed rejection of inert annotations, duplicate arguments/declarations and unsupported
-  schema annotations. Only explicit `@field` resolver replacement is supported for builtin overrides.
+- Retained directive definitions/descriptions/arguments/defaults/locations and parser-reported metadata, with
+  build-time validation and fail-closed rejection of inert executable annotations. Registering a `DirectiveExtension`
+  opts into strict parsing of duplicate arguments/declarations and unsupported schema annotations; applications
+  without registrations retain the previous parsing behavior. Only explicit `@field` resolver replacement is supported
+  for builtin overrides. Repeatability enforcement is deferred until the released parser preserves the keyword;
+  `tests/upstream/` contains the failing 7.2.1 parser contract reproducer, without a handwritten SDL lexer.
 - Focused PHP-contract adaptations and native middleware, ownership, error, provider HTTP and parser regressions;
   exact provenance and exclusions are recorded in `tests/PORTS.md`.
 
@@ -43,9 +46,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Preserve the native borrowed-input execution path when planned middleware is empty, avoiding middleware-only
+  `ResolveInfo` construction and boxed `Next` allocation without changing native guards, CRUD or transactions.
+
 - Reject executable custom resolver/middleware annotations on interface fields without adding inheritance;
   explicitly registered metadata remains supported.
-- Validate annotations on directive-definition arguments with the same semantic and repeatability rules as
+- Validate annotations on directive-definition arguments with the same semantic rules as
   other argument definitions, preserving pre-map duplicate rejection.
 - Validate custom directive constants/defaults after builtin input types are generated, without weakening
   early annotation admission or treating private generated annotations as valid source SDL.

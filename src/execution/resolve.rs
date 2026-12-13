@@ -138,6 +138,24 @@ pub(crate) async fn run(shared: &Shared, plan: &FieldPlan, call: Call<'_>) -> Re
         }
     }
 
+    if plan.middleware.is_empty() {
+        return finish(
+            shared,
+            plan,
+            call.loader,
+            ResolvedCall {
+                context,
+                root,
+                args: &final_args,
+                parent_type: &plan.parent,
+                field_name: &plan.field.name,
+            },
+            builder,
+            nested,
+        )
+        .await;
+    }
+
     let info = ResolveInfo {
         root: root.cloned(),
         args: final_args,
@@ -146,7 +164,7 @@ pub(crate) async fn run(shared: &Shared, plan: &FieldPlan, call: Call<'_>) -> Re
         field_name: plan.field.name.clone(),
     };
     let mut next = crate::schema::extensions::Next::new(move |info| {
-        Box::pin(async move { finish(shared, plan, call.loader, info, builder, nested).await })
+        Box::pin(async move { finish(shared, plan, call.loader, ResolvedCall::from(&info), builder, nested).await })
     });
     for middleware in plan.middleware.iter().rev() {
         next = crate::schema::extensions::Next::new(move |info| middleware(info, next));
@@ -154,17 +172,38 @@ pub(crate) async fn run(shared: &Shared, plan: &FieldPlan, call: Call<'_>) -> Re
     next.run(info).await
 }
 
+#[derive(Clone, Copy)]
+struct ResolvedCall<'a> {
+    context: &'a Context,
+    root: Option<&'a Row>,
+    args: &'a Row,
+    parent_type: &'a str,
+    field_name: &'a str,
+}
+
+impl<'a> From<&'a ResolveInfo> for ResolvedCall<'a> {
+    fn from(info: &'a ResolveInfo) -> Self {
+        Self {
+            context: &info.context,
+            root: info.root.as_ref(),
+            args: &info.args,
+            parent_type: &info.parent_type,
+            field_name: &info.field_name,
+        }
+    }
+}
+
 async fn finish(
     shared: &Shared,
     plan: &FieldPlan,
     loader: Option<&DataLoader<BatchLoader>>,
-    info: ResolveInfo,
+    call: ResolvedCall<'_>,
     builder: BuilderArgs,
     nested: Vec<super::nested::NestedOp>,
 ) -> Result<Json> {
-    let context = &info.context;
-    let root = info.root.as_ref();
-    let final_args = &info.args;
+    let context = call.context;
+    let root = call.root;
+    let final_args = call.args;
     let cache_key = match &plan.cache {
         Some(cache) => Some(super::cache::key(shared, plan, cache, context, root, final_args).await?),
         None => None,
@@ -179,7 +218,17 @@ async fn finish(
         let work = async {
             let mut attributes = final_args.clone();
             let after = super::nested::apply_before(shared, context, &plan.model_type, nested, &mut attributes).await?;
-            let result = resolve(shared, plan, loader, &info, &attributes, &builder).await?;
+            let result = resolve(
+                shared,
+                plan,
+                loader,
+                ResolvedCall {
+                    args: &attributes,
+                    ..call
+                },
+                &builder,
+            )
+            .await?;
             match &result {
                 Json::Array(rows) if !after.is_empty() => {
                     for row in rows {
@@ -192,7 +241,7 @@ async fn finish(
         };
         context.source().transaction(Box::pin(work)).await?
     } else {
-        resolve(shared, plan, loader, &info, final_args, &builder).await?
+        resolve(shared, plan, loader, call, &builder).await?
     };
 
     for can in plan.cans.iter().filter(|can| can.bool("resolved").unwrap_or(false)) {
@@ -398,12 +447,12 @@ async fn resolve(
     shared: &Shared,
     plan: &FieldPlan,
     loader: Option<&DataLoader<BatchLoader>>,
-    info: &ResolveInfo,
-    final_args: &Row,
+    call: ResolvedCall<'_>,
     builder: &BuilderArgs,
 ) -> Result<Json> {
-    let context = &info.context;
-    let root = info.root.as_ref();
+    let context = call.context;
+    let root = call.root;
+    let final_args = call.args;
     let source = context.source();
     let model = &plan.model;
 
@@ -427,8 +476,8 @@ async fn resolve(
                 root: root.cloned(),
                 args: final_args.clone(),
                 context: context.clone(),
-                parent_type: info.parent_type.clone(),
-                field_name: info.field_name.clone(),
+                parent_type: call.parent_type.to_owned(),
+                field_name: call.field_name.to_owned(),
             })
             .await
         }

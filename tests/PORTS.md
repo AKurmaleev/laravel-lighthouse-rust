@@ -118,7 +118,7 @@ Only external data-source/cache boundaries use fixtures; the parser/planner/wrap
 | `tests/Integration/FieldMiddlewareTest.php::testTransformsArgsBeforeCustomFieldMiddleware` | `extensions.rs::test_transforms_args_before_custom_field_middleware` | Padded literal input becomes exact `foo.id == "foo"` before middleware observes it. Native callback replaces PHP class discovery. | Missing middleware API red, then identical green. |
 | `tests/Integration/FieldMiddlewareTest.php::testFieldMiddlewareResolveInDefinitionOrder` | `extensions.rs::test_field_middleware_resolve_in_definition_order` | Guard denies before gate/custom callback with exact `Unauthenticated.`. Not complete PHP internal ordering or a non-null completion proof. | Immediate pass after middleware extraction: characterization. |
 | `tests/Integration/FieldMiddlewareTest.php::testHydratesGlobalFieldMiddleware` | `extensions.rs::test_hydrates_global_field_middleware` | Global callback sees Query/foo/empty args and returns true. `ResolveInfo` replaces PHP definition-node/container identity. | Characterization. |
-| `tests/Unit/Schema/Factories/DirectiveFactoryTest.php::testConvertDirectiveFromNodeToExecutable` | `extensions.rs::test_convert_directive_from_node_to_executable` | Exact foo/baz names/descriptions, Int argument, OBJECT location and repeatability. Owned declaration metadata, not PHP executable/AST object identity. | Missing retained-definition API red, then identical green. |
+| `tests/Unit/Schema/Factories/DirectiveFactoryTest.php::testConvertDirectiveFromNodeToExecutable` | `extensions.rs::test_convert_directive_from_node_to_executable` | Exact foo/baz names/descriptions, Int argument, OBJECT location and the parser-reported repeatable flag for an explicit keyword. No absent-keyword discrimination or PHP executable/AST object identity claim. | Missing retained-definition API red, then identical green. |
 | `tests/Unit/Schema/DirectiveLocatorTest.php::testResolvesExplicitlySetClassInsteadOfScannedNamespaces` | `extensions.rs::test_resolves_explicitly_set_callback_instead_of_builtin` | Explicit `@field` callback override; second registration returns 42. No PHP namespace discovery; last-registration execution is additional. | Missing override API red, then identical green. |
 | `tests/Unit/Schema/DirectiveLocatorTest.php::testThrowsIfDirectiveNameCanNotBeResolved` | `extensions.rs::test_throws_if_directive_name_cannot_be_resolved` | Rejects unknown foobar with native `SchemaError`, not PHP exception identity. | Characterization. |
 | `tests/Unit/Schema/DirectiveLocatorTest.php::testThrowsExceptionWhenMultipleFieldResolverDirectives` | `extensions.rs::test_throws_when_multiple_field_resolver_directives` | Rejects custom/custom and custom/builtin multiple resolvers. PHP fixture instead uses hasMany/belongsTo and class-qualified exception text. | Characterization. |
@@ -133,7 +133,8 @@ Only external data-source/cache boundaries use fixtures; the parser/planner/wrap
 - Builtin resolvers, attribute fast paths and **field-result** `@cache` hits all pass through wrappers.
 - Explicit metadata, exact definition agreement, valid locations/arguments/defaults/input references, exclusive
   resolvers, explicit builtin override, repeatable occurrences and independent default hydration.
-- Released-parser repeatability recovery, including comments, quoted/block strings, Unicode, CRLF and a leading `|`.
+- Parser metadata/occurrence retention, descriptions/defaults containing keyword text, Unicode/CRLF and a leading `|`.
+  No handwritten lexer or repeatability enforcement; the released parser's absent-keyword defect is reproduced separately.
 - `middleware_preserves_downstream_errors`: `{ failure: foo success }`, exact data
   `{"failure":null,"success":42}`, one `denied` error, exact `["failure"]` path. Missing global middleware API
   was compile red; the unchanged runtime contract passes on released 7.2.1 after minimal middleware extraction.
@@ -160,7 +161,8 @@ Independent static review added native controls only (no additional PHP-method p
   assertions pass. `interface_field_metadata_remains_supported` is a positive characterization.
 - `directive_argument_annotations_reject_unknown_directives`: actual behavior red in both registration/source SDL,
   then unchanged semantic rejection passes. `directive_argument_annotations_enforce_semantic_contracts` characterizes
-  wrong location, required/invalid values, non-repeatability, valid/repeatable metadata and pre-map duplicate rejection.
+  wrong location, required/invalid values, valid/repeated metadata and pre-map duplicate rejection. The earlier
+  non-repeatability expectation is superseded by the maintainer-requested deferral described below.
 - `generated_enum_directive_defaults_validate_after_builtin_transforms` and
   `generated_enum_directive_values_validate_after_builtin_transforms`: separately frozen intended behavior reds for
   valid generated `Trashed` enum default/supplied values, then identical greens after moving constant validation to
@@ -182,6 +184,32 @@ These review fixes require new-head qualification; historical candidate/fork pas
 The consuming `Next` compile-fail doctest rejects second use. A compiling module example exercises shared/Send
 callbacks and genuine continuation lifetimes. Wrapper errors/cancellation do not promise rollback of completed
 native transactions or external effects; no new whole-operation transaction or asynchronous-drop finalizer exists.
+
+## Maintainer feedback revision
+
+[PR #4 comment 7676202087](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/4#issuecomment-7676202087)
+authorizes these contract changes, not weaker auth/visibility/error assertions:
+
+- `maintainer_feedback.rs::stricter_schema_parsing_requires_a_directive_registration`: frozen behavioral red for
+  both `schema @link(...)` and duplicate declarations, with/without global middleware; identical green after strict
+  parsing becomes opt-in through `DirectiveExtension`. Existing duplicate-declaration rejection now uses that
+  registration setup; its rejection assertion remains. Registered schema/duplicate-argument negatives remain intact.
+- `maintainer_feedback.rs::repeated_annotations_do_not_depend_on_unreliable_repeatability_metadata`: frozen
+  build-rejection red, then identical green after dropping the lexer/check. The former non-repeatability rejection
+  tests now explicitly accept repeated occurrences, including directive-argument annotations. Keyword recovery
+  expectations become raw-parser/retained-string checks; they no longer claim to distinguish an absent keyword.
+- `upstream/parser_repeatability.rs`: standalone intended contract actually fails on registry parser 7.2.1.
+  It is an upstream reproducer, not a skipped/ignored/expected-failure Lighthouse test. See its README for invocation
+  and cleanup. The production feature does not depend on that unfixed contract.
+- Empty-middleware execution uses borrowed inputs instead of allocating middleware `ResolveInfo`/`Next`.
+  Existing core/extension/review tests and full default suites pass before and after this behavior-preserving
+  change with unchanged assertions, including transformed inputs, continuation forwarding, native authorization,
+  cache hits, nested CRUD/transactions, alias/sibling errors and provider HTTP. No measured speedup claim.
+
+All nine PHP-method contract adaptations and complete license notices remain. No new PHP ports, inheritance,
+scalar codecs, caches, engine modifications or lifecycle dependency are introduced. Prior exact-head evidence
+remains historical; this revision requires its own full qualification. The maintainer's requested rebase is deferred
+until PR #3 is accepted into upstream main; this revision stays independently based on accepted main.
 
 ## Dependency and verification boundary
 

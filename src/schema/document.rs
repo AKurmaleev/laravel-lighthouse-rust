@@ -463,7 +463,8 @@ pub struct DirectiveDefinition {
     pub args: Vec<InputValueDef>,
     /// Exact type-system or executable locations.
     pub locations: Vec<async_graphql::parser::types::DirectiveLocation>,
-    /// Whether repeated occurrences at one location are permitted.
+    /// The parser-reported repeatability flag; not authoritative in parser 7.2.1.
+    /// Repeatability is not enforced until the upstream parser preserves the keyword correctly.
     pub repeatable: bool,
 }
 
@@ -481,20 +482,35 @@ pub struct Document {
     pub(crate) paginated: std::collections::HashMap<(String, String), super::manipulate::Pagination>,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum ParseMode {
+    Legacy,
+    Extensions,
+}
+
 impl Document {
-    /// Parse SDL.
+    /// Parse SDL with the existing permissive directive-declaration behavior.
     ///
     /// # Errors
     ///
     /// [`SchemaError::Syntax`] when the SDL does not parse, [`SchemaError::Definition`] for a duplicate type or an
     /// extension of an unknown type.
     pub fn parse(sdl: &str) -> Result<Self, SchemaError> {
+        Self::parse_with_mode(sdl, ParseMode::Legacy)
+    }
+
+    pub(crate) fn parse_for_extensions(sdl: &str) -> Result<Self, SchemaError> {
+        Self::parse_with_mode(sdl, ParseMode::Extensions)
+    }
+
+    fn parse_with_mode(sdl: &str, mode: ParseMode) -> Result<Self, SchemaError> {
         let parsed =
             async_graphql::parser::parse_schema(sdl).map_err(|error| SchemaError::Syntax(error.to_string()))?;
-        super::parser_checks::validate(&parsed)?;
+        if mode == ParseMode::Extensions {
+            super::parser_checks::validate(&parsed)?;
+        }
         let mut document = Self::default();
         let mut extensions = Vec::new();
-        let repeatable_locations = repeatable_locations(sdl);
 
         for definition in parsed.definitions {
             match definition {
@@ -502,7 +518,7 @@ impl Document {
                 TypeSystemDefinition::Directive(directive) => {
                     let directive = directive.node;
                     let name = directive.name.node.to_string();
-                    if document.directive_definitions.contains_key(&name) {
+                    if mode == ParseMode::Extensions && document.directive_definitions.contains_key(&name) {
                         return Err(SchemaError::definition(format!(
                             "The directive @{name} is defined more than once."
                         )));
@@ -519,9 +535,7 @@ impl Document {
                                 .map(|arg| InputValueDef::from_parser(&arg.node))
                                 .collect(),
                             locations: directive.locations.iter().map(|location| location.node).collect(),
-                            repeatable: directive.locations.first().is_some_and(|location| {
-                                repeatable_locations.contains(&(location.pos.line, location.pos.column))
-                            }),
+                            repeatable: directive.is_repeatable,
                         },
                     );
                 }
@@ -688,86 +702,6 @@ impl Document {
             self.types.insert(ty.name.clone(), ty);
         }
     }
-}
-
-// async-graphql-parser 7.2.1's always-present `repeatable` rule makes is_repeatable
-// true even for an empty match. Recover only this keyword from syntax-validated SDL.
-fn repeatable_locations(sdl: &str) -> std::collections::HashSet<(usize, usize)> {
-    let mut locations = std::collections::HashSet::new();
-    let mut chars = sdl.char_indices().peekable();
-    let (mut line, mut column) = (1, 1);
-    let (mut before, mut previous) = ("", "");
-    fn take(
-        chars: &mut std::iter::Peekable<std::str::CharIndices<'_>>,
-        line: &mut usize,
-        column: &mut usize,
-    ) -> (usize, char) {
-        let item = chars.next().expect("syntax-validated token with lookahead");
-        match item.1 {
-            '\n' => {
-                *line += 1;
-                *column = 1;
-            }
-            '\r' => *column = 1,
-            _ => *column += 1,
-        }
-        item
-    }
-    while let Some(&(start, ch)) = chars.peek() {
-        let position = (line, column);
-        take(&mut chars, &mut line, &mut column);
-        if ch.is_whitespace() || matches!(ch, ',' | '|' | '\u{feff}') {
-            continue;
-        }
-        if ch == '#' {
-            while chars.peek().is_some_and(|(_, ch)| *ch != '\n' && *ch != '\r') {
-                take(&mut chars, &mut line, &mut column);
-            }
-            continue;
-        }
-        if ch == '"' {
-            let mut look = chars.clone();
-            let block = look.next().is_some_and(|(_, ch)| ch == '"') && look.next().is_some_and(|(_, ch)| ch == '"');
-            if block {
-                take(&mut chars, &mut line, &mut column);
-                take(&mut chars, &mut line, &mut column);
-            }
-            while chars.peek().is_some() {
-                let (_, ch) = take(&mut chars, &mut line, &mut column);
-                if ch == '\\' {
-                    take(&mut chars, &mut line, &mut column);
-                } else if ch == '"' {
-                    let mut look = chars.clone();
-                    if !block {
-                        break;
-                    }
-                    if look.next().is_some_and(|(_, ch)| ch == '"') && look.next().is_some_and(|(_, ch)| ch == '"') {
-                        take(&mut chars, &mut line, &mut column);
-                        take(&mut chars, &mut line, &mut column);
-                        break;
-                    }
-                }
-            }
-            before = previous;
-            previous = "string";
-            continue;
-        }
-        if ch.is_ascii_alphabetic() || ch == '_' {
-            while chars
-                .peek()
-                .is_some_and(|(_, ch)| ch.is_ascii_alphanumeric() || *ch == '_')
-            {
-                take(&mut chars, &mut line, &mut column);
-            }
-        }
-        let end = chars.peek().map_or(sdl.len(), |(offset, _)| *offset);
-        if before == "repeatable" && previous == "on" {
-            locations.insert(position);
-        }
-        before = previous;
-        previous = &sdl[start..end];
-    }
-    locations
 }
 
 fn field_from_parser(field: &async_graphql::parser::types::FieldDefinition) -> FieldDef {

@@ -260,18 +260,26 @@ native query/nested-mutation plans. Callbacks are trusted code, not a security s
 or context after authorization own any additional checks. No synchronous lock is held by this chain across a callback.
 
 `DirectiveExtension::metadata` explicitly admits declarative-only annotations at retained type-system locations.
-Definitions must agree exactly, including descriptions, argument order/types/defaults, locations and repeatability.
-Later callbacks replace earlier same-name callbacks only when definitions agree. Invalid or unknown annotations,
-duplicate arguments/declarations, invalid defaults, wrong locations and unregistered executable annotations fail
-schema construction. Executable callbacks support only object `FIELD_DEFINITION` locations: resolver and middleware
+Definitions must agree in descriptions, argument order/types/defaults, locations and parser-reported metadata.
+Later callbacks replace earlier same-name callbacks only when definitions agree. With directive registrations,
+invalid or unknown annotations, duplicate arguments/declarations, invalid defaults, wrong locations and unregistered
+executable annotations fail schema construction. Executable callbacks support only object `FIELD_DEFINITION` locations: resolver and middleware
 annotations on interface fields fail closed instead of silently doing nothing; explicit metadata remains supported there.
-Only a resolver for `@field` can explicitly opt into `.override_builtin()`. Schema-definition/extension annotations remain
-unsupported and fail closed. Annotations on directive-declaration arguments follow `ARGUMENT_DEFINITION` rules,
-including location, required arguments and repeatability. Names/placement/admission are checked before builtin transforms;
+Only a resolver for `@field` can explicitly opt into `.override_builtin()`. When a `DirectiveExtension` is registered,
+strict parsing rejects duplicate declarations/arguments and unsupported schema-definition/extension annotations.
+Without a directive registration, `Document::parse` and schema construction preserve the earlier parser behavior,
+including accepting `schema @link(...)` and duplicate declarations; global middleware alone does not enable strict parsing.
+Annotations on directive-declaration arguments follow `ARGUMENT_DEFINITION` location and required-argument rules.
+Names/placement/admission are checked before builtin transforms;
 custom constants and defaults are checked against the final transformed document, including generated input types.
 Original custom usages on fields and their arguments remain subject to these checks even when `@hide` or `@show`
 removes the field from the final schema. Private generated builtin annotations are not thereby admitted from source SDL.
 `GraphQL::document()` retains server annotations; exported client SDL intentionally omits them.
+Repeatability is not enforced: released async-graphql-parser 7.2.1 reports `is_repeatable = true` even without the keyword.
+`DirectiveDefinition::repeatable` retains that raw flag, not a corrected contract. No second lexer is used; see the
+[standalone upstream contract reproducer](tests/upstream/README.md). Repeated annotations retain their SDL order.
+Fields with no planned middleware use the native borrowed-input path without constructing a middleware `ResolveInfo`
+or boxing a `Next`; custom resolver callbacks still receive their usual owned `ResolveInfo`.
 
 Callbacks run only when their futures are polled and are awaited in the operation. Panics propagate; cancellation
 drops owned work rather than running an asynchronous finalizer. A later callback error or cancellation does not
