@@ -222,7 +222,7 @@ fixture counted once. No inheritance, scalar codecs, caches or engine modificati
 PR #3 merged on 2026-12-13; PR #4 is rebased onto accepted main
 `ccbec05784692910c67cbb83213936227ef84d76`, not the former unmerged hooks branch.
 `tests/lifecycle.rs`, `src/lifecycle.rs` and authoritative request-AST complexity analysis are inherited unchanged.
-`tests/directive_lifecycle.rs` adds seven native public-boundary controls:
+`tests/directive_lifecycle.rs` adds eight native public-boundary controls:
 
 - One frozen combined regression command observed hook-added invalid directive constants and hook repairs
   to surviving constants both fail on the initial rebased candidate, then pass unchanged after validating final
@@ -240,14 +240,22 @@ Independent review added two separately sequenced native regressions, with no ad
 
 - `hook_removed_registered_definition_returns_schema_error`: the frozen public test first panicked in a
   registered-definition map index. After checked lookups and final registration/definition identity checks,
-  the identical test returns `SchemaError::Definition` for visible, builtin-hidden and unused removed definitions;
-  a legitimate registered argument-default repair still builds. Hidden/unused cases are green controls, not
+  the identical test returns `SchemaError::Definition` for removed definitions, including unused registrations;
+  a legitimate registered argument-default repair still builds. Additional fixtures are green controls, not
   separately observed baseline reds. Both former indexes, including discarded-field constant lookup, are checked.
 - Only after that green, `hook_cannot_move_executable_directives_to_type_locations` was frozen and run:
   both resolver and middleware registrations silently built after their locations/usages moved to OBJECT.
   The unchanged test then rejects both through final validation against registered callback behavior.
   Metadata at valid type-system locations and executable argument-default repairs remain supported;
   no callback is executed during these build checks. Existing interface rejection remains intact.
+
+A follow-up frozen public regression, `whole_document_replacement_preserves_registration_authority`,
+first asserts builtin visibility actually removed the source's hidden field, then replaces the entire document.
+It observed an invalid retained `@tag(n: "bad")` usage build successfully before the fix, then passed unchanged
+with exact `SchemaError::Definition` rejection after the fix. Registration identity is reprojected from the
+immutable configured registry after every successful AST hook, before following hooks and all final validation.
+The same test keeps a valid whole-document replacement with registered metadata and an argument-default repair
+as a green positive control. No new PHP ports or new public API; earlier frozen observations remain historical.
 
 The existing private-source-marker rejection now asserts accepted main's exact stronger reserved/provenance
 message instead of the pre-merge generic unknown-directive message. This is base-contract reconciliation,

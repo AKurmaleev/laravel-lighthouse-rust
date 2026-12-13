@@ -57,6 +57,8 @@ All notable changes to this project are documented here. The format follows
   checks for discarded-field constants, instead of indexing missing mutable metadata.
 - Revalidate final directive locations against registered executable behavior, preventing hook-mutated metadata
   from admitting inert type-level resolver/middleware callbacks while retaining valid metadata/default repairs.
+- Restore registration identity from the configured registry after every AST hook, including whole-document
+  replacement, so final semantic and retained hidden-usage constant checks cannot lose their registration authority.
 
 
 ## [0.3.0] - 2026-12-09

@@ -175,6 +175,8 @@ impl GraphQL {
             hook(crate::lifecycle::ManipulateAST {
                 document: &mut document,
             })?;
+            // Hooks may replace the entire document; registration identity belongs to the configured registry.
+            document.registered_directives = lighthouse.directive_map.keys().cloned().collect();
         }
         manipulate::check_references(&document)?;
         if !lighthouse.ast_hooks.is_empty() {

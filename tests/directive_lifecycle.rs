@@ -42,6 +42,53 @@ fn tagged() -> Lighthouse {
 }
 
 #[test]
+fn whole_document_replacement_preserves_registration_authority() {
+    let mut lighthouse = Lighthouse::new()
+        .schema_sdl("type Query { alive: Int hidden: Int @hide(env: [\"production\"]) @tag(n: \"bad\") }")
+        .directive(DirectiveExtension::metadata(
+            "directive @tag(n: Int!) on FIELD_DEFINITION",
+        ))
+        .manipulate_ast(|event| {
+            assert_eq!(
+                event.document.types["Query"]
+                    .fields()
+                    .iter()
+                    .map(|field| field.name.as_str())
+                    .collect::<Vec<_>>(),
+                ["alive"]
+            );
+            *event.document = Document::parse("directive @tag(n: Int!) on FIELD_DEFINITION type Query { alive: Int }")?;
+            Ok(())
+        });
+    lighthouse.settings_mut().environment = "production".to_owned();
+    let error = GraphQL::build(lighthouse)
+        .expect_err("whole-document replacement must not erase retained invalid registered usages");
+    assert!(matches!(error, laravel_lighthouse::SchemaError::Definition(_)));
+    assert_eq!(
+        error.to_string(),
+        "The directive @tag on [Query.hidden] has an invalid value for `n` (expected Int!)."
+    );
+
+    let graphql = GraphQL::build(
+        Lighthouse::new()
+            .schema_sdl("type Query { alive: Int }")
+            .directive(DirectiveExtension::metadata(
+                "directive @tag(n: Int!) on FIELD_DEFINITION",
+            ))
+            .manipulate_ast(|event| {
+                *event.document =
+                    Document::parse("directive @tag(n: Int! = 1) on FIELD_DEFINITION type Query { alive: Int @tag }")?;
+                Ok(())
+            }),
+    )
+    .expect("valid whole-document replacement and registered argument-default repairs must remain supported");
+    assert_eq!(
+        graphql.document().directive_definitions["tag"].args[0].default,
+        Some(1.into())
+    );
+}
+
+#[test]
 fn hook_removed_registered_definition_returns_schema_error() {
     for sdl in [
         "type Query { value: Int @tag }",

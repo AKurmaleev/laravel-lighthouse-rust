@@ -277,8 +277,11 @@ including generated input types and hook-added usages. Builtin visibility remova
 constants for the same final-type checks; it does not erase errors. Interface callback rejection is also rechecked
 after hooks. Registered definitions must remain present under their registered names; removal or identity changes
 return `SchemaError` rather than panicking. Final locations must still support the registered executable behavior:
-changing SDL metadata cannot turn an object-field callback into a type-level callback. Argument/default repairs
-remain allowed. Private Relay annotations still require unchanged builtin-generation provenance outside the mutable AST.
+changing SDL metadata cannot turn an object-field callback into a type-level callback. After every AST hook,
+registration identity is restored from the configured registry, even if the hook replaces the entire `Document`.
+A replacement cannot erase semantic or retained-usage constant checks; valid replacement definitions and
+argument/default repairs remain allowed. Private Relay annotations still require unchanged builtin-generation
+provenance outside the mutable AST.
 `GraphQL::document()` retains server annotations; exported client SDL intentionally omits them.
 Repeatability is not enforced: released async-graphql-parser 7.2.1 reports `is_repeatable = true` even without the keyword.
 `DirectiveDefinition::repeatable` retains that raw flag, not a corrected contract. No second lexer is used; see the
