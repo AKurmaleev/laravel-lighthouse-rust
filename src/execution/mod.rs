@@ -161,7 +161,7 @@ impl GraphQL {
         let mut document = Document::parse(&sdl)?;
         crate::schema::extensions::prepare(&mut document, &mut lighthouse)?;
         if lighthouse.ast_hooks.is_empty() {
-            directives::validate(&document)?;
+            directives::validate_admission(&document)?;
             check_type_hooks(&document, &lighthouse)?;
             manipulate::manipulate(&mut document, &lighthouse.settings)?;
         } else {
@@ -176,6 +176,7 @@ impl GraphQL {
             directives::validate_manipulated(&document, &generated)?;
             check_type_hooks(&document, &lighthouse)?;
         }
+        directives::validate_constants(&document)?;
         check_type_hooks(&document, &lighthouse)?;
 
         if document.types.contains_key("Subscription") {

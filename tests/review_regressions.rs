@@ -108,6 +108,60 @@ fn directive_argument_annotations_enforce_semantic_contracts() {
 }
 
 #[test]
+fn generated_enum_directive_defaults_validate_after_builtin_transforms() {
+    let graphql = GraphQL::build(Lighthouse::new()
+        .schema_sdl("type Query { users: [User!]! @all @softDeletes @tag } type User { id: ID! }")
+        .directive(laravel_lighthouse::DirectiveExtension::metadata(
+            "directive @tag(mode: Trashed = WITH) on FIELD_DEFINITION",
+        )))
+        .expect("valid defaults must be checked after builtin-generated enum types exist");
+    assert!(graphql.document().types.contains_key("Trashed"));
+    assert!(matches!(graphql.document().directive_definitions["tag"].args[0].default.as_ref(),
+        Some(async_graphql::Value::Enum(name)) if name.as_str() == "WITH"));
+}
+
+#[test]
+fn generated_enum_directive_values_validate_after_builtin_transforms() {
+    let graphql = GraphQL::build(Lighthouse::new()
+        .schema_sdl("type Query { users: [User!]! @all @softDeletes @tag(mode: WITH) } type User { id: ID! }")
+        .directive(laravel_lighthouse::DirectiveExtension::metadata(
+            "directive @tag(mode: Trashed) on FIELD_DEFINITION",
+        )))
+        .expect("supplied constants must be checked after builtin-generated enum types exist");
+    assert!(graphql.document().types.contains_key("Trashed"));
+    let tag = graphql.document().types["Query"].fields()[0].directives.iter().find(|directive| directive.name == "tag").unwrap();
+    assert!(matches!(&tag.args["mode"], async_graphql::Value::Enum(name) if name.as_str() == "WITH"));
+}
+
+#[test]
+fn final_directive_constants_reject_invalid_enum_and_non_input_references() {
+    for (argument, annotation, message) in [
+        ("Trashed = INVALID", "@tag", "invalid default"),
+        ("Trashed", "@tag(mode: INVALID)", "invalid value"),
+        ("Query", "@tag(mode: WITH)", "not an input type"),
+        ("Query = WITH", "@tag", "not an input type"),
+        ("Missing", "@tag(mode: WITH)", "not an input type"),
+        ("Missing = WITH", "@tag", "not an input type"),
+    ] {
+        let error = GraphQL::build(Lighthouse::new()
+            .schema_sdl(format!("type Query {{ users: [User!]! @all @softDeletes {annotation} }} type User {{ id: ID! }}"))
+            .directive(laravel_lighthouse::DirectiveExtension::metadata(format!(
+                "directive @tag(mode: {argument}) on FIELD_DEFINITION"
+            ))))
+            .expect_err("final validation must reject invalid generated-enum constants and input references");
+        assert!(matches!(error, SchemaError::Definition(_)));
+        assert!(error.to_string().contains(message), "{argument}: {annotation}: {error}");
+    }
+}
+
+#[test]
+fn private_builtin_annotations_remain_unavailable_in_source_sdl() {
+    let error = GraphQL::build(Lighthouse::new().schema_sdl("type Query { foo: Int @lighthouseNodeField }"))
+        .expect_err("final constant checks must not launder private generated annotations from source SDL");
+    assert!(error.to_string().contains("No directive found for `lighthouseNodeField`"), "{error}");
+}
+
+#[test]
 fn schema_annotations_are_not_silently_discarded() {
     for schema in [
         "schema @answer { query: Query }",
