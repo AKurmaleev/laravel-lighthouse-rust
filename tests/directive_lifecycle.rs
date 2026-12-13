@@ -59,13 +59,18 @@ fn hook_removed_registered_definition_returns_schema_error() {
         )
         .expect_err("removing a registered definition must return a schema error, not panic");
         assert!(matches!(error, laravel_lighthouse::SchemaError::Definition(_)));
-        assert_eq!(error.to_string(), "No definition remains for registered directive @tag.");
+        assert_eq!(
+            error.to_string(),
+            "No definition remains for registered directive @tag."
+        );
     }
 
     let repaired = GraphQL::build(
         Lighthouse::new()
             .schema_sdl("type Query { value: Int @tag }")
-            .directive(DirectiveExtension::metadata("directive @tag(n: Int!) on FIELD_DEFINITION"))
+            .directive(DirectiveExtension::metadata(
+                "directive @tag(n: Int!) on FIELD_DEFINITION",
+            ))
             .manipulate_ast(|event| {
                 event.document.directive_definitions.get_mut("tag").unwrap().args[0].default = Some(1.into());
                 Ok(())
@@ -122,6 +127,100 @@ fn hidden_directive_constants_still_fail_with_ast_hooks() {
     assert!(
         error.contains("@tag on [Query.hidden] has an invalid value for `n`"),
         "{error}"
+    );
+}
+
+#[test]
+fn hook_cannot_move_executable_directives_to_type_locations() {
+    use async_graphql::parser::types::DirectiveLocation;
+    use laravel_lighthouse::schema::Directive;
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let resolver_calls = Arc::clone(&calls);
+    let middleware_calls = Arc::clone(&calls);
+    let mut errors = Vec::new();
+    for extension in [
+        DirectiveExtension::resolver("directive @answer on FIELD_DEFINITION", move |_, _| {
+            resolver_calls.fetch_add(1, Ordering::SeqCst);
+            async { Ok(json!(42)) }
+        }),
+        DirectiveExtension::middleware("directive @answer on FIELD_DEFINITION", move |_, info, next| {
+            middleware_calls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move { next.run(info).await })
+        }),
+    ] {
+        let result = GraphQL::build(
+            Lighthouse::new()
+                .schema_sdl("type Query { value: Int }")
+                .directive(extension)
+                .manipulate_ast(|event| {
+                    event
+                        .document
+                        .directive_definitions
+                        .get_mut("answer")
+                        .unwrap()
+                        .locations = vec![DirectiveLocation::Object];
+                    event
+                        .document
+                        .types
+                        .get_mut("Query")
+                        .unwrap()
+                        .directives
+                        .push(Directive::new("answer"));
+                    Ok(())
+                }),
+        );
+        errors.push(result.err());
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert!(
+        errors
+            .iter()
+            .all(|error| matches!(error, Some(laravel_lighthouse::SchemaError::Definition(_)))),
+        "{errors:?}"
+    );
+    assert_eq!(
+        errors
+            .iter()
+            .map(|error| error.as_ref().unwrap().to_string())
+            .collect::<Vec<_>>(),
+        vec!["Executable @answer supports only FIELD_DEFINITION."; 2]
+    );
+
+    let metadata = GraphQL::build(
+        Lighthouse::new()
+            .schema_sdl("type Query { value: Int }")
+            .directive(DirectiveExtension::metadata("directive @tag on FIELD_DEFINITION"))
+            .manipulate_ast(|event| {
+                event.document.directive_definitions.get_mut("tag").unwrap().locations =
+                    vec![DirectiveLocation::Object];
+                event
+                    .document
+                    .types
+                    .get_mut("Query")
+                    .unwrap()
+                    .directives
+                    .push(Directive::new("tag"));
+                Ok(())
+            }),
+    );
+    assert!(metadata.is_ok(), "{}", metadata.expect_err("checked metadata result"));
+    let default_repair = GraphQL::build(
+        Lighthouse::new()
+            .schema_sdl("type Query { value: Int @answer }")
+            .directive(DirectiveExtension::resolver(
+                "directive @answer(n: Int!) on FIELD_DEFINITION",
+                |_, _| async { Ok(json!(42)) },
+            ))
+            .manipulate_ast(|event| {
+                event.document.directive_definitions.get_mut("answer").unwrap().args[0].default = Some(1.into());
+                Ok(())
+            }),
+    );
+    assert!(
+        default_repair.is_ok(),
+        "{}",
+        default_repair.expect_err("checked executable default repair")
     );
 }
 

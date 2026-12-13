@@ -180,7 +180,7 @@ impl GraphQL {
         if !lighthouse.ast_hooks.is_empty() {
             directives::validate_manipulated(&document, &generated)?;
         }
-        crate::schema::extensions::validate_interfaces(&document, &lighthouse)?;
+        crate::schema::extensions::validate(&document, &lighthouse)?;
         directives::validate_constants(&document)?;
         directives::validate_discarded_constants(&document, &generated.discarded_fields)?;
         check_type_hooks(&document, &lighthouse)?;

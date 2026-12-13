@@ -384,13 +384,14 @@ pub fn spec_of(name: &str) -> Option<&'static Spec> {
     SUPPORTED.iter().find(|spec| spec.name == name)
 }
 
-fn registered_definition<'a>(
+pub(crate) fn registered_definition<'a>(
     document: &'a Document,
     name: &str,
 ) -> Result<&'a super::document::DirectiveDefinition, SchemaError> {
-    let definition = document.directive_definitions.get(name).ok_or_else(|| {
-        SchemaError::definition(format!("No definition remains for registered directive @{name}."))
-    })?;
+    let definition = document
+        .directive_definitions
+        .get(name)
+        .ok_or_else(|| SchemaError::definition(format!("No definition remains for registered directive @{name}.")))?;
     if definition.name != name {
         return Err(SchemaError::definition(format!(
             "The definition for registered directive @{name} has a different name."

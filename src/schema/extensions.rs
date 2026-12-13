@@ -18,7 +18,7 @@
 //! Builtins, attributes and field-result cache hits remain downstream; native transactions retain ownership.
 //! Definition metadata remains in `Document`, not the exported client SDL.
 
-use super::{Directive, Document};
+use super::{Directive, DirectiveDefinition, Document};
 use crate::registry::ResolverFn;
 use crate::{Lighthouse, ResolveInfo, Result, SchemaError};
 use futures_util::future::BoxFuture;
@@ -181,38 +181,7 @@ pub(crate) fn prepare(document: &mut Document, lighthouse: &mut Lighthouse) -> s
                 ));
             }
         }
-        use async_graphql::parser::types::DirectiveLocation as L;
-        if matches!(extension.behavior, Behavior::Metadata)
-            && definition.locations.iter().any(|location| {
-                !matches!(
-                    location,
-                    L::Scalar
-                        | L::Object
-                        | L::FieldDefinition
-                        | L::ArgumentDefinition
-                        | L::Interface
-                        | L::Union
-                        | L::Enum
-                        | L::EnumValue
-                        | L::InputObject
-                        | L::InputFieldDefinition
-                )
-            })
-        {
-            return Err(SchemaError::definition(format!(
-                "Metadata @{name} supports only retained type-system locations."
-            )));
-        }
-        if !matches!(extension.behavior, Behavior::Metadata)
-            && definition
-                .locations
-                .iter()
-                .any(|location| *location != L::FieldDefinition)
-        {
-            return Err(SchemaError::definition(format!(
-                "Executable @{name} supports only FIELD_DEFINITION."
-            )));
-        }
+        validate_locations(&name, &definition, &extension.behavior)?;
         if let Some(existing) = document.directive_definitions.get(&name) {
             if existing != &definition {
                 return Err(SchemaError::definition(format!("Conflicting definitions for @{name}.")));
@@ -226,13 +195,54 @@ pub(crate) fn prepare(document: &mut Document, lighthouse: &mut Lighthouse) -> s
         document.registered_directives.insert(name.clone());
         lighthouse.directive_map.insert(name, extension.clone());
     }
-    validate_interfaces(document, lighthouse)
+    validate(document, lighthouse)
 }
 
-pub(crate) fn validate_interfaces(
-    document: &Document,
-    lighthouse: &Lighthouse,
+fn validate_locations(
+    name: &str,
+    definition: &DirectiveDefinition,
+    behavior: &Behavior,
 ) -> std::result::Result<(), SchemaError> {
+    use async_graphql::parser::types::DirectiveLocation as L;
+    if matches!(behavior, Behavior::Metadata)
+        && definition.locations.iter().any(|location| {
+            !matches!(
+                location,
+                L::Scalar
+                    | L::Object
+                    | L::FieldDefinition
+                    | L::ArgumentDefinition
+                    | L::Interface
+                    | L::Union
+                    | L::Enum
+                    | L::EnumValue
+                    | L::InputObject
+                    | L::InputFieldDefinition
+            )
+        })
+    {
+        return Err(SchemaError::definition(format!(
+            "Metadata @{name} supports only retained type-system locations."
+        )));
+    }
+    if !matches!(behavior, Behavior::Metadata)
+        && definition
+            .locations
+            .iter()
+            .any(|location| *location != L::FieldDefinition)
+    {
+        return Err(SchemaError::definition(format!(
+            "Executable @{name} supports only FIELD_DEFINITION."
+        )));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate(document: &Document, lighthouse: &Lighthouse) -> std::result::Result<(), SchemaError> {
+    for (name, extension) in &lighthouse.directive_map {
+        let definition = super::directives::registered_definition(document, name)?;
+        validate_locations(name, definition, &extension.behavior)?;
+    }
     for ty in document
         .types
         .values()

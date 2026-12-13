@@ -222,10 +222,11 @@ fixture counted once. No inheritance, scalar codecs, caches or engine modificati
 PR #3 merged on 2026-12-13; PR #4 is rebased onto accepted main
 `ccbec05784692910c67cbb83213936227ef84d76`, not the former unmerged hooks branch.
 `tests/lifecycle.rs`, `src/lifecycle.rs` and authoritative request-AST complexity analysis are inherited unchanged.
-`tests/directive_lifecycle.rs` adds five native public-boundary controls:
+`tests/directive_lifecycle.rs` adds seven native public-boundary controls:
 
-- Hook-added invalid directive constants and hook repairs to surviving constants each had an actual behavior
-  red on the initial rebased candidate, then passed with identical assertions after validating final AST usages.
+- One frozen combined regression command observed hook-added invalid directive constants and hook repairs
+  to surviving constants both fail on the initial rebased candidate, then pass unchanged after validating final
+  AST usages. This was a combined red/green cycle, not two separate vertical cycles.
 - Hook-added resolver and middleware annotations on interface fields both built silently; the frozen regression
   then passed after reusing the existing interface validator at final admission, without adding inheritance.
 - Hidden-field invalid constants remain rejected against final types: characterization, not a new red claim.
@@ -234,6 +235,19 @@ PR #3 merged on 2026-12-13; PR #4 is rebased onto accepted main
   hooks compose once; authoritative supplied AST plus selected-operation variable defaults reject excess
   complexity before a second resolver/wrapper effect. Passing characterization; an initial fixture-only missing
   default in the test complexity callback was corrected before freezing it, not counted as production red.
+
+Independent review added two separately sequenced native regressions, with no additional PHP ports:
+
+- `hook_removed_registered_definition_returns_schema_error`: the frozen public test first panicked in a
+  registered-definition map index. After checked lookups and final registration/definition identity checks,
+  the identical test returns `SchemaError::Definition` for visible, builtin-hidden and unused removed definitions;
+  a legitimate registered argument-default repair still builds. Hidden/unused cases are green controls, not
+  separately observed baseline reds. Both former indexes, including discarded-field constant lookup, are checked.
+- Only after that green, `hook_cannot_move_executable_directives_to_type_locations` was frozen and run:
+  both resolver and middleware registrations silently built after their locations/usages moved to OBJECT.
+  The unchanged test then rejects both through final validation against registered callback behavior.
+  Metadata at valid type-system locations and executable argument-default repairs remain supported;
+  no callback is executed during these build checks. Existing interface rejection remains intact.
 
 The existing private-source-marker rejection now asserts accepted main's exact stronger reserved/provenance
 message instead of the pre-merge generic unknown-directive message. This is base-contract reconciliation,
@@ -265,4 +279,3 @@ not re-ported by the directive delta. No scalar codec, query-document/validation
 subscription/broadcast/queue/transport, Reverb, or unreleased engine API is added. Existing non-null baseline engine limitations are not redefined or claimed fixed.
 The original monolith, mixed scalar/cache tests and engine/evidence trees remain with the user/parent custodian;
 no source is retired by this extraction.
-

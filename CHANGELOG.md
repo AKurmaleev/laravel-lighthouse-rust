@@ -53,6 +53,10 @@ All notable changes to this project are documented here. The format follows
   invalid constants on fields or their arguments; resolve those constants against final generated input types.
 - Validate hook-added directive constants and interface callbacks after AST manipulation, while allowing repairs
   to surviving usages. Builtins transform once; only builtin-discarded fields are retained for hidden-constant checks.
+- Return a schema-definition error when AST hooks remove or rename registered directive definitions, including
+  checks for discarded-field constants, instead of indexing missing mutable metadata.
+- Revalidate final directive locations against registered executable behavior, preventing hook-mutated metadata
+  from admitting inert type-level resolver/middleware callbacks while retaining valid metadata/default repairs.
 
 
 ## [0.3.0] - 2026-12-09
