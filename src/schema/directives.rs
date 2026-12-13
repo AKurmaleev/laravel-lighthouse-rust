@@ -1,6 +1,7 @@
 //! The directives this crate understands, where they may appear, and which arguments they take.
 
-use super::document::{Directive, Document, HasDirectives, Kind};
+use super::document::{Directive, Document, FieldDef, HasDirectives, Kind};
+use super::manipulate::GeneratedDirectives;
 use crate::error::SchemaError;
 
 /// Where a directive may appear.
@@ -383,7 +384,21 @@ pub fn spec_of(name: &str) -> Option<&'static Spec> {
     SUPPORTED.iter().find(|spec| spec.name == name)
 }
 
-fn check(directive: &Directive, location: Location, place: &str, document: &Document) -> Result<(), SchemaError> {
+fn check(
+    directive: &Directive,
+    location: Location,
+    place: &str,
+    document: &Document,
+    stage: ValidationStage<'_>,
+) -> Result<(), SchemaError> {
+    if directive.name == "lighthouseNodeField" {
+        return Err(SchemaError::definition(format!(
+            "The reserved directive @lighthouseNodeField on {place} requires an unchanged builtin-generated field."
+        )));
+    }
+    if matches!(stage, ValidationStage::ReservedSource) {
+        return Ok(());
+    }
     if matches!(directive.name.as_str(), "specifiedBy" | "oneOf")
         || document.declared_directives.contains(&directive.name)
     {
@@ -438,6 +453,51 @@ fn check(directive: &Directive, location: Location, place: &str, document: &Docu
 ///
 /// [`SchemaError::Definition`] naming the first offending directive.
 pub fn validate(document: &Document) -> Result<(), SchemaError> {
+    validate_document(document, ValidationStage::Source)
+}
+
+/// Preserve source directive checks on a subtree that builtins are about to discard.
+pub(crate) fn validate_discarded_field(parent: &str, field: &FieldDef, document: &Document) -> Result<(), SchemaError> {
+    for directive in field.directives() {
+        check(
+            directive,
+            Location::Field,
+            &format!("[{parent}.{}]", field.name),
+            document,
+            ValidationStage::Source,
+        )?;
+    }
+    for arg in &field.args {
+        for directive in arg.directives() {
+            check(
+                directive,
+                Location::Argument,
+                &format!("[{parent}.{}({}:)]", field.name, arg.name),
+                document,
+                ValidationStage::Source,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_reserved_source(document: &Document) -> Result<(), SchemaError> {
+    validate_document(document, ValidationStage::ReservedSource)
+}
+
+pub(crate) fn validate_manipulated(document: &Document, generated: &GeneratedDirectives) -> Result<(), SchemaError> {
+    validate_document(document, ValidationStage::Manipulated(generated))
+}
+
+#[derive(Clone, Copy)]
+enum ValidationStage<'a> {
+    ReservedSource,
+    Source,
+    Manipulated(&'a GeneratedDirectives),
+}
+
+fn validate_document(document: &Document, stage: ValidationStage<'_>) -> Result<(), SchemaError> {
+    let mut relay_node_seen = false;
     for ty in document.types.values() {
         let location = match ty.kind {
             Kind::Object { .. } => Location::Object,
@@ -449,13 +509,21 @@ pub fn validate(document: &Document) -> Result<(), SchemaError> {
         };
 
         for directive in ty.directives() {
-            check(directive, location, &format!("type [{}]", ty.name), document)?;
+            check(directive, location, &format!("type [{}]", ty.name), document, stage)?;
         }
 
         for field in ty.fields() {
             let place = format!("[{}.{}]", ty.name, field.name);
             for directive in field.directives() {
-                check(directive, Location::Field, &place, document)?;
+                if let ValidationStage::Manipulated(generated) = stage
+                    && directive.name == "lighthouseNodeField"
+                    && !relay_node_seen
+                    && generated.authorizes_relay_node(&ty.name, field)
+                {
+                    relay_node_seen = true;
+                    continue;
+                }
+                check(directive, Location::Field, &place, document, stage)?;
             }
             for arg in &field.args {
                 for directive in arg.directives() {
@@ -464,6 +532,7 @@ pub fn validate(document: &Document) -> Result<(), SchemaError> {
                         Location::Argument,
                         &format!("[{}.{}({}:)]", ty.name, field.name, arg.name),
                         document,
+                        stage,
                     )?;
                 }
             }
@@ -476,6 +545,7 @@ pub fn validate(document: &Document) -> Result<(), SchemaError> {
                     Location::InputField,
                     &format!("[{}.{}]", ty.name, field.name),
                     document,
+                    stage,
                 )?;
             }
         }
@@ -488,6 +558,7 @@ pub fn validate(document: &Document) -> Result<(), SchemaError> {
                         Location::EnumValue,
                         &format!("[{}.{}]", ty.name, value.name),
                         document,
+                        stage,
                     )?;
                 }
             }

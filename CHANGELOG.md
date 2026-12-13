@@ -4,6 +4,25 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project follows
 [Semantic Versioning](https://semver.org/) (0.x releases may change the API between minor versions).
 
+## [Unreleased]
+
+### Added
+
+- Typed schema AST hooks through `Lighthouse::manipulate_ast`, after built-in transforms and before final
+  validation and field planning; generated pagination and Relay node fields remain visible to hooks.
+- Operation-owned lifecycle callbacks for start, extension contributions, response mutation and end through
+  `Lighthouse::lifecycle`. Ordinary errors preserve primary failures and attempt every end callback;
+  cancellation drops state without asynchronous finalization or rollback guarantees.
+
+### Fixed
+
+- AST hooks cannot admit source-authored or forged private Relay resolver markers; admission requires
+  an unchanged definition recorded by actual builtin generation outside the mutable schema document.
+- Visibility transforms validate directives on fields/arguments before discarding them, preserving source
+  errors without blocking hook repairs to surviving placeholders or missing references.
+- Complexity admission uses the request's authoritative parsed operation and selected-operation variable
+  defaults, including requests without lifecycle hooks, before resolver effects.
+
 ## [0.3.0] - 2026-12-09
 
 ### Changed

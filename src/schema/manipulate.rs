@@ -36,32 +36,70 @@ pub struct Pagination {
 ///
 /// [`SchemaError::Definition`] for an invalid pagination or ordering setup, or a reference to an unknown type.
 pub fn manipulate(document: &mut Document, settings: &Settings) -> Result<(), SchemaError> {
-    apply_visibility(document, &settings.environment);
-    apply_soft_deletes(document);
-    apply_nodes(document);
-    apply_pagination(document, settings)?;
-    apply_order_by(document)?;
-    apply_where_conditions(document)?;
+    transform(document, settings)?;
     check_references(document)
 }
 
-fn apply_visibility(document: &mut Document, environment: &str) {
-    for ty in document.types.values_mut() {
-        if let Some(fields) = ty.fields_mut() {
-            fields.retain(|field| {
-                let shown = field
-                    .directive("show")
-                    .and_then(|directive| directive.strings("env"))
-                    .is_none_or(|envs| envs.iter().any(|env| env == environment));
-                let hidden = field
-                    .directive("hide")
-                    .and_then(|directive| directive.strings("env"))
-                    .is_some_and(|envs| envs.iter().any(|env| env == environment));
+/// Private generation evidence, kept outside the mutable document exposed to AST hooks.
+pub(crate) struct GeneratedDirectives {
+    relay_node: Option<FieldDef>,
+}
 
-                shown && !hidden
-            });
+impl GeneratedDirectives {
+    pub(crate) fn authorizes_relay_node(&self, parent: &str, field: &FieldDef) -> bool {
+        self.relay_node.as_ref().is_some_and(|generated| {
+            parent == "Query"
+                && field.name == generated.name
+                && field.description == generated.description
+                && field.ty == generated.ty
+                && field.directives == generated.directives
+                && field.args.len() == generated.args.len()
+                && field.args.iter().zip(&generated.args).all(|(actual, expected)| {
+                    actual.name == expected.name
+                        && actual.description == expected.description
+                        && actual.ty == expected.ty
+                        && actual.default == expected.default
+                        && actual.directives == expected.directives
+                })
+        })
+    }
+}
+
+/// Transform once, retaining actual generated definitions independently of caller-owned AST data.
+pub(crate) fn transform(document: &mut Document, settings: &Settings) -> Result<GeneratedDirectives, SchemaError> {
+    apply_visibility(document, &settings.environment)?;
+    apply_soft_deletes(document);
+    let relay_node = apply_nodes(document);
+    apply_pagination(document, settings)?;
+    apply_order_by(document)?;
+    apply_where_conditions(document)?;
+    Ok(GeneratedDirectives { relay_node })
+}
+
+fn visible(field: &FieldDef, environment: &str) -> bool {
+    let shown = field
+        .directive("show")
+        .and_then(|directive| directive.strings("env"))
+        .is_none_or(|envs| envs.iter().any(|env| env == environment));
+    let hidden = field
+        .directive("hide")
+        .and_then(|directive| directive.strings("env"))
+        .is_some_and(|envs| envs.iter().any(|env| env == environment));
+    shown && !hidden
+}
+
+fn apply_visibility(document: &mut Document, environment: &str) -> Result<(), SchemaError> {
+    for ty in document.types.values() {
+        for field in ty.fields().iter().filter(|field| !visible(field, environment)) {
+            super::directives::validate_discarded_field(&ty.name, field, document)?;
         }
     }
+    for ty in document.types.values_mut() {
+        if let Some(fields) = ty.fields_mut() {
+            fields.retain(|field| visible(field, environment));
+        }
+    }
+    Ok(())
 }
 
 fn pagination_kind(
@@ -395,7 +433,7 @@ fn apply_order_by(document: &mut Document) -> Result<(), SchemaError> {
     Ok(())
 }
 
-fn check_references(document: &Document) -> Result<(), SchemaError> {
+pub(crate) fn check_references(document: &Document) -> Result<(), SchemaError> {
     let input_ok = |name: &str| {
         super::document::BUILTIN_SCALARS.contains(&name)
             || document
@@ -534,7 +572,7 @@ fn apply_soft_deletes(document: &mut Document) {
 }
 
 /// `@node` makes a type implement `Node` and adds `Query.node(id:)`.
-fn apply_nodes(document: &mut Document) {
+fn apply_nodes(document: &mut Document) -> Option<FieldDef> {
     let mut any = false;
 
     for ty in document.types.values_mut() {
@@ -549,7 +587,7 @@ fn apply_nodes(document: &mut Document) {
     }
 
     if !any {
-        return;
+        return None;
     }
 
     let mut id = FieldDef::new("id", Ty::named_nn("ID"));
@@ -571,8 +609,10 @@ fn apply_nodes(document: &mut Document) {
         let mut node = FieldDef::new("node", Ty::named("Node"));
         node.args.push(InputValueDef::new("id", Ty::named_nn("ID")));
         node.directives.push(Directive::new("lighthouseNodeField"));
-        fields.push(node);
+        fields.push(node.clone());
+        return Some(node);
     }
+    None
 }
 
 fn condition_input(name: &str, description: &str, column_type: &str, relation: &str) -> TypeDef {

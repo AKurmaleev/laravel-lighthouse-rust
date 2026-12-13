@@ -18,6 +18,7 @@
 mod datasource;
 mod error;
 mod execution;
+pub mod lifecycle;
 pub mod naming;
 pub mod query;
 mod registry;
