@@ -98,7 +98,35 @@ jobs:
           cargo test --locked --workspace --no-fail-fast "${feature_args[@]}" -- --test-threads=1
       - name: Verify normal registry package
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' && steps.lock.outcome == 'success' && matrix.toolchain == 'stable' && matrix.features == 'default' }}
-        run: CARGO_TARGET_DIR="$CARGO_TARGET_DIR/package-verification" cargo package --locked
+        run: |
+          CARGO_TARGET_DIR="$CARGO_TARGET_DIR/package-verification" cargo package --locked
+          python3 -c '
+          import hashlib, json, os, pathlib, tarfile, tomllib
+          package = tomllib.loads(pathlib.Path("Cargo.toml").read_text())["package"]
+          prefix = package["name"] + "-" + package["version"] + "/"
+          artifact = pathlib.Path(os.environ["CARGO_TARGET_DIR"]) / "package-verification" / "package" / (prefix[:-1] + ".crate")
+          with tarfile.open(artifact, "r:gz") as archive:
+              def content(name):
+                  member = archive.extractfile(prefix + name)
+                  if member is None:
+                      raise RuntimeError("missing packaged file: " + name)
+                  with member:
+                      return member.read()
+              paths = [p for root in ("src", "tests", "examples", "graphql") for p in pathlib.Path(root).rglob("*") if p.is_file()]
+              paths += [pathlib.Path(p) for p in ("LICENSE", "NOTICE", "README.md", "CHANGELOG.md")]
+              for p in paths:
+                  assert content(p.as_posix()) == p.read_bytes(), p
+              assert content("Cargo.toml.orig") == pathlib.Path("Cargo.toml").read_bytes()
+              normalized_text = content("Cargo.toml").decode()
+              normalized = tomllib.loads(normalized_text)
+              assert "patch" not in normalized and "replace" not in normalized
+              for section in ("dependencies", "dev-dependencies", "build-dependencies"):
+                  for dependency in normalized.get(section, {}).values():
+                      assert not {"git", "path"}.intersection(dependency)
+              vcs = json.loads(content(".cargo_vcs_info.json"))
+              assert vcs["git"]["sha1"] == os.environ["GITHUB_SHA"] and not vcs["git"].get("dirty", False)
+              print(json.dumps({"package_sha256": hashlib.sha256(artifact.read_bytes()).hexdigest(), "files": archive.getnames(), "normalized_manifest": normalized_text, "vcs": vcs, "compared_source_files": len(paths)}, sort_keys=True))
+          '
       - name: Dispose exclusive build target
         if: always() && steps.target.outcome == 'success'
         run: |
