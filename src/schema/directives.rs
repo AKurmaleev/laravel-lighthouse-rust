@@ -384,6 +384,21 @@ pub fn spec_of(name: &str) -> Option<&'static Spec> {
     SUPPORTED.iter().find(|spec| spec.name == name)
 }
 
+fn registered_definition<'a>(
+    document: &'a Document,
+    name: &str,
+) -> Result<&'a super::document::DirectiveDefinition, SchemaError> {
+    let definition = document.directive_definitions.get(name).ok_or_else(|| {
+        SchemaError::definition(format!("No definition remains for registered directive @{name}."))
+    })?;
+    if definition.name != name {
+        return Err(SchemaError::definition(format!(
+            "The definition for registered directive @{name} has a different name."
+        )));
+    }
+    Ok(definition)
+}
+
 fn check(
     directive: &Directive,
     location: Location,
@@ -424,7 +439,7 @@ fn check_with_location(
             Location::Union => L::Union,
             Location::InputObject => L::InputObject,
         });
-        let definition = &document.directive_definitions[&directive.name];
+        let definition = registered_definition(document, &directive.name)?;
         if !definition.locations.contains(&declared_location) {
             return Err(SchemaError::definition(format!(
                 "The directive @{} can not be used on {place}.",
@@ -565,7 +580,7 @@ pub(crate) fn validate_discarded_constants(
 fn check_constants(directives: &[Directive], place: &str, document: &Document) -> Result<(), SchemaError> {
     for directive in directives {
         if document.registered_directives.contains(&directive.name) {
-            let definition = &document.directive_definitions[&directive.name];
+            let definition = registered_definition(document, &directive.name)?;
             for arg in &definition.args {
                 if let Some(value) = directive.args.get(&arg.name)
                     && !valid_constant(document, &arg.ty, value)
@@ -680,6 +695,9 @@ enum ValidationStage<'a> {
 }
 
 fn validate_document(document: &Document, stage: ValidationStage<'_>) -> Result<(), SchemaError> {
+    for name in &document.registered_directives {
+        registered_definition(document, name)?;
+    }
     let mut relay_node_seen = false;
 
     for definition in document.directive_definitions.values() {

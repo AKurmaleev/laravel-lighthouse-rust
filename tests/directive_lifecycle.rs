@@ -42,6 +42,39 @@ fn tagged() -> Lighthouse {
 }
 
 #[test]
+fn hook_removed_registered_definition_returns_schema_error() {
+    for sdl in [
+        "type Query { value: Int @tag }",
+        "type Query { value: Int @tag @hide(env: [\"local\"]) alive: Int }",
+        "type Query { value: Int }",
+    ] {
+        let error = GraphQL::build(
+            Lighthouse::new()
+                .schema_sdl(sdl)
+                .directive(DirectiveExtension::metadata("directive @tag on FIELD_DEFINITION"))
+                .manipulate_ast(|event| {
+                    event.document.directive_definitions.shift_remove("tag");
+                    Ok(())
+                }),
+        )
+        .expect_err("removing a registered definition must return a schema error, not panic");
+        assert!(matches!(error, laravel_lighthouse::SchemaError::Definition(_)));
+        assert_eq!(error.to_string(), "No definition remains for registered directive @tag.");
+    }
+
+    let repaired = GraphQL::build(
+        Lighthouse::new()
+            .schema_sdl("type Query { value: Int @tag }")
+            .directive(DirectiveExtension::metadata("directive @tag(n: Int!) on FIELD_DEFINITION"))
+            .manipulate_ast(|event| {
+                event.document.directive_definitions.get_mut("tag").unwrap().args[0].default = Some(1.into());
+                Ok(())
+            }),
+    );
+    assert!(repaired.is_ok(), "{}", repaired.expect_err("checked repair result"));
+}
+
+#[test]
 fn hook_added_directive_constants_are_validated_on_final_ast() {
     let result = GraphQL::build(tagged().manipulate_ast(|event| {
         let mut replacement =
