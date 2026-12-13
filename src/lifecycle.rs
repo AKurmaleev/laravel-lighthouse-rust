@@ -123,6 +123,17 @@ type EndHook = Box<dyn for<'a> FnMut(EndExecution<'a>) -> BoxFuture<'a, Result<(
 ///
 /// Only the factory is shared. Each callback requires `Send`, not `Sync`, and receives exclusive
 /// invocation in stage order. See the [module contract](self) for errors, partial effects and cancellation.
+///
+/// # Why callbacks return boxed futures
+///
+/// The returned [`BoxFuture`] must be `Send` and may borrow the event for its lifetime. Although
+/// `AsyncFnMut` accepts async closures on stable Rust, `AsyncFnMut + Send` only makes the callback
+/// `Send`, not its returned future. Bounding that borrowed future requires the still-unstable
+/// [`AsyncFnMut::CallRefFuture`](https://doc.rust-lang.org/std/ops/trait.AsyncFnMut.html#associatedtype.CallRefFuture).
+/// These methods therefore retain explicit `Box::pin(async move { ... })` on the supported stable
+/// toolchains. Unlike [`crate::Lighthouse::resolver`], a single lifetime-independent `Fut: Send`
+/// would not preserve event borrowing. Clone captured handles before the async block when needed;
+/// the returned future cannot borrow the callback's captures.
 #[derive(Default)]
 pub struct ExecutionHooks {
     start: Vec<StartHook>,

@@ -63,6 +63,13 @@ checks and diagnostics are unchanged.
 HTTP batch member, gets fresh `lifecycle::ExecutionHooks`. Keep user/request state in these operation-owned
 callbacks, not the factory. Callbacks require `Send`, not `Sync`; their boxed futures may borrow event payloads.
 
+The four operation-hook registration methods intentionally take `Box::pin(async move { ... })`.
+On the supported stable toolchains, `AsyncFnMut + Send` does not guarantee a `Send` returned future;
+expressing that bound on its borrowed future requires the unstable
+[`CallRefFuture`](https://doc.rust-lang.org/std/ops/trait.AsyncFnMut.html#associatedtype.CallRefFuture) API.
+Unlike `resolver`, a single `Fut: Send` type would lose lifetime-varying event borrowing. Clone captured
+handles before constructing the async block when needed; futures cannot borrow callback captures.
+
 ```rust
 use laravel_lighthouse::{GraphQL, Lighthouse, SchemaError};
 use laravel_lighthouse::lifecycle::ExecutionHooks;
