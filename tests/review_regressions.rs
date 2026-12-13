@@ -57,6 +57,57 @@ fn interface_field_metadata_remains_supported() {
 }
 
 #[test]
+fn directive_argument_annotations_reject_unknown_directives() {
+    let definition = "directive @answer(value: Int @unknown) on FIELD_DEFINITION";
+    let mut outcomes = Vec::new();
+    for in_source in [false, true] {
+        let source = format!("{} type Query {{ foo: Int @answer }}", if in_source { definition } else { "" });
+        let result = GraphQL::build(Lighthouse::new().schema_sdl(source)
+            .directive(laravel_lighthouse::DirectiveExtension::resolver(definition, |_, _| async {
+                panic!("invalid declaration annotations must be rejected before callbacks")
+            })));
+        outcomes.push(match result {
+            Err(SchemaError::Definition(message)) => message.contains("No directive found for `unknown`") && message.contains("@answer(value:)"),
+            _ => false,
+        });
+    }
+    assert_eq!(outcomes, [true, true], "registration and source SDL must validate declaration-argument annotations");
+}
+
+#[test]
+fn directive_argument_annotations_enforce_semantic_contracts() {
+    for (annotations, mark, rejection) in [
+        ("@mark(amount: 1)", "directive @mark(amount: Int!) on OBJECT", Some("can not be used")),
+        ("@mark", "directive @mark(amount: Int!) on ARGUMENT_DEFINITION", Some("requires the argument `amount`")),
+        ("@mark(amount: \"bad\")", "directive @mark(amount: Int!) on ARGUMENT_DEFINITION", Some("invalid value")),
+        ("@mark(amount: 1) @mark(amount: 2)", "directive @mark(amount: Int!) on ARGUMENT_DEFINITION", Some("not repeatable")),
+        ("@mark(amount: 1, amount: 2)", "directive @mark(amount: Int!) on ARGUMENT_DEFINITION", Some("Duplicate argument [amount]")),
+        ("@mark(amount: 1)", "directive @mark(amount: Int!) on ARGUMENT_DEFINITION", None),
+        ("@mark @mark(amount: 2)", "directive @mark(amount: Int! = 1) repeatable on ARGUMENT_DEFINITION", None),
+    ] {
+        for in_source in [false, true] {
+            let definition = format!("directive @answer(value: Int {annotations}) on FIELD_DEFINITION");
+            let source = format!("{} type Query {{ foo: Int @answer }}", if in_source { definition.as_str() } else { "" });
+            let result = GraphQL::build(Lighthouse::new().schema_sdl(source)
+                .directive(laravel_lighthouse::DirectiveExtension::metadata(mark))
+                .directive(laravel_lighthouse::DirectiveExtension::resolver(definition, |_, _| async {
+                    panic!("declaration checks must not invoke callbacks")
+                })));
+            if let Some(message) = rejection {
+                let error = result.expect_err("invalid directive-argument annotations must fail build");
+                assert!(matches!(error, SchemaError::Definition(_)));
+                assert!(error.to_string().contains(message), "{in_source}: {annotations}: {error}");
+            } else {
+                let graphql = result.expect("valid explicit ARGUMENT_DEFINITION metadata must be retained");
+                let retained = &graphql.document().directive_definitions["answer"].args[0].directives;
+                assert_eq!(retained.len(), if annotations.contains("@mark @mark") { 2 } else { 1 });
+                assert_eq!(retained[0].name, "mark");
+            }
+        }
+    }
+}
+
+#[test]
 fn schema_annotations_are_not_silently_discarded() {
     for schema in [
         "schema @answer { query: Query }",

@@ -640,6 +640,10 @@ fn validate_document(document: &Document, stage: ValidationStage<'_>) -> Result<
                 )));
             }
 
+            check_repeated(arg.directives(), document)?;
+            for directive in arg.directives() {
+                check(directive, Location::Argument, &format!("[@{}({}:)]", definition.name, arg.name), document)?;
+            }
             if let Some(default) = &arg.default
                 && !valid_constant(document, &arg.ty, default)
             {
