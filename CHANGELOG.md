@@ -16,6 +16,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- AST hooks cannot admit source-authored or forged private Relay resolver markers; admission requires
+  an unchanged definition recorded by actual builtin generation outside the mutable schema document.
+- Visibility transforms validate directives on fields/arguments before discarding them, preserving source
+  errors without blocking hook repairs to surviving placeholders or missing references.
 - Complexity admission uses the request's authoritative parsed operation and selected-operation variable
   defaults, including requests without lifecycle hooks, before resolver effects.
 

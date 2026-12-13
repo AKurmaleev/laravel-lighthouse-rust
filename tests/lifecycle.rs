@@ -190,6 +190,106 @@ async fn ast_hook_preserves_generated_relay_node_fields() {
     );
 }
 
+// Native review regression: private resolver syntax is not proof of builtin generation.
+#[test]
+fn relay_private_marker_requires_builtin_generation() {
+    const AUTHORED: &str = "interface Node { id: ID! } type User implements Node { id: ID! } type Query { node(id: ID!): Node @lighthouseNodeField }";
+    const GENUINE: &str = "type Query { foo: Int } type User @node { id: ID! }";
+    let source = GraphQL::build(Lighthouse::new().schema_sdl(AUTHORED));
+    let noop = GraphQL::build(Lighthouse::new().schema_sdl(AUTHORED).manipulate_ast(|_| Ok(())));
+    let hidden = GraphQL::build(Lighthouse::new().schema_sdl("interface Node { id: ID! } type User implements Node { id: ID! } type Query { foo: Int node(id: ID!): Node @hide(env: [\"production\"]) @lighthouseNodeField }").manipulate_ast(|_| Ok(())));
+    let forged = GraphQL::build(
+        Lighthouse::new()
+            .schema_sdl("interface Node { id: ID! } type User implements Node { id: ID! } type Query { foo: Int }")
+            .manipulate_ast(|event| {
+                let fake = Document::parse(AUTHORED)?;
+                event
+                    .document
+                    .types
+                    .get_mut("Query")
+                    .unwrap()
+                    .fields_mut()
+                    .unwrap()
+                    .push(fake.types["Query"].fields()[0].clone());
+                Ok(())
+            }),
+    );
+    let altered_generated = GraphQL::build(Lighthouse::new().schema_sdl(GENUINE).manipulate_ast(|event| {
+        let node = event
+            .document
+            .types
+            .get_mut("Query")
+            .unwrap()
+            .fields_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|field| field.name == "node")
+            .unwrap();
+        node.args[0].default = Some("forged-default".into());
+        Ok(())
+    }));
+    let genuine = GraphQL::build(Lighthouse::new().schema_sdl(GENUINE).manipulate_ast(|_| Ok(())));
+    assert_eq!(
+        [
+            source.is_err(),
+            noop.is_err(),
+            hidden.is_err(),
+            forged.is_err(),
+            altered_generated.is_err(),
+            genuine.is_ok()
+        ],
+        [true, true, true, true, true, true],
+        "baseline source / no-op source / hidden source / hook-forged / altered generated / genuine generated"
+    );
+}
+
+// Native review regression: builtin removal must not erase source directive failures.
+#[test]
+fn ast_hooks_do_not_hide_invalid_discarded_directives() {
+    let cases = [
+        (
+            "type Query { foo: Int bad: Int @hide(env: [\"production\"]) @nope }",
+            "No directive found for `nope` on [Query.bad].",
+        ),
+        (
+            "type Query { foo: Int bad: Int @hide(env: [\"production\"], unexpected: true) }",
+            "The directive @hide on [Query.bad] has no argument `unexpected`.",
+        ),
+        (
+            "type Query { foo: Int bad: Int @hide(env: [\"production\"]) @field(resolver: \"Foo\", unexpected: true) }",
+            "The directive @field on [Query.bad] has no argument `unexpected`.",
+        ),
+        (
+            "type Query { foo: Int bad(value: Int @nope): Int @hide(env: [\"production\"]) }",
+            "No directive found for `nope` on [Query.bad(value:)].",
+        ),
+        (
+            "type Query { foo: Int bad: Int @show(env: [\"development\"]) @nope }",
+            "No directive found for `nope` on [Query.bad].",
+        ),
+    ];
+    let actual: Vec<_> = cases
+        .iter()
+        .map(|(sdl, _)| {
+            let source = GraphQL::build(Lighthouse::new().schema_sdl(*sdl))
+                .err()
+                .map(|error| error.to_string());
+            let hooked = GraphQL::build(Lighthouse::new().schema_sdl(*sdl).manipulate_ast(|_| Ok(())))
+                .err()
+                .map(|error| error.to_string());
+            (source, hooked)
+        })
+        .collect();
+    let expected: Vec<_> = cases
+        .iter()
+        .map(|(_, message)| (Some((*message).to_owned()), Some((*message).to_owned())))
+        .collect();
+    assert_eq!(
+        actual, expected,
+        "hidden unknown / invalid hide args / invalid field args / hidden argument / show-filtered unknown"
+    );
+}
+
 struct NoData;
 
 impl DataSource for NoData {

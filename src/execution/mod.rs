@@ -164,14 +164,15 @@ impl GraphQL {
             check_type_hooks(&document, &lighthouse)?;
             manipulate::manipulate(&mut document, &lighthouse.settings)?;
         } else {
-            manipulate::transform(&mut document, &lighthouse.settings)?;
+            directives::validate_reserved_source(&document)?;
+            let generated = manipulate::transform(&mut document, &lighthouse.settings)?;
             for hook in &lighthouse.ast_hooks {
                 hook(crate::lifecycle::ManipulateAST {
                     document: &mut document,
                 })?;
             }
             manipulate::check_references(&document)?;
-            directives::validate_manipulated(&document)?;
+            directives::validate_manipulated(&document, &generated)?;
             check_type_hooks(&document, &lighthouse)?;
         }
 

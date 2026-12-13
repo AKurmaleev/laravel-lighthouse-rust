@@ -3,7 +3,10 @@
 //! [`crate::Lighthouse::manipulate_ast`] runs once per schema build after built-in manipulation,
 //! before final reference/directive/type-hook checks and field planning. Callbacks can repair
 //! missing references; the final manipulated document must pass every schema check.
-//! SDL syntax must parse before callbacks can run. No callback runs against frozen plans.
+//! SDL syntax must parse before callbacks can run. Directives on builtin-discarded fields/arguments
+//! are checked before removal. Private resolver markers require an unchanged builtin-generated definition,
+//! recorded outside the callback's mutable AST; source-authored and hook-forged markers are rejected.
+//! Surviving placeholders remain repairable. No callback runs against frozen plans.
 //!
 //! [`crate::Lighthouse::lifecycle`] stores a `Send + Sync` factory, not request state. Each parsed
 //! operation creates fresh [`ExecutionHooks`], including each parseable HTTP batch member. All start

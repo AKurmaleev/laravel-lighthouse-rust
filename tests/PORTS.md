@@ -23,14 +23,18 @@ the real Laravel application/provider `/graphql` seam with isolated in-memory SQ
 
 ## Native controls owned by this slice
 
-These **16 additional tests** do not increase the PHP-method count:
+These **18 additional tests** do not increase the PHP-method count:
 
 - `ast_hooks_can_repair_missing_references` and `validates_final_references_and_preserves_no_hook_diagnostics`
   move from the retained aggregate's extensions test file into lifecycle ownership.
 - `validates_manipulated_ast_before_freezing_plans`, `ast_hooks_follow_builtin_manipulation`,
   `ast_hook_preserves_generated_relay_node_fields`: final references/directives/resolvers, generated pagination
-  and Relay fields; unchanged no-hook diagnostics. Only canonical generated `Query.node(id: ID!): Node` accepts
-  the private Relay marker during final validation; source validation still rejects it.
+  and Relay fields; unchanged no-hook diagnostics. Private marker admission requires an unchanged definition
+  recorded by actual builtin generation outside the mutable AST, not merely matching field syntax.
+- `relay_private_marker_requires_builtin_generation`: rejects canonical source-authored/no-op-hook,
+  hidden source, hook-forged and altered-generated private Relay bindings; retains genuine generation.
+- `ast_hooks_do_not_hide_invalid_discarded_directives`: exact baseline errors survive visibility removal
+  for unknown field/argument directives, invalid hide/field arguments and show-filtered fields.
 - `finalizes_ordinary_failures_without_hiding_primary_errors`: all four failure stages, exact primary/end
   message order/count, callback order, retained contributions and partial data mutations.
 - `parse_rejection_does_not_start_execution`, `complexity_rejection_finalizes_execution`,
@@ -69,6 +73,11 @@ characterizations once their required supporting APIs existed.
 The additional validation-finalization test initially used an incorrect engine-error spelling. That was a
 test-expectation setup failure, not production red; the exact released engine's `Unknown field` contract was
 then frozen and characterized without changing production code. No original frozen assertion was weakened.
+
+The two native review regressions above were frozen separately and each produced actual behavior red before
+its corresponding production fix, then passed unchanged. Existing repair/generation/lifecycle controls remain
+unchanged. Earlier qualification receipts describe their earlier heads, not the reviewed fixed candidate.
+These controls add no PHP method ports and require no engine or executable-directive extension changes.
 
 Exact commands, frozen test bytes, hashes, diagnostic/setup classifications, compiler identities and final
 qualification results are retained in the implementation handoff evidence. Passing a focused cycle is not a

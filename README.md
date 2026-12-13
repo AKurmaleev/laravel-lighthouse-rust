@@ -53,7 +53,11 @@ Lighthouse's default schema in [`graphql/schema.graphql`](graphql/schema.graphql
 `Lighthouse::manipulate_ast` receives a mutable `schema::Document` once per build, after built-in transforms
 and before final reference/directive/type-hook checks and field planning. Hooks run in registration order,
 can repair missing references, and must not block or perform I/O. Syntax and built-in transform errors still
-reject the build. Without hooks, existing source checks and diagnostics are unchanged.
+reject the build. Source checks also run before builtins discard hidden fields and their arguments, so a
+no-op hook cannot hide invalid directives. Surviving placeholders and missing references remain repairable.
+Private resolver markers cannot be authored in SDL or forged by hooks: final validation requires an unchanged
+definition recorded by actual builtin generation outside the mutable AST. Without hooks, existing source
+checks and diagnostics are unchanged.
 
 `Lighthouse::lifecycle` registers a shared `Send + Sync` factory; every parsed operation, including each valid
 HTTP batch member, gets fresh `lifecycle::ExecutionHooks`. Keep user/request state in these operation-owned
