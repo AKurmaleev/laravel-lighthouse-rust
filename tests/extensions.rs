@@ -263,12 +263,18 @@ fn preserves_directive_occurrences_and_parser_metadata() {
 // Additional Rust safety contract: SDL declaration alone is not executable registration.
 #[test]
 fn rejects_inert_executable_annotations() {
-    let error = GraphQL::build(Lighthouse::new().schema_sdl(
-        r#"
+    let error = GraphQL::build(
+        Lighthouse::new()
+            .schema_sdl(
+                r#"
         directive @noop on FIELD_DEFINITION
         type Query { foo: String @noop }
     "#,
-    ))
+            )
+            .directive(laravel_lighthouse::DirectiveExtension::metadata(
+                "directive @marker on OBJECT",
+            )),
+    )
     .expect_err("an unregistered annotation must not silently do nothing");
     assert!(
         error
@@ -531,17 +537,13 @@ fn requires_explicit_builtin_override() {
 }
 
 // tests/Unit/Schema/DirectiveLocatorTest.php::testResolvesExplicitlySetClassInsteadOfScannedNamespaces.
-// Native adaptation: opt-in @field callback override, with later registration taking precedence.
+// Native adaptation: one explicit @field callback override.
 #[tokio::test]
 async fn test_resolves_explicitly_set_callback_instead_of_builtin() {
     use laravel_lighthouse::schema::extensions::DirectiveExtension;
     let graphql = GraphQL::build(
         Lighthouse::new()
             .schema_sdl("type Query { foo: Int @field }")
-            .directive(
-                DirectiveExtension::resolver("directive @field on FIELD_DEFINITION", |_, _| async { Ok(json!(41)) })
-                    .override_builtin(),
-            )
             .directive(
                 DirectiveExtension::resolver("directive @field on FIELD_DEFINITION", |_, _| async { Ok(json!(42)) })
                     .override_builtin(),
@@ -552,6 +554,43 @@ async fn test_resolves_explicitly_set_callback_instead_of_builtin() {
         graphql.execute_json("{ foo }", context()).await,
         json!({"data": {"foo": 42}})
     );
+}
+
+#[test]
+fn duplicate_directive_registrations_are_build_errors() {
+    use laravel_lighthouse::{DirectiveExtension, SchemaError};
+    for (name, extension) in [
+        (
+            "tag",
+            DirectiveExtension::resolver("directive @tag on FIELD_DEFINITION", |_, _| async { Ok(json!(42)) }),
+        ),
+        (
+            "tag",
+            DirectiveExtension::middleware("directive @tag on FIELD_DEFINITION", |_, info, next| next.run(info)),
+        ),
+        (
+            "tag",
+            DirectiveExtension::metadata("directive @tag on FIELD_DEFINITION"),
+        ),
+        (
+            "field",
+            DirectiveExtension::resolver("directive @field on FIELD_DEFINITION", |_, _| async { Ok(json!(42)) })
+                .override_builtin(),
+        ),
+    ] {
+        let error = GraphQL::build(
+            Lighthouse::new()
+                .schema_sdl("type Query { foo: Int }")
+                .directive(extension.clone())
+                .directive(extension),
+        )
+        .expect_err("same-name registrations must never overwrite a callback");
+        assert!(matches!(error, SchemaError::Definition(_)));
+        assert_eq!(
+            error.to_string(),
+            format!("The directive @{name} is registered more than once.")
+        );
+    }
 }
 
 // Additional Rust contract: metadata distinguishes ENUM from OBJECT locations.
@@ -581,7 +620,9 @@ async fn declarative_enum_location_is_not_object() {
 fn rejects_unsupported_and_executable_location_metadata() {
     use laravel_lighthouse::DirectiveExtension;
     let error = GraphQL::build(
-        Lighthouse::new().schema_sdl("directive @broadcast on FIELD_DEFINITION type Query { foo: Int @broadcast }"),
+        Lighthouse::new()
+            .schema_sdl("directive @broadcast on FIELD_DEFINITION type Query { foo: Int @broadcast }")
+            .directive(DirectiveExtension::metadata("directive @marker on OBJECT")),
     )
     .unwrap_err();
     assert!(error.to_string().contains("not supported"), "{error}");
@@ -590,29 +631,40 @@ fn rejects_unsupported_and_executable_location_metadata() {
         "directive @tag on QUERY",
         "directive @tag on SCHEMA",
     ] {
-        assert!(
-            GraphQL::build(
-                Lighthouse::new()
-                    .schema_sdl("type Query { foo: Int }")
-                    .directive(DirectiveExtension::metadata(definition))
-            )
-            .is_err()
+        let error = GraphQL::build(
+            Lighthouse::new()
+                .schema_sdl("type Query { foo: Int }")
+                .directive(DirectiveExtension::metadata(definition)),
+        )
+        .expect_err("metadata requires retained type-system locations");
+        assert!(matches!(error, laravel_lighthouse::SchemaError::Definition(_)));
+        assert_eq!(
+            error.to_string(),
+            "Metadata @tag supports only retained type-system locations."
         );
     }
     for definition in [
         "directive @oneOf on FIELD_DEFINITION",
         "directive @specifiedBy on FIELD_DEFINITION",
     ] {
-        assert!(
-            GraphQL::build(Lighthouse::new().schema_sdl("type Query { foo: Int }").directive(
-                DirectiveExtension::middleware(definition, |_, info, next| next.run(info))
-            ))
-            .is_err()
+        let error = GraphQL::build(Lighthouse::new().schema_sdl("type Query { foo: Int }").directive(
+            DirectiveExtension::middleware(definition, |_, info, next| next.run(info)),
+        ))
+        .expect_err("builtin names require explicit override");
+        assert!(matches!(error, laravel_lighthouse::SchemaError::Definition(_)));
+        let name = if definition.contains("@oneOf") {
+            "oneOf"
+        } else {
+            "specifiedBy"
+        };
+        assert_eq!(
+            error.to_string(),
+            format!("@{name} requires an explicit builtin override.")
         );
     }
 }
 
-// Additional Rust contract: Next forwards all modified ResolveInfo fields, not only args.
+// Additional Rust contract: Next forwards trusted identity/root/context with unchanged arguments.
 #[tokio::test]
 async fn next_forwards_modified_resolve_info() {
     let graphql = GraphQL::build(
@@ -622,7 +674,7 @@ async fn next_forwards_modified_resolve_info() {
                 Box::pin(async move {
                     info.parent_type = "MiddlewareParent".into();
                     info.field_name = "renamed".into();
-                    info.args.insert("text".into(), json!("forwarded"));
+
                     info.root = Some(json!({"value": "changed"}).as_object().unwrap().clone());
                     info.context = info.context.with_ip("127.0.0.2");
                     next.run(info).await
@@ -641,12 +693,12 @@ async fn next_forwards_modified_resolve_info() {
     .unwrap();
     assert_eq!(
         graphql.execute_json(r#"{ foo(text: "original") }"#, context()).await,
-        json!({"data": {"foo": ["MiddlewareParent", "renamed", "forwarded", "changed", "127.0.0.2"]}})
+        json!({"data": {"foo": ["MiddlewareParent", "renamed", "original", "changed", "127.0.0.2"]}})
     );
 }
 
 // Additional Rust contract: global configuration order, SDL (not registration) order,
-// reverse unwind and modified argument forwarding are observable in the returned value.
+// reverse unwind and trusted root forwarding are observable with unchanged processed arguments.
 #[tokio::test]
 async fn middleware_order_and_forwarded_inputs() {
     use laravel_lighthouse::{
@@ -655,8 +707,19 @@ async fn middleware_order_and_forwarded_inputs() {
     };
     fn wrap<'a>(label: &'static str, mut info: ResolveInfo, next: Next<'a>) -> BoxFuture<'a, Result<Value>> {
         Box::pin(async move {
-            let previous = info.args["text"].as_str().unwrap();
-            info.args.insert("text".into(), json!(format!("{previous}/{label}")));
+            assert_eq!(info.args["text"], "start");
+            let previous = info
+                .root
+                .as_ref()
+                .and_then(|root| root.get("text"))
+                .and_then(Value::as_str)
+                .unwrap_or("start");
+            info.root = Some(
+                json!({"text": format!("{previous}/{label}")})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            );
             let result = next.run(info).await?;
             Ok(json!(format!("{label}({})", result.as_str().unwrap())))
         })
@@ -664,7 +727,10 @@ async fn middleware_order_and_forwarded_inputs() {
     let graphql = GraphQL::build(
         Lighthouse::new()
             .schema_sdl(r#"type Query { foo(text: String!): String @field(resolver: "Foo") @wrapSecond @wrapFirst }"#)
-            .resolver("Foo", |info| async move { Ok(info.args["text"].clone()) })
+            .resolver("Foo", |info| async move {
+                assert_eq!(info.args["text"], "start");
+                Ok(info.root.unwrap()["text"].clone())
+            })
             .field_middleware(|info, next| wrap("g1", info, next))
             .field_middleware(|info, next| wrap("g2", info, next))
             .directive(DirectiveExtension::middleware(

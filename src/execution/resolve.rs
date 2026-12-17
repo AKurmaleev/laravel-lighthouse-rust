@@ -156,6 +156,7 @@ pub(crate) async fn run(shared: &Shared, plan: &FieldPlan, call: Call<'_>) -> Re
         .await;
     }
 
+    let original_args = final_args.clone();
     let info = ResolveInfo {
         root: root.cloned(),
         args: final_args,
@@ -164,7 +165,12 @@ pub(crate) async fn run(shared: &Shared, plan: &FieldPlan, call: Call<'_>) -> Re
         field_name: plan.field.name.clone(),
     };
     let mut next = crate::schema::extensions::Next::new(move |info| {
-        Box::pin(async move { finish(shared, plan, call.loader, ResolvedCall::from(&info), builder, nested).await })
+        Box::pin(async move {
+            if info.args != original_args {
+                return Err(Error::client("Field middleware cannot change processed arguments."));
+            }
+            finish(shared, plan, call.loader, ResolvedCall::from(&info), builder, nested).await
+        })
     });
     for middleware in plan.middleware.iter().rev() {
         next = crate::schema::extensions::Next::new(move |info| middleware(info, next));

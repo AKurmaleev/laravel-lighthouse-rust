@@ -100,8 +100,9 @@ Panics propagate. Cancellation/drop does **not** await end callbacks or spawn a 
 resolver/callback effects are not rolled back; callers own deadlines, idempotency and recovery.
 
 See [`lifecycle` rustdoc](https://docs.rs/laravel-lighthouse/latest/laravel_lighthouse/lifecycle/) for event types
-and [`tests/PORTS.md`](tests/PORTS.md) for test provenance. This hook API adds no executable custom directives,
-directional scalar codecs, automatic document cache or subscription support. Existing field-result `@cache`,
+and [`tests/PORTS.md`](tests/PORTS.md) for test provenance. Executable custom directives use the separate
+[registration API](#executable-directives-and-field-middleware). Hooks add no directional scalar codecs,
+automatic document cache or subscription support. Existing field-result `@cache`,
 authorization and native mutation transaction ownership remain unchanged; Subscription roots are still rejected.
 
 ## Configuration
@@ -238,13 +239,13 @@ use laravel_lighthouse::{DirectiveExtension, GraphQL, Lighthouse};
 use serde_json::json;
 
 let graphql = GraphQL::build(Lighthouse::new()
-    .schema_sdl("type Query { answer: Int @answer @prefix }")
+    .schema_sdl("type Query { answer: Int @answer @trace }")
     .directive(DirectiveExtension::resolver(
         "directive @answer on FIELD_DEFINITION",
         |_, _| async { Ok(json!(42)) },
     ))
     .directive(DirectiveExtension::middleware(
-        "directive @prefix on FIELD_DEFINITION",
+        "directive @trace on FIELD_DEFINITION",
         |_, info, next| Box::pin(async move { next.run(info).await }),
     ))
     .field_middleware(|info, next| Box::pin(async move { next.run(info).await })))?;
@@ -255,33 +256,29 @@ Global wrappers enter in registration order, then field wrappers in SDL order; r
 Native guards, throttling, input coercion/validation/transforms and pre-resolution authorization run first.
 The continuation includes builtin resolution, attribute reads, field-result cache lookup, native mutation
 transactions, resolved authorization, result transforms and events. It can be consumed at most once, or dropped
-to short-circuit. Modified `ResolveInfo` is forwarded without repeating input processing or rebuilding captured
-native query/nested-mutation plans. Callbacks are trusted code, not a security sandbox: callbacks changing inputs
-or context after authorization own any additional checks. No synchronous lock is held by this chain across a callback.
+to short-circuit. Arguments are processed inputs: spread/rename/drop and nested-operation extraction have already
+run. Keep `info.args` unchanged. Changed terminal arguments return
+`Field middleware cannot change processed arguments.` before native cache/resolver/query/transaction effects.
+Trusted callbacks may forward a different root or context and own any additional checks; they are not a security
+sandbox. No synchronous lock is held by this chain across a callback.
 
 `DirectiveExtension::metadata` explicitly admits declarative-only annotations at retained type-system locations.
 Definitions must agree in descriptions, argument order/types/defaults, locations and parser-reported metadata.
-Later callbacks replace earlier same-name callbacks only when definitions agree. With directive registrations,
+Registration names must be unique, even with identical SDL. One matching source declaration plus one registration
+is valid; conflicting definitions fail. With directive registrations,
 invalid or unknown annotations, duplicate arguments/declarations, invalid defaults, wrong locations and unregistered
 executable annotations fail schema construction. Executable callbacks support only object `FIELD_DEFINITION` locations: resolver and middleware
 annotations on interface fields fail closed instead of silently doing nothing; explicit metadata remains supported there.
 Only a resolver for `@field` can explicitly opt into `.override_builtin()`. When a `DirectiveExtension` is registered,
 strict parsing rejects duplicate declarations/arguments and unsupported schema-definition/extension annotations.
-Without a directive registration, `Document::parse` and schema construction preserve the earlier parser behavior,
-including accepting `schema @link(...)` and duplicate declarations; global middleware alone does not enable strict parsing.
-Annotations on directive-declaration arguments follow `ARGUMENT_DEFINITION` location and required-argument rules.
-Without AST hooks, names/placement/admission are checked before builtin transforms. With AST hooks, reserved
-source markers and builtin-discarded fields remain checked, while surviving fields are validated after hooks,
-allowing repairs before plans freeze. Custom constants and defaults are checked against the final document,
-including generated input types and hook-added usages. Builtin visibility removal retains hidden-field/argument
-constants for the same final-type checks; it does not erase errors. Interface callback rejection is also rechecked
-after hooks. Registered definitions must remain present under their registered names; removal or identity changes
-return `SchemaError` rather than panicking. Final locations must still support the registered executable behavior:
-changing SDL metadata cannot turn an object-field callback into a type-level callback. After every AST hook,
-registration identity is restored from the configured registry, even if the hook replaces the entire `Document`.
-A replacement cannot erase semantic or retained-usage constant checks; valid replacement definitions and
-argument/default repairs remain allowed. Private Relay annotations still require unchanged builtin-generation
-provenance outside the mutable AST.
+Without a directive registration, schema construction preserves legacy declared-annotation behavior, including
+accepting `schema @link(...)`, duplicate declarations, missing directive-argument types and repeated locations.
+Global middleware alone does not enable strictness. Ordinary type references, undeclared unknown annotations
+and private generated Relay markers remain checked.
+With registrations, directive-declaration arguments follow normal argument rules. Final constants/defaults and
+locations validate after AST hooks, including generated inputs and builtin-hidden usages. Hooks may repair usages
+but cannot remove registered definitions or erase registered-name authority. Private Relay markers still require
+unchanged builtin-generation provenance.
 `GraphQL::document()` retains server annotations; exported client SDL intentionally omits them.
 Repeatability is not enforced: released async-graphql-parser 7.2.1 reports `is_repeatable = true` even without the keyword.
 `DirectiveDefinition::repeatable` retains that raw flag, not a corrected contract. No second lexer is used; see the
@@ -291,11 +288,12 @@ or boxing a `Next`; custom resolver callbacks still receive their usual owned `R
 
 Callbacks run only when their futures are polled and are awaited in the operation. Panics propagate; cancellation
 drops owned work rather than running an asynchronous finalizer. A later callback error or cancellation does not
-roll back completed native transactions or external effects; retry/idempotency and recovery belong to the host.
+roll back completed input-stage, native transaction or callback/external effects. Argument rejection prevents
+only downstream continuation effects, not effects already performed. Retry/idempotency and recovery belong to the host.
 Directives compose with the lifecycle-hook API already accepted in main; this directive delta adds no
 scalar codec, document cache, subscription or transport. Existing `@cache`
 is field-result caching, not query-document/validation caching. See [tests/PORTS.md](tests/PORTS.md) for focused
-original-test provenance, native controls, exclusions and validation boundaries.
+PHP-to-Rust test mapping.
 
 ## Testing
 
@@ -435,9 +433,9 @@ header. `@node` adds the Relay `Node` interface and `Query.node(id:)`, and `@glo
 
 ## Coverage
 
-The builtin directive inventory is defined in `src/schema/directives.rs`. `@namespace` does not apply to Rust.
-`@async`, `@bind`, `@broadcast`, `@feature` and `@subscription` remain unsupported; schemas using them fail to build.
-The focused test adaptations below are not a percentage of Lighthouse or proof of complete PHP compatibility.
+Lighthouse's directive reference lists 98 directives (93 plus the five `@can*` variants). `@namespace` does not
+apply to Rust. Of the other 97, 92 are implemented (95%). Not implemented: `@async`, `@bind`, `@broadcast`,
+`@feature` and `@subscription`; a schema that uses one fails to build with a message naming it.
 
 | Feature | Status |
 | --- | --- |
@@ -464,8 +462,10 @@ The focused test adaptations below are not a percentage of Lighthouse or proof o
 | PHP directive classes, code generators, IDE helper | not implemented |
 | Schema cache | not applicable: the schema is built once per process |
 
-Original PHP tests are consulted as selected contract oracles, not executed as a PHP suite; native adaptations
-and additional controls are listed separately in `tests/PORTS.md`.
+Counting directives and the features above together, about 91% of Lighthouse's applicable surface is covered (106 of 117 items).
+
+These inherited inventory counts are not a fresh measurement of this extension API or PHP-suite parity.
+Selected PHP-to-Rust adaptations are listed in `tests/PORTS.md`.
 
 ## Continuous integration
 

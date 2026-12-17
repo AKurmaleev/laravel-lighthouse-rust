@@ -28,8 +28,9 @@ use std::sync::Arc;
 
 /// The remainder of field resolution. Ownership prevents calling it twice.
 ///
-/// Inputs have already passed native processing and authorization; trusted callbacks
-/// changing them own any additional checks. Errors/cancellation do not roll back effects.
+/// Arguments have already passed native processing and authorization and must remain unchanged.
+/// Trusted callbacks may forward a different root or context and own any additional checks.
+/// Errors/cancellation do not roll back completed input processing or callback/external effects.
 ///
 /// ```compile_fail,E0382
 /// use laravel_lighthouse::{Next, ResolveInfo};
@@ -51,7 +52,11 @@ impl<'a> Next<'a> {
         Self { run: Box::new(run) }
     }
 
-    /// Continue once with original or modified processed inputs.
+    /// Continue once, preserving the original processed arguments.
+    ///
+    /// If terminal `info.args` differs, resolution returns a client-safe error before native
+    /// cache/resolver/query/transaction work. Root and context remain trusted forwardable inputs.
+    /// This check does not undo input-stage or middleware effects already performed.
     pub fn run(self, info: ResolveInfo) -> BoxFuture<'a, Result<Json>> {
         (self.run)(info)
     }
@@ -180,6 +185,11 @@ pub(crate) fn prepare(document: &mut Document, lighthouse: &mut Lighthouse) -> s
                     "Only the @field resolver supports builtin replacement.",
                 ));
             }
+        }
+        if document.registered_directives.contains(&name) {
+            return Err(SchemaError::definition(format!(
+                "The directive @{name} is registered more than once."
+            )));
         }
         validate_locations(&name, &definition, &extension.behavior)?;
         if let Some(existing) = document.directive_definitions.get(&name) {

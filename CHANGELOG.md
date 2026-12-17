@@ -14,7 +14,6 @@ All notable changes to this project are documented here. The format follows
   `Lighthouse::lifecycle`. Ordinary errors preserve primary failures and attempt every end callback;
   cancellation drops state without asynchronous finalization or rollback guarantees.
 
-
 - Native executable directive registrations (`DirectiveExtension::resolver` and `middleware`), explicit
   metadata-only annotations, global field middleware, and a consuming `Next` continuation.
 - Retained directive definitions/descriptions/arguments/defaults/locations and parser-reported metadata, with
@@ -23,14 +22,15 @@ All notable changes to this project are documented here. The format follows
   without registrations retain the previous parsing behavior. Only explicit `@field` resolver replacement is supported
   for builtin overrides. Repeatability enforcement is deferred until the released parser preserves the keyword;
   `tests/upstream/` contains the failing 7.2.1 parser contract reproducer, without a handwritten SDL lexer.
+- Registered directives validate final constants, defaults, locations and retained hidden usages after AST hooks,
+  preserving registration authority even when hooks replace the document. Executable interface-field annotations
+  fail closed; explicit metadata remains supported. Duplicate registration names are build errors, including identical SDL.
+- Middleware runs after native guards/input processing/pre-authorization and preserves processed arguments.
+  Changing terminal arguments returns a client-safe error before native continuation effects. Root/context forwarding
+  remains trusted. Empty chains retain the borrowed native path; native CRUD and transaction ownership is unchanged.
+  Errors/cancellation do not roll back completed input-stage, native or callback/external effects.
 - Focused PHP-contract adaptations and native middleware, ownership, error, provider HTTP and parser regressions;
-  exact provenance and exclusions are recorded in `tests/PORTS.md`.
-
-### Changed
-
-- Wrappers run after native guards/input processing/pre-authorization, including for builtin resolvers,
-  attributes and field-result cache hits. Native CRUD and transaction ownership is unchanged. Errors and
-  cancellation do not roll back completed native or callback effects.
+  the PHP-to-Rust mapping is recorded in `tests/PORTS.md`.
 
 ### Fixed
 
@@ -40,25 +40,6 @@ All notable changes to this project are documented here. The format follows
   errors without blocking hook repairs to surviving placeholders or missing references.
 - Complexity admission uses the request's authoritative parsed operation and selected-operation variable
   defaults, including requests without lifecycle hooks, before resolver effects.
-- Preserve the native borrowed-input execution path when planned middleware is empty, avoiding middleware-only
-  `ResolveInfo` construction and boxed `Next` allocation without changing native guards, CRUD or transactions.
-
-- Reject executable custom resolver/middleware annotations on interface fields without adding inheritance;
-  explicitly registered metadata remains supported.
-- Validate annotations on directive-definition arguments with the same semantic rules as
-  other argument definitions, preserving pre-map duplicate rejection.
-- Validate custom directive constants/defaults after builtin input types are generated, without weakening
-  early annotation admission or treating private generated annotations as valid source SDL.
-- Retain original custom annotation usages through visibility transforms, so `@hide`/`@show` cannot erase
-  invalid constants on fields or their arguments; resolve those constants against final generated input types.
-- Validate hook-added directive constants and interface callbacks after AST manipulation, while allowing repairs
-  to surviving usages. Builtins transform once; only builtin-discarded fields are retained for hidden-constant checks.
-- Return a schema-definition error when AST hooks remove or rename registered directive definitions, including
-  checks for discarded-field constants, instead of indexing missing mutable metadata.
-- Revalidate final directive locations against registered executable behavior, preventing hook-mutated metadata
-  from admitting inert type-level resolver/middleware callbacks while retaining valid metadata/default repairs.
-- Restore registration identity from the configured registry after every AST hook, including whole-document
-  replacement, so final semantic and retained hidden-usage constant checks cannot lose their registration authority.
 
 
 ## [0.3.0] - 2026-12-09

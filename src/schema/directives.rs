@@ -465,7 +465,9 @@ fn check_with_location(
         }
         return Ok(());
     }
-    if matches!(directive.name.as_str(), "specifiedBy" | "oneOf") {
+    if matches!(directive.name.as_str(), "specifiedBy" | "oneOf")
+        || (document.registered_directives.is_empty() && document.declared_directives.contains(&directive.name))
+    {
         return Ok(());
     }
 
@@ -519,6 +521,9 @@ fn check_with_location(
 
 // Resolve constants against final input types without admitting private annotations through this check.
 pub(crate) fn validate_constants(document: &Document) -> Result<(), SchemaError> {
+    if document.registered_directives.is_empty() {
+        return Ok(());
+    }
     for definition in document.directive_definitions.values() {
         for arg in &definition.args {
             if let Some(default) = &arg.default
@@ -701,34 +706,36 @@ fn validate_document(document: &Document, stage: ValidationStage<'_>) -> Result<
     }
     let mut relay_node_seen = false;
 
-    for definition in document.directive_definitions.values() {
-        let mut names = std::collections::HashSet::new();
-        let mut locations = Vec::new();
-        for location in &definition.locations {
-            if locations.contains(location) {
-                return Err(SchemaError::definition(format!(
-                    "A location of @{} is defined more than once.",
-                    definition.name
-                )));
+    if !document.registered_directives.is_empty() {
+        for definition in document.directive_definitions.values() {
+            let mut names = std::collections::HashSet::new();
+            let mut locations = Vec::new();
+            for location in &definition.locations {
+                if locations.contains(location) {
+                    return Err(SchemaError::definition(format!(
+                        "A location of @{} is defined more than once.",
+                        definition.name
+                    )));
+                }
+                locations.push(*location);
             }
-            locations.push(*location);
-        }
-        for arg in &definition.args {
-            if !names.insert(&arg.name) {
-                return Err(SchemaError::definition(format!(
-                    "The argument @{}({}:) is defined more than once.",
-                    definition.name, arg.name
-                )));
-            }
+            for arg in &definition.args {
+                if !names.insert(&arg.name) {
+                    return Err(SchemaError::definition(format!(
+                        "The argument @{}({}:) is defined more than once.",
+                        definition.name, arg.name
+                    )));
+                }
 
-            for directive in arg.directives() {
-                check(
-                    directive,
-                    Location::Argument,
-                    &format!("[@{}({}:)]", definition.name, arg.name),
-                    document,
-                    stage,
-                )?;
+                for directive in arg.directives() {
+                    check(
+                        directive,
+                        Location::Argument,
+                        &format!("[@{}({}:)]", definition.name, arg.name),
+                        document,
+                        stage,
+                    )?;
+                }
             }
         }
     }

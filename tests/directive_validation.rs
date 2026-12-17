@@ -1,4 +1,4 @@
-//! Additional native directive regressions; not PHP method ports.
+//! Directive admission, constant validation and native ownership contracts.
 use futures_util::future::BoxFuture;
 use laravel_lighthouse::query::{Aggregate, QuerySpec};
 use laravel_lighthouse::{
@@ -28,7 +28,7 @@ fn visibility_does_not_discard_invalid_custom_directive_constants() {
                 ));
             lighthouse.settings_mut().environment = "production".to_owned();
             let result = GraphQL::build(lighthouse);
-            eprintln!("{visibility}, on_argument={on_argument}: {result:?}");
+
             outcomes.push(match result {
                 Err(SchemaError::Definition(message)) => {
                     message.contains("@tag")
@@ -348,9 +348,11 @@ fn schema_annotations_are_not_silently_discarded() {
                     |_, _| async { panic!("invalid schema annotation must never execute") },
                 )),
         );
-        assert!(
-            matches!(result, Err(SchemaError::Definition(_))),
-            "schema annotation was discarded: {schema}"
+        let error = result.expect_err("schema annotation must not be discarded");
+        assert!(matches!(error, SchemaError::Definition(_)));
+        assert_eq!(
+            error.to_string(),
+            "Schema-definition annotations are not supported; they cannot be discarded as inert metadata."
         );
     }
     GraphQL::build(
@@ -383,10 +385,10 @@ fn duplicate_directive_use_arguments_are_rejected_before_map_conversion() {
                     "directive @mark(amount: Int) on INPUT_FIELD_DEFINITION",
                 )),
         );
-        assert!(
-            matches!(result, Err(SchemaError::Definition(_))),
-            "duplicate use argument lost: {sdl}"
-        );
+        let error = result.expect_err("duplicate use argument must not be lost");
+        assert!(matches!(error, SchemaError::Definition(_)));
+        let name = if sdl.starts_with("input") { "mark" } else { "answer" };
+        assert_eq!(error.to_string(), format!("Duplicate argument [amount] on @{name}."));
         assert_eq!(callbacks.load(Ordering::SeqCst), 0);
     }
 }
