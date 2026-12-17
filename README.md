@@ -467,6 +467,37 @@ The focused test adaptations below are not a percentage of Lighthouse or proof o
 Original PHP tests are consulted as selected contract oracles, not executed as a PHP suite; native adaptations
 and additional controls are listed separately in `tests/PORTS.md`.
 
+## Continuous integration
+
+[CI](.github/workflows/ci.yml) runs on pull requests, pushes to `main` and manual dispatches.
+Four Ubuntu jobs check, lint and test the core (`--no-default-features`) and default features on Rust
+1.99.0 (MSRV) and stable. Stable also checks formatting and runs normal package verification. Two
+additional stable jobs compile the PostgreSQL and MySQL adapters; they do not run those databases.
+
+The repository tracks Cargo-generated `Cargo.lock` for reproducible contributor and CI builds.
+Update it with dependency changes and review the resulting graph; it does not pin downstream users.
+To repeat CI locally, select Rust 1.99.0 or stable and run from the repository root:
+
+```sh
+cargo fmt --all --check
+cargo check --locked --workspace --all-targets
+cargo clippy --locked --workspace --all-targets -- -D warnings -D clippy::let_underscore_must_use -D clippy::unused_result_ok
+cargo test --locked --workspace --no-fail-fast
+```
+
+Repeat check, Clippy and tests with `--no-default-features`. Clippy denies all warnings and explicitly
+enables the two opt-in error-discard checks. Tests use the default parallel harness. On stable, also run:
+
+```sh
+cargo check --locked --no-default-features --features laravel,postgres --lib
+cargo check --locked --no-default-features --features laravel,mysql --lib
+cargo package --locked
+```
+
+Packaging includes Cargo's pristine-source build verification; it does not publish the crate. CI uses
+read-only repository contents access, no persisted checkout credentials, and each hosted job's default
+target directory. GitHub owns hosted-runner disposal.
+
 ## OzSuite packages
 
 OzSuite is a family of open-source packages for Laravel Rust, maintained by Özkan Özcan. The full, up-to-date list lives at [ozkanozcan/laravel-rust-packages](https://github.com/ozkanozcan/laravel-rust-packages).
