@@ -14,6 +14,24 @@ All notable changes to this project are documented here. The format follows
   `Lighthouse::lifecycle`. Ordinary errors preserve primary failures and attempt every end callback;
   cancellation drops state without asynchronous finalization or rollback guarantees.
 
+- Native executable directive registrations (`DirectiveExtension::resolver` and `middleware`), explicit
+  metadata-only annotations, global field middleware, and a consuming `Next` continuation.
+- Retained directive definitions/descriptions/arguments/defaults/locations and parser-reported metadata, with
+  build-time validation and fail-closed rejection of inert executable annotations. Registering a `DirectiveExtension`
+  opts into strict parsing of duplicate arguments/declarations and unsupported schema annotations; applications
+  without registrations retain the previous parsing behavior. Only explicit `@field` resolver replacement is supported
+  for builtin overrides. Repeatability enforcement is deferred until the released parser preserves the keyword;
+  `tests/upstream/` contains the failing 7.2.1 parser contract reproducer, without a handwritten SDL lexer.
+- Registered directives validate final constants, defaults, locations and retained hidden usages after AST hooks,
+  preserving registration authority even when hooks replace the document. Executable interface-field annotations
+  fail closed; explicit metadata remains supported. Duplicate registration names are build errors, including identical SDL.
+- Middleware runs after native guards/input processing/pre-authorization and preserves processed arguments.
+  Changing terminal arguments returns a client-safe error before native continuation effects. Root/context forwarding
+  remains trusted. Empty chains retain the borrowed native path; native CRUD and transaction ownership is unchanged.
+  Errors/cancellation do not roll back completed input-stage, native or callback/external effects.
+- Focused PHP-contract adaptations and native middleware, ownership, error, provider HTTP and parser regressions;
+  the PHP-to-Rust mapping is recorded in `tests/PORTS.md`.
+
 ### Fixed
 
 - AST hooks cannot admit source-authored or forged private Relay resolver markers; admission requires
@@ -22,6 +40,7 @@ All notable changes to this project are documented here. The format follows
   errors without blocking hook repairs to surviving placeholders or missing references.
 - Complexity admission uses the request's authoritative parsed operation and selected-operation variable
   defaults, including requests without lifecycle hooks, before resolver effects.
+
 
 ## [0.3.0] - 2026-12-09
 
