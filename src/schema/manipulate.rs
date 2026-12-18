@@ -137,6 +137,11 @@ fn apply_pagination(document: &mut Document, settings: &Settings) -> Result<(), 
                 (directive.clone(), Some(PaginationKind::Paginator))
             } else if let Some(directive) = field.directive("hasMany").or_else(|| field.directive("belongsToMany")) {
                 (directive.clone(), None)
+            } else if let Some(directive) = field
+                .directive("morphMany")
+                .filter(|directive| directive.string("type") == Some("PAGINATOR"))
+            {
+                (directive.clone(), None)
             } else {
                 continue;
             };

@@ -5,6 +5,13 @@ nuwave/lighthouse v6.72.5 (574cdcfe20331cb8bb8c3a82288a3d78f9656561); see tests/
 methods, assertions and adaptation limits. The where-conditions handler test in tests/core.rs is adapted from
 nuwave/lighthouse v6.77.1 (66fcd2d85abd64891ffed227ab884c2ce174ed7f),
 WhereConditionsDirectiveTest.php::testHandler and valueTwiceHandler. Adapted test portions retain the original notice.
+
+The partial morph-many PAGINATOR test contract is adapted from nuwave/lighthouse v6.77.1
+(66fcd2d85abd64891ffed227ab884c2ce174ed7f),
+tests/Integration/Schema/Directives/MorphManyDirectiveTest.php::testQueryMorphManyPaginator.
+Its scope and native Rust additions are recorded separately in tests/PORTS.md; this is not full PHP parity.
+The upstream copyright and MIT license below also apply to that adapted contract.
+
 The schema in graphql/schema.graphql is Lighthouse's default schema. The original is licensed under the MIT License:
 
 
