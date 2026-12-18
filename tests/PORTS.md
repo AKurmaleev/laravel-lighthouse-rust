@@ -24,6 +24,17 @@ The where-conditions handler adaptation uses **nuwave/lighthouse v6.77.1**, comm
 | `tests/Unit/Schema/DirectiveLocatorTest.php::testThrowsIfDirectiveNameCanNotBeResolved` | `extensions.rs::test_throws_if_directive_name_cannot_be_resolved` | Unknown foobar yields native SchemaError, not PHP exception identity. |
 | `tests/Unit/Schema/DirectiveLocatorTest.php::testThrowsExceptionWhenMultipleFieldResolverDirectives` | `extensions.rs::test_throws_when_multiple_field_resolver_directives` | Rejects custom/custom and custom/builtin resolver combinations; PHP fixture uses hasMany/belongsTo. |
 
+## Implicit where-has relation naming
+
+Oracle: **nuwave/lighthouse v6.77.1**, commit **`66fcd2d85abd64891ffed227ab884c2ce174ed7f`**.
+`src/WhereConditions/WhereHasConditionsDirective.php::relationName` uses
+`lcfirst(Str::after(nodeName, 'has'))`: the first case-sensitive occurrence anywhere, not just a prefix.
+`tests/Integration/WhereConditions/WhereHasConditionsDirectiveTest.php::testWithoutRelationName` is partially
+adapted to `advanced.rs::where_has_conditions_infers_relation_from_has_argument`: public GraphQL/SQLite
+filtering maps `hasCompany` to `company`, with native table/key mapping and nonmatching parent fixtures.
+This test does not cover every naming edge case or establish full PHP parity. Existing explicit-relation
+coverage remains separate. PHP was consulted, not executed; [NOTICE](../NOTICE) preserves MIT attribution.
+
 ## Explicit morph-many paginator
 
 Public PHP oracle: **nuwave/lighthouse v6.77.1**, commit **`66fcd2d85abd64891ffed227ab884c2ce174ed7f`**,

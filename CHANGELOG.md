@@ -12,6 +12,23 @@ All notable changes to this project are documented here. The format follows
   morph-type constraints for data and totals. Plain lists are unchanged; morph `SIMPLE`/`CONNECTION`
   pagination and batched paginated reads are not added. Defaults and limits retain Rust semantics.
 
+## [0.6.0] - 2026-12-18
+
+### Changed
+
+- Breaking: `@whereHasConditions` without `relation:` now infers the relation from the argument name the way PHP
+  Lighthouse does: `hasCompany` selects `company` (the text after the first case-sensitive `has`, with its first
+  character lowercased). Before, the argument name was used as it is. A schema that relied on that must set
+  `relation:` explicitly, for example `relation: "hasCompany"`. An explicit `relation:` is unchanged.
+
+## [0.5.0] - 2026-12-18
+
+### Changed
+
+- Requires Laravel Rust 0.4 (`laravel-rust = "0.4"`). Laravel Rust 0.4 passes `&mut Request` to
+  `RequestGuard::user`, so `LighthouseServer::context` now takes `&mut Request`. Applications on Laravel Rust 0.3
+  stay on laravel-lighthouse 0.4.
+
 ## [0.4.0] - 2026-12-18
 
 ### Added

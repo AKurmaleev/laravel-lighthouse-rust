@@ -776,7 +776,17 @@ pub(crate) fn builder_args(
                 }
                 "whereHasConditions" => {
                     if !value.is_null() {
-                        let relation = directive.string("relation").unwrap_or(&def.name).to_owned();
+                        let relation = directive.string("relation").map_or_else(
+                            || {
+                                let name = def.name.split_once("has").map_or(def.name.as_str(), |(_, name)| name);
+                                let mut relation = name.to_owned();
+                                if let Some(first) = relation.get_mut(..1) {
+                                    first.make_ascii_lowercase();
+                                }
+                                relation
+                            },
+                            str::to_owned,
+                        );
                         out.where_conditions.push(WhereConditions::BuiltIn {
                             value: value.clone(),
                             relation: Some(relation),
