@@ -4,6 +4,15 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project follows
 [Semantic Versioning](https://semver.org/) (0.x releases may change the API between minor versions).
 
+## [Unreleased]
+
+### Added
+
+- `@morphMany` accepts `type: PAGINATOR`, `SIMPLE` or `CONNECTION` with `defaultCount` and `maxCount`, like
+  `@hasMany`. Before, the argument was ignored and the field stayed a plain list. The page and its totals are
+  limited to the parent's key and morph type. Any other `type` value is rejected when the schema is built.
+  Without `type` the field is unchanged.
+
 ## [0.6.0] - 2026-12-18
 
 ### Changed

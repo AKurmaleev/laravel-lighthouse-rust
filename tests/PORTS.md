@@ -35,6 +35,21 @@ filtering maps `hasCompany` to `company`, with native table/key mapping and nonm
 This test does not cover every naming edge case or establish full PHP parity. Existing explicit-relation
 coverage remains separate. PHP was consulted, not executed; [NOTICE](../NOTICE) preserves MIT attribution.
 
+## Explicit morph-many paginator
+
+Public PHP oracle: **nuwave/lighthouse v6.77.1**, commit **`66fcd2d85abd64891ffed227ab884c2ce174ed7f`**,
+[`tests/Integration/Schema/Directives/MorphManyDirectiveTest.php::testQueryMorphManyPaginator`](https://github.com/nuwave/lighthouse/blob/66fcd2d85abd64891ffed227ab884c2ce174ed7f/tests/Integration/Schema/Directives/MorphManyDirectiveTest.php).
+Partial adaptation: `relations.rs::explicit_morph_many_paginator_keeps_parent_and_type_scope` exercises the
+public GraphQL HTTP seam with SQLite and registered models. It adapts only the PAGINATOR envelope, adding
+ordered second-page data/total assertions and same-key/different-type plus unrelated-parent fixtures.
+The PHP method's SIMPLE branch is not ported. PHP was consulted, not executed.
+`relations.rs::morph_many_simple_and_connection_pagination_keep_parent_and_type_scope` is a native test of the
+SIMPLE and CONNECTION envelopes with the same fixtures.
+Partial native controls in `relations.rs::morph_many_paginator_defaults_and_limits_follow_directive_then_config`
+cover directive/config defaults and limits, null fallback, negative amounts and the named `Comment.visible`
+scope on data and totals. These are Rust controls, not PHP ports or full PHP parity; `first: 0` is not
+covered by this durable test. See [NOTICE](../NOTICE) for the preserved upstream copyright and MIT license.
+
 ## Native handler characterization (not PHP ports)
 
 - `core.rs::where_conditions_rejects_unknown_handler_at_schema_build`,

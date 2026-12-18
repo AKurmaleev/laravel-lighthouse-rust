@@ -411,6 +411,14 @@ Lighthouse: `connect`, `create`, `update`, `upsert`, `disconnect` and `delete` o
 `upsert`, `delete`, `connect` and `disconnect` on `hasOne`, `hasMany` and the morph relations; and `connect`, `sync`,
 `syncWithoutDetaching`, `disconnect`, `create`, `update`, `upsert` and `delete` on the many-to-many relations.
 
+### Paginated morph-many relations
+
+`@morphMany` takes the same `type`, `defaultCount` and `maxCount` arguments as `@hasMany`:
+`comments: [Comment!]! @morphMany(type: PAGINATOR)` returns a `CommentPaginator`, `SIMPLE` a
+`CommentSimplePaginator` and `CONNECTION` a `CommentConnection`. The page and its totals are limited to the
+parent's key and morph type. Without `type` the field stays a plain list, and any other value is rejected when
+the schema is built. Paginated relations are read per parent, not batched.
+
 ## Custom where conditions
 
 Without `relation:`, `@whereHasConditions` infers `company` from an argument named `hasCompany`.
