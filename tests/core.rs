@@ -529,6 +529,10 @@ fn rejects_invalid_schemas_with_clear_messages() {
     assert!(build_error("type Query { a: Missing }").contains("[Missing]"));
     assert!(build_error("type Query { a: String @eq }").contains("needs a `key`"));
     assert!(
+        build_error("type Query { a: A } type A { b: [A!]! @morphMany(type: BOGUS) }")
+            .contains("The pagination type [BOGUS] of @morphMany is not one of PAGINATOR, SIMPLE or CONNECTION.")
+    );
+    assert!(
         build_error("type Query { a(x: Int @rules(apply: [\"what\"])): String }").contains("[what] is not supported")
     );
     assert!(

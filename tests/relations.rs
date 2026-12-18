@@ -285,3 +285,54 @@ async fn morph_many_paginator_defaults_and_limits_follow_directive_then_config()
         .assert_graphql_error_message(message);
     }
 }
+
+#[laravel::test]
+async fn morph_many_simple_and_connection_pagination_keep_parent_and_type_scope() {
+    let lighthouse = common::lighthouse().schema_sdl(
+        r#"
+        type Query { post(id: ID! @eq): Post @find }
+        type Post {
+            id: ID!
+            simple: [Comment!]! @morphMany(type: SIMPLE, morphName: "commentable") @orderBy(column: "id", direction: DESC)
+            connection: [Comment!]! @morphMany(type: CONNECTION, morphName: "commentable") @orderBy(column: "id", direction: DESC)
+        }
+        type Comment { id: ID! }
+        "#,
+    );
+    let app = common::app_from(common::configure_with(
+        laravel_lighthouse::LighthouseServiceProvider::new(lighthouse).model::<common::Post>(),
+    ))
+    .await;
+    app.scope(async || {
+        db::table("comments")
+            .insert([
+                laravel::db::values! { id: 3, body: "Second", commentable_id: 1, commentable_type: "post" },
+                laravel::db::values! { id: 4, body: "Third", commentable_id: 1, commentable_type: "post" },
+                laravel::db::values! { id: 5, body: "Same key, other type", commentable_id: 1, commentable_type: "user" },
+                laravel::db::values! { id: 6, body: "Other parent", commentable_id: 3, commentable_type: "post" },
+            ])
+            .await?;
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+    .expect("the morph pagination fixtures should be inserted");
+
+    app.graphql(
+        "{ post(id: 1) {
+            simple(first: 2, page: 2) { data { id } paginatorInfo { currentPage hasMorePages } }
+            connection(first: 2) { edges { node { id } } pageInfo { total hasNextPage } }
+        } }",
+    )
+    .await
+    .assert_graphql_ok()
+    .assert_json_path(
+        "data.post",
+        json!({
+            "simple": { "data": [{ "id": "1" }], "paginatorInfo": { "currentPage": 2, "hasMorePages": false } },
+            "connection": {
+                "edges": [{ "node": { "id": "4" } }, { "node": { "id": "3" } }],
+                "pageInfo": { "total": 3, "hasNextPage": true }
+            }
+        }),
+    );
+}

@@ -411,20 +411,13 @@ Lighthouse: `connect`, `create`, `update`, `upsert`, `disconnect` and `delete` o
 `upsert`, `delete`, `connect` and `disconnect` on `hasOne`, `hasMany` and the morph relations; and `connect`, `sync`,
 `syncWithoutDetaching`, `disconnect`, `create`, `update`, `upsert` and `delete` on the many-to-many relations.
 
-### Explicit morph-many pagination
+### Paginated morph-many relations
 
-Declare `remarks: [Comment!]! @morphMany(type: PAGINATOR, morphName: "commentable")` on `Post` to
-expose `remarks(first: 1, page: 2) { data { id } paginatorInfo { total currentPage lastPage } }`.
-The generated field returns `CommentPaginator`. Here `morphName` selects the column prefix for
-`commentable_id` and `commentable_type`. Provider model registration can supply table/key metadata and
-the discriminator; `Lighthouse::morph_map("Post", "post")` only maps the stored discriminator, not table/key
-metadata. Both parent key and morph type constrain the page and total.
-
-Without `type`, `@morphMany` remains a plain list. Only explicit `PAGINATOR` is supported here;
-this does not add morph `SIMPLE` or `CONNECTION` pagination. Paginated reads run per parent, not batched.
-Defaults and limits follow the existing Rust paginator (`defaultCount`, `maxCount` and pagination settings),
-not automatic PHP parity: `first: 0` returns empty data with a total, and explicit null directive limits
-fall back to settings rather than disabling them. Add deterministic ordering when paging.
+`@morphMany` takes the same `type`, `defaultCount` and `maxCount` arguments as `@hasMany`:
+`comments: [Comment!]! @morphMany(type: PAGINATOR)` returns a `CommentPaginator`, `SIMPLE` a
+`CommentSimplePaginator` and `CONNECTION` a `CommentConnection`. The page and its totals are limited to the
+parent's key and morph type. Without `type` the field stays a plain list, and any other value is rejected when
+the schema is built. Paginated relations are read per parent, not batched.
 
 ## Custom where conditions
 

@@ -42,7 +42,9 @@ Public PHP oracle: **nuwave/lighthouse v6.77.1**, commit **`66fcd2d85abd64891ffe
 Partial adaptation: `relations.rs::explicit_morph_many_paginator_keeps_parent_and_type_scope` exercises the
 public GraphQL HTTP seam with SQLite and registered models. It adapts only the PAGINATOR envelope, adding
 ordered second-page data/total assertions and same-key/different-type plus unrelated-parent fixtures.
-The PHP method's SIMPLE branch is not ported; CONNECTION support is not claimed. PHP was consulted, not executed.
+The PHP method's SIMPLE branch is not ported. PHP was consulted, not executed.
+`relations.rs::morph_many_simple_and_connection_pagination_keep_parent_and_type_scope` is a native test of the
+SIMPLE and CONNECTION envelopes with the same fixtures.
 Partial native controls in `relations.rs::morph_many_paginator_defaults_and_limits_follow_directive_then_config`
 cover directive/config defaults and limits, null fallback, negative amounts and the named `Comment.visible`
 scope on data and totals. These are Rust controls, not PHP ports or full PHP parity; `first: 0` is not

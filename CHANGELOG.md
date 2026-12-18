@@ -6,11 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
-### Fixed
+### Added
 
-- Explicit `@morphMany(type: PAGINATOR)` now uses the existing Rust paginator, preserving parent-key and
-  morph-type constraints for data and totals. Plain lists are unchanged; morph `SIMPLE`/`CONNECTION`
-  pagination and batched paginated reads are not added. Defaults and limits retain Rust semantics.
+- `@morphMany` accepts `type: PAGINATOR`, `SIMPLE` or `CONNECTION` with `defaultCount` and `maxCount`, like
+  `@hasMany`. Before, the argument was ignored and the field stayed a plain list. The page and its totals are
+  limited to the parent's key and morph type. Any other `type` value is rejected when the schema is built.
+  Without `type` the field is unchanged.
 
 ## [0.6.0] - 2026-12-18
 
