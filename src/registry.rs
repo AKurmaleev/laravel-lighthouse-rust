@@ -456,8 +456,14 @@ impl Lighthouse {
         self
     }
 
-    /// Register a method for `@builder(method: "name")`: it receives the query and the argument value (or the
-    /// directive's `value` on a field).
+    /// Register a callback shared by `@builder(method:)` and `@whereConditions(handler:)`, using exact,
+    /// case-sensitive keys without PHP class lookup. `@builder` passes the argument value (or the directive's
+    /// `value` on a field). A where-conditions handler replaces the built-in tree at the conditions step,
+    /// receiving the current query and prepared non-null input once per handled argument per query
+    /// construction, not per request. Omitted input without a default and null input skip the handler.
+    ///
+    /// The synchronous callback owns payload validation and condition semantics; its unit return cannot report
+    /// GraphQL errors. This handler hook does not apply to `@whereHasConditions`.
     #[must_use]
     pub fn builder_method<F>(mut self, name: impl Into<String>, method: F) -> Self
     where

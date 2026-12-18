@@ -507,6 +507,12 @@ pub(crate) fn finalize(document: &Document, defs: &[InputValueDef], args: Row) -
     out
 }
 
+#[derive(Debug)]
+pub(crate) enum WhereConditions {
+    BuiltIn { value: Json, relation: Option<String> },
+    Handler { value: Json, name: String },
+}
+
 /// What the query builder directives on arguments ask for.
 #[derive(Debug, Default)]
 pub(crate) struct BuilderArgs {
@@ -519,7 +525,7 @@ pub(crate) struct BuilderArgs {
     pub(crate) trashed: Option<Trashed>,
     pub(crate) without_scopes: Vec<String>,
     /// `@whereConditions` values, and `@whereHasConditions` values with their relation.
-    pub(crate) where_conditions: Vec<(Json, Option<String>)>,
+    pub(crate) where_conditions: Vec<WhereConditions>,
     /// `@builder(method: ...)` calls with the argument value.
     pub(crate) builder_methods: Vec<(String, Json)>,
 }
@@ -743,13 +749,25 @@ pub(crate) fn builder_args(
                 }
                 "whereConditions" => {
                     if !value.is_null() {
-                        out.where_conditions.push((value.clone(), None));
+                        out.where_conditions.push(match directive.string("handler") {
+                            Some(name) => WhereConditions::Handler {
+                                value: value.clone(),
+                                name: name.to_owned(),
+                            },
+                            None => WhereConditions::BuiltIn {
+                                value: value.clone(),
+                                relation: None,
+                            },
+                        });
                     }
                 }
                 "whereHasConditions" => {
                     if !value.is_null() {
                         let relation = directive.string("relation").unwrap_or(&def.name).to_owned();
-                        out.where_conditions.push((value.clone(), Some(relation)));
+                        out.where_conditions.push(WhereConditions::BuiltIn {
+                            value: value.clone(),
+                            relation: Some(relation),
+                        });
                     }
                 }
                 "builder" => {

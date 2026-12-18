@@ -524,6 +524,26 @@ fn check_args(
             )));
         }
 
+        if let Some(directive) = def.directive("whereConditions")
+            && let Some(handler) = directive.args.get("handler")
+        {
+            let name = match handler {
+                async_graphql::Value::String(name) if !name.is_empty() => name,
+                _ => {
+                    return Err(SchemaError::definition(format!(
+                        "{place}({}:): @whereConditions(handler:) must be a non-empty string.",
+                        def.name
+                    )));
+                }
+            };
+            if !lighthouse.builder_methods.contains_key(name) {
+                return Err(SchemaError::definition(format!(
+                    "{place}({}:): no builder method [{name}] is registered for @whereConditions(handler:).",
+                    def.name
+                )));
+            }
+        }
+
         if let Some(directive) = def.directive("where")
             && let Some(operator) = directive.string("operator")
             && crate::query::Operator::parse(operator).is_none()

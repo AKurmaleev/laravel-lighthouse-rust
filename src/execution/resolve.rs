@@ -400,9 +400,20 @@ async fn model_query(
     } else {
         model.name.as_str()
     };
-    for (value, relation) in &builder.where_conditions {
-        let condition = super::conditions::where_conditions(shared, model_type, value, relation.as_deref())?;
-        spec.filter(condition);
+    for conditions in &builder.where_conditions {
+        match conditions {
+            super::args::WhereConditions::Handler { value, name } => {
+                let apply = lighthouse
+                    .builder_methods
+                    .get(name)
+                    .ok_or_else(|| Error::internal(format!("no builder method [{name}] is registered")))?;
+                apply(&mut spec, value);
+            }
+            super::args::WhereConditions::BuiltIn { value, relation } => {
+                let condition = super::conditions::where_conditions(shared, model_type, value, relation.as_deref())?;
+                spec.filter(condition);
+            }
+        }
     }
 
     apply_global_scopes(lighthouse, model, &mut spec, builder.trashed, &builder.without_scopes);
