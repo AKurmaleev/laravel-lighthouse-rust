@@ -414,7 +414,9 @@ Lighthouse: `connect`, `create`, `update`, `upsert`, `disconnect` and `delete` o
 
 Use `@whereConditions(handler:)` to replace the built-in condition-tree handling with a registered
 `builder_method`. Names share the `@builder(method:)` registry and match its exact, case-sensitive keys;
-there is no PHP class lookup. This hook does not apply to `@whereHasConditions`.
+there is no PHP class lookup. PHP Lighthouse's default handler name
+(`\\Nuwave\\Lighthouse\\WhereConditions\\WhereConditionsHandler`) means the built-in handling. Any other
+`@whereHasConditions(handler:)` is not supported and fails schema construction.
 
 ```rust
 use laravel_lighthouse::Lighthouse;

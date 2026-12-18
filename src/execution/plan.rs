@@ -525,7 +525,7 @@ fn check_args(
         }
 
         if let Some(directive) = def.directive("whereConditions")
-            && let Some(handler) = directive.args.get("handler")
+            && let Some(handler) = super::args::where_handler(directive.args.get("handler"))
         {
             let name = match handler {
                 async_graphql::Value::String(name) if !name.is_empty() => name,
@@ -542,6 +542,15 @@ fn check_args(
                     def.name
                 )));
             }
+        }
+
+        if let Some(directive) = def.directive("whereHasConditions")
+            && super::args::where_handler(directive.args.get("handler")).is_some()
+        {
+            return Err(SchemaError::definition(format!(
+                "{place}({}:): @whereHasConditions(handler:) is not supported; remove it or use @whereConditions(handler:).",
+                def.name
+            )));
         }
 
         if let Some(directive) = def.directive("where")
