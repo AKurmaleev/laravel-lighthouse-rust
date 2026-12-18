@@ -57,6 +57,7 @@ impl Memory {
                 value,
                 ..
             } => row.get(column) == Some(value),
+            Condition::All(conditions) => conditions.iter().all(|condition| Self::matches(row, condition)),
             Condition::In { column, values, negate } => {
                 values.contains(row.get(column).unwrap_or(&Value::Null)) != *negate
             }
@@ -260,6 +261,203 @@ async fn executes_directives_over_a_custom_data_source() {
         json!({ "data": { "createUser": { "id": "3", "role": "MEMBER" } } })
     );
     assert_eq!(source.tables.lock().unwrap()["users"][2]["role"], "member");
+}
+
+fn value_twice(query: &mut QuerySpec, conditions: &Value) {
+    let column = conditions["column"].as_str().unwrap();
+    let value = conditions["value"].as_str().unwrap();
+    query.where_eq(column, format!("{value}{value}"));
+}
+
+fn where_conditions_source() -> Arc<Memory> {
+    Memory::with(
+        "users",
+        json!([{ "id": 1, "name": "foo" }, { "id": 2, "name": "foofoo" }]),
+    )
+}
+
+fn where_conditions_with_handler(handler: &str) -> Lighthouse {
+    Lighthouse::new()
+        .schema_sdl(format!(
+            r#"
+            type User {{ id: ID! }}
+            type Query {{
+                users(where: _ @whereConditions(columns: ["name"], handler: {handler})): [User!]! @all
+            }}
+            "#,
+        ))
+        .builder_method("ValueTwice", value_twice)
+}
+
+// Port of nuwave/lighthouse v6.77.1, 66fcd2d85abd64891ffed227ab884c2ce174ed7f:
+// tests/Integration/WhereConditions/WhereConditionsDirectiveTest.php::testHandler.
+#[tokio::test]
+async fn where_conditions_handler_doubles_the_prepared_value() {
+    let graphql = GraphQL::build(
+        Lighthouse::new()
+            .schema_sdl(
+                r#"
+                type User { id: ID! }
+                type Query {
+                    users(where: _ @whereConditions(columns: ["name"], handler: "ValueTwice")): [User!]! @all
+                }
+                "#,
+            )
+            .builder_method("ValueTwice", |query, conditions| {
+                let column = conditions["column"].as_str().expect("the column should be prepared");
+                let value = conditions["value"].as_str().expect("the value should be a string");
+                query.where_eq(column, format!("{value}{value}"));
+            }),
+    )
+    .unwrap();
+    let source = Memory::with(
+        "users",
+        json!([{ "id": 1, "name": "foo" }, { "id": 2, "name": "foofoo" }]),
+    );
+
+    let response = run(
+        &graphql,
+        source,
+        r#"{ users(where: { column: NAME, value: "foo" }) { id } }"#,
+    )
+    .await;
+
+    assert_eq!(response, json!({ "data": { "users": [{ "id": "2" }] } }));
+}
+
+#[test]
+fn where_conditions_rejects_unknown_handler_at_schema_build() {
+    let result = GraphQL::build(where_conditions_with_handler("\"valuetwice\""));
+
+    match result {
+        Err(SchemaError::Definition(message)) => {
+            assert_eq!(
+                message,
+                "[Query.users](where:): no builder method [valuetwice] is registered for @whereConditions(handler:)."
+            );
+        }
+        other => panic!("expected an unknown-handler definition error, got {other:?}"),
+    }
+}
+
+#[test]
+fn where_conditions_rejects_malformed_explicit_handlers() {
+    let mut accepted = Vec::new();
+    for handler in [
+        "null",
+        "true",
+        "7",
+        "[\"ValueTwice\"]",
+        "{ name: \"ValueTwice\" }",
+        "ValueTwice",
+        "\"\"",
+    ] {
+        let result = GraphQL::build(where_conditions_with_handler(handler));
+        match result {
+            Err(SchemaError::Definition(message)) => {
+                assert_eq!(
+                    message, "[Query.users](where:): @whereConditions(handler:) must be a non-empty string.",
+                    "handler {handler}; previously accepted malformed handlers: {accepted:?}"
+                );
+            }
+            Ok(_) => accepted.push(handler),
+            Err(other) => panic!("expected a handler definition error for {handler}, got {other:?}"),
+        }
+    }
+    assert!(accepted.is_empty(), "malformed handlers accepted: {accepted:?}");
+}
+
+#[tokio::test]
+async fn where_conditions_preserves_omitted_null_and_default_values() {
+    let graphql = GraphQL::build(
+        Lighthouse::new()
+            .schema_sdl(
+                r#"
+                type User { id: ID! }
+                type Query {
+                    users(where: _ @whereConditions(columns: ["name"])): [User!]! @all
+                    handled(where: _ @whereConditions(columns: ["name"], handler: "ValueTwice")): [User!]! @all
+                    defaulted(where: _ = { column: NAME, value: "foo" }
+                        @whereConditions(columns: ["name"], handler: "ValueTwice")): [User!]! @all
+                }
+                "#,
+            )
+            .builder_method("ValueTwice", value_twice),
+    )
+    .unwrap();
+    let source = where_conditions_source();
+    let response = run(
+        &graphql,
+        source,
+        r#"{
+            omitted: handled { id }
+            explicitNull: handled(where: null) { id }
+            defaulted { id }
+            overrideDefault: defaulted(where: null) { id }
+            builtin: users(where: { column: NAME, value: "foo" }) { id }
+        }"#,
+    )
+    .await;
+    assert_eq!(
+        response,
+        json!({ "data": {
+            "omitted": [{ "id": "1" }, { "id": "2" }],
+            "explicitNull": [{ "id": "1" }, { "id": "2" }],
+            "defaulted": [{ "id": "2" }],
+            "overrideDefault": [{ "id": "1" }, { "id": "2" }],
+            "builtin": [{ "id": "1" }]
+        } })
+    );
+}
+
+#[tokio::test]
+async fn where_conditions_validates_handlers_after_ast_changes() {
+    for (source_handler, final_handler, expected_error) in [
+        (
+            "\"ValueTwice\"",
+            async_graphql::Value::from("Missing"),
+            Some("no builder method [Missing]"),
+        ),
+        (
+            "\"ValueTwice\"",
+            async_graphql::Value::Null,
+            Some("must be a non-empty string"),
+        ),
+        ("null", async_graphql::Value::from("ValueTwice"), None),
+    ] {
+        let result = GraphQL::build(
+            where_conditions_with_handler(source_handler).manipulate_ast(move |event| {
+                let query = event.document.types.get_mut("Query").unwrap();
+                let users = query
+                    .fields_mut()
+                    .unwrap()
+                    .iter_mut()
+                    .find(|field| field.name == "users")
+                    .unwrap();
+                let directive = users.args[0]
+                    .directives
+                    .iter_mut()
+                    .find(|directive| directive.name == "whereConditions")
+                    .unwrap();
+                directive.args.insert("handler".into(), final_handler.clone());
+                Ok(())
+            }),
+        );
+        match (result, expected_error) {
+            (Err(SchemaError::Definition(message)), Some(expected)) => assert!(message.contains(expected), "{message}"),
+            (Ok(graphql), None) => {
+                let source = where_conditions_source();
+                let response = run(
+                    &graphql,
+                    source,
+                    r#"{ users(where: { column: NAME, value: "foo" }) { id } }"#,
+                )
+                .await;
+                assert_eq!(response, json!({ "data": { "users": [{ "id": "2" }] } }));
+            }
+            (result, expected) => panic!("expected {expected:?}, got {result:?}"),
+        }
+    }
 }
 
 #[test]

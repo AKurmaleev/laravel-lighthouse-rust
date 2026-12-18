@@ -410,6 +410,42 @@ Lighthouse: `connect`, `create`, `update`, `upsert`, `disconnect` and `delete` o
 `upsert`, `delete`, `connect` and `disconnect` on `hasOne`, `hasMany` and the morph relations; and `connect`, `sync`,
 `syncWithoutDetaching`, `disconnect`, `create`, `update`, `upsert` and `delete` on the many-to-many relations.
 
+## Custom where conditions
+
+Use `@whereConditions(handler:)` to replace the built-in condition-tree handling with a registered
+`builder_method`. Names share the `@builder(method:)` registry and match its exact, case-sensitive keys;
+there is no PHP class lookup. This hook does not apply to `@whereHasConditions`.
+
+```rust
+use laravel_lighthouse::Lighthouse;
+
+let lighthouse = Lighthouse::new()
+    .schema_sdl(r#"
+        type User { id: ID! }
+        type Query {
+            users(where: _ @whereConditions(columns: ["name"], handler: "NameEquals")): [User!]! @all
+        }
+    "#)
+    .builder_method("NameEquals", |query, conditions| {
+        query.where_eq("name", conditions["value"].clone());
+    });
+```
+
+For `{ users(where: { column: NAME, value: "Ada" }) { id } }`, this handler adds `name = "Ada"`.
+This simple example fixes the column, ignores the operator, and intentionally passes JSON null to `where_eq`
+when `value` is omitted or explicitly null. Custom handlers own payload validation and condition semantics.
+
+The synchronous callback has signature `Fn(&mut QuerySpec, &serde_json::Value)`; its unit return cannot report
+GraphQL errors. For each handled argument, it runs once per query construction, not once per request, with
+prepared non-null input (including column enum values mapped to column names). It mutates the current
+`QuerySpec` at the conditions step instead of applying the built-in tree. Existing constraints remain;
+global scopes and later query processing still apply.
+
+Without `handler`, built-in handling is unchanged. Omitted input without a default and explicit `null` skip
+handling. A non-null default can invoke the handler when input is omitted; explicit `null` overrides an argument
+default, while variable defaults follow GraphQL coercion. An unknown handler fails schema construction with
+`SchemaError::Definition`; an explicit handler must be a non-empty string.
+
 ## More hooks
 
 | Directive | Register with |

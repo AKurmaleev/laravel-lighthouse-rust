@@ -8,6 +8,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `@whereConditions(handler:)` through exact-name `Lighthouse::builder_method` registrations, replacing
+  built-in condition handling on the current query for prepared non-null input. Unknown handlers fail schema construction.
 - Typed schema AST hooks through `Lighthouse::manipulate_ast`, after built-in transforms and before final
   validation and field planning; generated pagination and Relay node fields remain visible to hooks.
 - Operation-owned lifecycle callbacks for start, extension contributions, response mutation and end through

@@ -208,6 +208,72 @@ async fn where_conditions_and_where_has_conditions() {
 }
 
 #[laravel::test]
+async fn where_conditions_handler_preserves_scopes_order_and_filtered_pagination() {
+    use laravel::db::{self, values};
+    use laravel_lighthouse::query::{Condition, Operator};
+    use laravel_lighthouse::{Lighthouse, LighthouseServiceProvider};
+
+    let lighthouse = Lighthouse::new()
+        .schema_sdl(
+            r#"
+            type User { id: ID! }
+            type Query {
+                users(exclude: ID @neq(key: "id"),
+                    where: _ @whereConditions(columns: ["name"], handler: "Contains")): [User!]!
+                    @paginate(defaultCount: 2, scopes: ["eligible"])
+                    @where(key: "id", operator: "!=", value: 5)
+                    @orderBy(column: "id", direction: DESC)
+            }
+            "#,
+        )
+        .scope("User", "eligible", |query, _| {
+            query.filter(Condition::compare("id", Operator::Gt, 2));
+        })
+        .global_scope("User", "hideFourth", |query| {
+            query.filter(Condition::compare("id", Operator::Ne, 4));
+        })
+        .builder_method("Contains", |query, conditions| {
+            let column = conditions["column"].as_str().unwrap();
+            let value = conditions["value"].as_str().unwrap();
+            query.filter(Condition::compare(column, Operator::Like, format!("%{value}%")));
+            query.order_by("id", false);
+        });
+    let provider = LighthouseServiceProvider::new(lighthouse).model::<common::User>();
+    let app = common::app_from(common::configure_with(provider)).await;
+    app.scope(async || {
+        db::table("users")
+            .insert([
+                values! { name: "Abigail", email: "four@example.com", password: "x" },
+                values! { name: "Abigail", email: "five@example.com", password: "x" },
+                values! { name: "Abigail", email: "six@example.com", password: "x" },
+                values! { name: "Abigail", email: "seven@example.com", password: "x" },
+                values! { name: "Abigail", email: "eight@example.com", password: "x" },
+                values! { name: "Abigail", email: "nine@example.com", password: "x" },
+            ])
+            .await
+    })
+    .await
+    .unwrap();
+
+    for (page, expected_rows) in [(1, json!([{ "id": "8" }, { "id": "7" }])), (2, json!([{ "id": "6" }]))] {
+        app.graphql(&format!(
+            r#"{{ users(exclude: 9, where: {{ column: NAME, value: "Abi" }}, page: {page}) {{
+                paginatorInfo {{ total lastPage }} data {{ id }}
+            }} }}"#,
+        ))
+        .await
+        .assert_graphql_ok()
+        .assert_json_path(
+            "data.users",
+            json!({
+                "paginatorInfo": { "total": 3, "lastPage": 2 },
+                "data": expected_rows
+            }),
+        );
+    }
+}
+
+#[laravel::test]
 async fn nested_belongs_to_morph_to_many_and_morph_many_creates() {
     let app = common::app().await;
 

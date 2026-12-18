@@ -1,11 +1,15 @@
 # PHP-to-Rust test mapping
 
-Oracle: **nuwave/lighthouse v6.72.5**, commit **`574cdcfe20331cb8bb8c3a82288a3d78f9656561`**.
+Unless noted otherwise, oracle: **nuwave/lighthouse v6.72.5**, commit **`574cdcfe20331cb8bb8c3a82288a3d78f9656561`**.
 PHP sources were consulted, not executed; these are selected contract adaptations, not full-suite parity.
 Original copyright and MIT notices remain in adapted test files and [NOTICE](../NOTICE).
 
+The where-conditions handler adaptation uses **nuwave/lighthouse v6.77.1**, commit
+**`66fcd2d85abd64891ffed227ab884c2ce174ed7f`**.
+
 | PHP source and method | Rust destination | Adaptation |
 |---|---|---|
+| v6.77.1 `tests/Integration/WhereConditions/WhereConditionsDirectiveTest.php::testHandler` and `valueTwiceHandler` | `core.rs::where_conditions_handler_doubles_the_prepared_value` | Exact-name `builder_method` callback replaces PHP handler resolution; prepared column `NAME` becomes `name`, value `foo` is doubled, and only the `foofoo` row is returned. No PHP class resolution or error-equivalence claim. |
 | `tests/Unit/Events/ManipulateASTTest.php::testManipulateTheAST` | `lifecycle.rs::test_manipulate_the_ast` | Mutable native Document and explicit resolver replace PHP event/class registration; replacement returns 42. |
 | `tests/Unit/Events/ManipulateResultTest.php::testManipulateTheResult` | `lifecycle.rs::test_manipulate_the_result` | Lending callback changes 42 to 43. |
 | `tests/Integration/LifecycleEventsTest.php::testDispatchesProperLifecycleEvents` | `lifecycle.rs::test_dispatches_proper_lifecycle_events` | AST/start/extensions/result/end projection; excludes PHP request/schema-string/namespace event families. |
@@ -19,3 +23,14 @@ Original copyright and MIT notices remain in adapted test files and [NOTICE](../
 | `tests/Unit/Schema/DirectiveLocatorTest.php::testResolvesExplicitlySetClassInsteadOfScannedNamespaces` | `extensions.rs::test_resolves_explicitly_set_callback_instead_of_builtin` | One explicit builtin field override returns 42; no PHP namespace discovery or last-registration-wins behavior. |
 | `tests/Unit/Schema/DirectiveLocatorTest.php::testThrowsIfDirectiveNameCanNotBeResolved` | `extensions.rs::test_throws_if_directive_name_cannot_be_resolved` | Unknown foobar yields native SchemaError, not PHP exception identity. |
 | `tests/Unit/Schema/DirectiveLocatorTest.php::testThrowsExceptionWhenMultipleFieldResolverDirectives` | `extensions.rs::test_throws_when_multiple_field_resolver_directives` | Rejects custom/custom and custom/builtin resolver combinations; PHP fixture uses hasMany/belongsTo. |
+
+## Native handler characterization (not PHP ports)
+
+- `core.rs::where_conditions_rejects_unknown_handler_at_schema_build`,
+  `where_conditions_rejects_malformed_explicit_handlers` and `where_conditions_validates_handlers_after_ast_changes`
+  cover exact-name lookup and final-schema handler validation.
+- `core.rs::where_conditions_preserves_omitted_null_and_default_values` covers omitted input, explicit null,
+  argument defaults and unchanged built-in handling.
+- `advanced.rs::where_conditions_handler_preserves_scopes_order_and_filtered_pagination` characterizes the Laravel
+  integration: existing argument/field constraints, named/global scopes, ordering and filtered pagination totals/pages.
+  It is separate from the v6.77.1 handler adaptation above, not additional PHP-suite parity.
