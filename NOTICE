@@ -5,6 +5,13 @@ nuwave/lighthouse v6.72.5 (574cdcfe20331cb8bb8c3a82288a3d78f9656561); see tests/
 methods, assertions and adaptation limits. The where-conditions handler test in tests/core.rs is adapted from
 nuwave/lighthouse v6.77.1 (66fcd2d85abd64891ffed227ab884c2ce174ed7f),
 WhereConditionsDirectiveTest.php::testHandler and valueTwiceHandler. Adapted test portions retain the original notice.
+
+Implicit where-has relation naming follows nuwave/lighthouse v6.77.1
+(66fcd2d85abd64891ffed227ab884c2ce174ed7f),
+src/WhereConditions/WhereHasConditionsDirective.php::relationName. The partial test adaptation in
+tests/advanced.rs comes from tests/Integration/WhereConditions/WhereHasConditionsDirectiveTest.php::testWithoutRelationName;
+see tests/PORTS.md for its scope. The upstream copyright and MIT license below apply to these adaptations.
+
 The schema in graphql/schema.graphql is Lighthouse's default schema. The original is licensed under the MIT License:
 
 

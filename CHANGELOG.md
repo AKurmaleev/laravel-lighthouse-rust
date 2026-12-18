@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project follows
 [Semantic Versioning](https://semver.org/) (0.x releases may change the API between minor versions).
 
+## [Unreleased]
+
+### Fixed
+
+- `@whereHasConditions` without `relation:` infers `company` from `hasCompany`, following PHP Lighthouse's
+  first case-sensitive `has` occurrence and lowercase-first naming rule. Explicit overrides are unchanged;
+  schemas relying on literal argument names must set `relation:` explicitly.
+
 ## [0.5.0] - 2026-12-18
 
 ### Changed

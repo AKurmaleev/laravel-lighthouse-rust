@@ -207,6 +207,157 @@ async fn where_conditions_and_where_has_conditions() {
         .assert_graphql_error_message("Did not receive a value to match the WhereConditions for column name.");
 }
 
+// Partial contract port of nuwave/lighthouse 66fcd2d85abd64891ffed227ab884c2ce174ed7f,
+// WhereHasConditionsDirectiveTest::testWithoutRelationName; adds nonmatching parent fixtures.
+#[laravel::test]
+async fn where_has_conditions_infers_relation_from_has_argument() {
+    let lighthouse = common::lighthouse().schema_sdl(
+        r#"
+        type Query {
+            posts(hasCompany: _ @whereHasConditions(columns: ["name"])): [Post!]! @all @orderBy(column: "id")
+        }
+        type Post {
+            id: ID!
+            company: Company! @belongsTo(foreignKey: "user_id")
+        }
+        type Company @model(table: "users") { id: ID! name: String! }
+        "#,
+    );
+    let provider = laravel_lighthouse::LighthouseServiceProvider::new(lighthouse).model::<common::Post>();
+    let app = common::app_from(common::configure_with(provider)).await;
+
+    app.graphql(r#"{ posts(hasCompany: { column: NAME, value: "Taylor" }) { id } }"#)
+        .await
+        .assert_graphql_ok()
+        .assert_json_path("data.posts", json!([{ "id": "1" }, { "id": "2" }]));
+}
+
+async fn where_has_naming_app(arguments: &str) -> Application {
+    let lighthouse = common::lighthouse().schema_sdl(format!(
+        r#"
+        type Query {{ posts({arguments}): [Post!]! @all @orderBy(column: "id") }}
+        type Post {{
+            id: ID!
+            company: Company! @belongsTo(foreignKey: "user_id")
+            otherCompany: Company @belongsTo(foreignKey: "id")
+            companyDetails: Company! @belongsTo(foreignKey: "user_id")
+            hasCompany: Company @belongsTo(foreignKey: "id")
+            cOMPANY: Company @belongsTo(foreignKey: "id")
+            _Company: Company! @belongsTo(foreignKey: "user_id")
+        }}
+        type Company @model(table: "users") {{ id: ID! name: String! }}
+        "#,
+    ));
+    let provider = laravel_lighthouse::LighthouseServiceProvider::new(lighthouse).model::<common::Post>();
+    common::app_from(common::configure_with(provider)).await
+}
+
+#[laravel::test]
+async fn where_has_conditions_explicit_relation_overrides_inference() {
+    let app = where_has_naming_app(
+        r#"
+        hasCompany: _ @whereHasConditions(columns: ["name"])
+        byCompany: _ @whereHasConditions(relation: "company", columns: ["name"])
+        hasCompanyDetails: _ @whereHasConditions(relation: "otherCompany", columns: ["name"])
+        verbatim: _ @whereHasConditions(relation: "hasCompany", columns: ["name"])
+        "#,
+    )
+    .await;
+
+    app.graphql(
+        r#"{
+            inferred: posts(hasCompany: { column: NAME, value: "Taylor" }) { id }
+            explicit: posts(byCompany: { column: NAME, value: "Taylor" }) { id }
+            overridden: posts(hasCompanyDetails: { column: NAME, value: "Taylor" }) { id }
+            literal: posts(verbatim: { column: NAME, value: "Taylor" }) { id }
+        }"#,
+    )
+    .await
+    .assert_graphql_ok()
+    .assert_json_path(
+        "data",
+        json!({
+            "inferred": [{ "id": "1" }, { "id": "2" }],
+            "explicit": [{ "id": "1" }, { "id": "2" }],
+            "overridden": [{ "id": "1" }],
+            "literal": [{ "id": "1" }]
+        }),
+    );
+}
+
+#[laravel::test]
+async fn where_has_conditions_uses_php_literal_after_and_ascii_first_case() {
+    let app = where_has_naming_app(
+        r#"
+        Company: _ @whereHasConditions(columns: ["name"])
+        beforehasCompany: _ @whereHasConditions(columns: ["name"])
+        hasCompanyDetails: _ @whereHasConditions(columns: ["name"])
+        hashasCompany: _ @whereHasConditions(columns: ["name"])
+        HasCompany: _ @whereHasConditions(columns: ["name"])
+        hasCOMPANY: _ @whereHasConditions(columns: ["name"])
+        has_Company: _ @whereHasConditions(columns: ["name"])
+        "#,
+    )
+    .await;
+
+    for (argument, expected) in [
+        ("Company", &["1", "2"][..]),
+        ("beforehasCompany", &["1", "2"][..]),
+        ("hasCompanyDetails", &["1", "2"][..]),
+        ("hashasCompany", &["1"][..]),
+        ("HasCompany", &["1"][..]),
+        ("hasCOMPANY", &["1"][..]),
+        ("has_Company", &["1", "2"][..]),
+    ] {
+        let response = app
+            .graphql(&format!(
+                r#"{{ posts({argument}: {{ column: NAME, value: "Taylor" }}) {{ id }} }}"#
+            ))
+            .await;
+        response.assert_graphql_ok();
+        assert_eq!(ids(&response, "data.posts"), expected, "argument {argument}");
+    }
+}
+
+#[laravel::test]
+async fn where_has_conditions_preserves_null_empty_and_missing_relations() {
+    let app = where_has_naming_app(
+        r#"
+        hasCompany: _ @whereHasConditions(relation: null, columns: ["name"])
+        empty: _ @whereHasConditions(relation: "", columns: ["name"])
+        has: _ @whereHasConditions(columns: ["name"])
+        hasMissingCompany: _ @whereHasConditions(columns: ["name"])
+        explicitMissing: _ @whereHasConditions(relation: "missingCompany", columns: ["name"])
+        "#,
+    )
+    .await;
+
+    app.graphql(r#"{ posts(hasCompany: { column: NAME, value: "Taylor" }) { id } }"#)
+        .await
+        .assert_graphql_ok()
+        .assert_json_path("data.posts", json!([{ "id": "1" }, { "id": "2" }]));
+    for query in [
+        "{ posts { id } }",
+        "{ posts(hasCompany: null, empty: null, has: null, hasMissingCompany: null, explicitMissing: null) { id } }",
+    ] {
+        let response = app.graphql(query).await;
+        response.assert_graphql_ok();
+        assert_eq!(ids(&response, "data.posts"), ["1", "2", "3", "4"]);
+    }
+    for (argument, relation) in [
+        ("empty", ""),
+        ("has", ""),
+        ("hasMissingCompany", "missingCompany"),
+        ("explicitMissing", "missingCompany"),
+    ] {
+        app.graphql(&format!(
+            r#"{{ posts({argument}: {{ column: NAME, value: "Taylor" }}) {{ id }} }}"#
+        ))
+        .await
+        .assert_graphql_error_message(&format!("The relation {relation} does not exist on Post."));
+    }
+}
+
 #[laravel::test]
 async fn where_conditions_handler_preserves_scopes_order_and_filtered_pagination() {
     use laravel::db::{self, values};
