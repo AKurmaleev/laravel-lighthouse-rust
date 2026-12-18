@@ -413,6 +413,12 @@ Lighthouse: `connect`, `create`, `update`, `upsert`, `disconnect` and `delete` o
 
 ## Custom where conditions
 
+Without `relation:`, `@whereHasConditions` infers `company` from an argument named `hasCompany`.
+It takes the text after the first case-sensitive `has` anywhere in the argument name, then lowercases
+its first character; without `has`, it lowercases the argument's first character. Explicit `relation:`
+overrides inference. Schemas relying on the previous literal argument name must set `relation:` explicitly
+(for example, `relation: "hasCompany"` to retain that literal relation).
+
 Use `@whereConditions(handler:)` to replace the built-in condition-tree handling with a registered
 `builder_method`. Names share the `@builder(method:)` registry and match its exact, case-sensitive keys;
 there is no PHP class lookup. PHP Lighthouse's default handler name
