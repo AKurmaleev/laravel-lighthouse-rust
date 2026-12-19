@@ -53,7 +53,15 @@ pub const SUPPORTED: &[Spec] = &[
     spec(
         "paginate",
         &[F],
-        &["type", "model", "scopes", "defaultCount", "maxCount", "builder"],
+        &[
+            "type",
+            "model",
+            "scopes",
+            "defaultCount",
+            "maxCount",
+            "builder",
+            "resolver",
+        ],
         &[],
     ),
     spec(
