@@ -173,12 +173,10 @@ the pivot `role_user`. Register a model with `.model::<M>()` to use its table an
 
 ### Output attribute paths
 
-`basis: String @rename(attribute: "response_metadata.payment_basis")` traverses JSON objects only, with no
-literal dotted-key fallback; missing keys, null or non-object intermediates yield null, subject to field nullability.
-Ordinary names and input renaming are unchanged; array indexing, special tokens and relation/computed-field
-traversal are not supported.
-For literal keys, replace `@rename` with `@method(name: "literalBasis")` as below, or read `ResolveInfo::root`
-in a registered `@field` resolver.
+A dotted `@rename` attribute is a path into nested objects, as in PHP Lighthouse:
+`basis: String @rename(attribute: "response_metadata.payment_basis")` reads `payment_basis` inside
+`response_metadata`. The field is null when a key on the path is missing or is not an object. Array indexes
+and `*` are not supported. A key that has a dot in its own name is no longer matched; read it with `@method`:
 
 ```rust
 use laravel_lighthouse::Lighthouse;

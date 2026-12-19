@@ -8,10 +8,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
-- Breaking: output `@rename` now traverses dotted JSON object paths, including through field middleware,
-  without falling back to literal dotted keys. Before, the attribute was used as a literal key. Consumers
-  relying on that must use a method or resolver callback. Ordinary names and input renaming are unchanged;
-  arrays and special path tokens are not supported.
+- Breaking: a dotted `@rename` attribute on an output field is now a path into nested objects, as in PHP
+  Lighthouse: `@rename(attribute: "meta.value")` reads `value` inside `meta`. Before, it looked for one key named
+  `meta.value`. A schema that relied on that reads the key with `@method` or a `@field` resolver instead.
+  Attributes without a dot and `@rename` on arguments are unchanged. Array indexes and `*` are not supported.
 
 ## [0.7.0] - 2026-12-19
 
