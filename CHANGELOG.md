@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Opt in to Laravel model hooks and events for create, update, upsert and delete mutations with
+  `LighthouseServiceProvider::model_with_hooks` ([#18](https://github.com/ozkanozcan/laravel-lighthouse-rust/issues/18)).
+
 ### Changed
 
 - Breaking: a dotted `@rename` attribute on an output field is now a path into nested objects, as in PHP
