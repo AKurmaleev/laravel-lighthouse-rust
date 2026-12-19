@@ -4,6 +4,15 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project follows
 [Semantic Versioning](https://semver.org/) (0.x releases may change the API between minor versions).
 
+## [Unreleased]
+
+### Changed
+
+- Breaking: output `@rename` now traverses dotted JSON object paths, including through field middleware,
+  without falling back to literal dotted keys. Before, the attribute was used as a literal key. Consumers
+  relying on that must use a method or resolver callback. Ordinary names and input renaming are unchanged;
+  arrays and special path tokens are not supported.
+
 ## [0.7.0] - 2026-12-19
 
 ### Added

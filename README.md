@@ -171,6 +171,23 @@ the pivot `role_user`. Register a model with `.model::<M>()` to use its table an
 `@model(table: "...")`. Relation directives also take `foreignKey`, `ownerKey`, `localKey`, `table`,
 `foreignPivotKey` and `relatedPivotKey` for other layouts.
 
+### Output attribute paths
+
+`basis: String @rename(attribute: "response_metadata.payment_basis")` traverses JSON objects only, with no
+literal dotted-key fallback; missing keys, null or non-object intermediates yield null, subject to field nullability.
+Ordinary names and input renaming are unchanged; array indexing, special tokens and relation/computed-field
+traversal are not supported.
+For literal keys, replace `@rename` with `@method(name: "literalBasis")` as below, or read `ResolveInfo::root`
+in a registered `@field` resolver.
+
+```rust
+use laravel_lighthouse::Lighthouse;
+
+let lighthouse = Lighthouse::new().method("Payload", "literalBasis", |row, _| {
+    Ok(row.get("response_metadata.payment_basis").cloned().unwrap_or(serde_json::Value::Null))
+});
+```
+
 ## Rust code that directives call
 
 Lighthouse points directives at PHP classes. Here you register Rust functions by name on `Lighthouse`:
