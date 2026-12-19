@@ -171,6 +171,21 @@ the pivot `role_user`. Register a model with `.model::<M>()` to use its table an
 `@model(table: "...")`. Relation directives also take `foreignKey`, `ownerKey`, `localKey`, `table`,
 `foreignPivotKey` and `relatedPivotKey` for other layouts.
 
+### Output attribute paths
+
+A dotted `@rename` attribute is a path into nested objects, as in PHP Lighthouse:
+`basis: String @rename(attribute: "response_metadata.payment_basis")` reads `payment_basis` inside
+`response_metadata`. The field is null when a key on the path is missing or is not an object. Array indexes
+and `*` are not supported. A key that has a dot in its own name is no longer matched; read it with `@method`:
+
+```rust
+use laravel_lighthouse::Lighthouse;
+
+let lighthouse = Lighthouse::new().method("Payload", "literalBasis", |row, _| {
+    Ok(row.get("response_metadata.payment_basis").cloned().unwrap_or(serde_json::Value::Null))
+});
+```
+
 ## Rust code that directives call
 
 Lighthouse points directives at PHP classes. Here you register Rust functions by name on `Lighthouse`:

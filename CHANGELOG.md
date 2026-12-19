@@ -4,6 +4,15 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project follows
 [Semantic Versioning](https://semver.org/) (0.x releases may change the API between minor versions).
 
+## [Unreleased]
+
+### Changed
+
+- Breaking: a dotted `@rename` attribute on an output field is now a path into nested objects, as in PHP
+  Lighthouse: `@rename(attribute: "meta.value")` reads `value` inside `meta`. Before, it looked for one key named
+  `meta.value`. A schema that relied on that reads the key with `@method` or a `@field` resolver instead.
+  Attributes without a dot and `@rename` on arguments are unchanged. Array indexes and `*` are not supported.
+
 ## [0.7.0] - 2026-12-19
 
 ### Added
