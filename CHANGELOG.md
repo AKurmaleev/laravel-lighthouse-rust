@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project follows
 [Semantic Versioning](https://semver.org/) (0.x releases may change the API between minor versions).
 
+## [Unreleased]
+
+### Added
+
+- `Lighthouse::where_operator` registers a custom operator for `@whereConditions` and `@whereHasConditions`. The
+  callback turns the column and the value into a `Condition` or returns an error. A custom operator cannot be the
+  operator of a `HAS` count.
+
 ## [0.8.0] - 2026-12-19
 
 ### Added

@@ -510,6 +510,37 @@ handling. A non-null default can invoke the handler when input is omitted; expli
 default, while variable defaults follow GraphQL coercion. An unknown handler fails schema construction with
 `SchemaError::Definition`; an explicit handler must be a non-empty string.
 
+### Custom where operators
+
+`Lighthouse::where_operator` adds an operator to `SQLOperator`. The callback gets the column and the value and returns
+the condition to apply, or an error. The value is `None` when the client left it out and `Some(Value::Null)` for an
+explicit null. With the registration below, `{ column: ID, operator: DOUBLE_EQ, value: 2 }` compares `id` to `4`.
+
+The operator also works inside `AND`, `OR`, `HAS` conditions and `@whereHasConditions`. It cannot be the operator of a
+`HAS` count, and a `handler` on `@whereConditions` still replaces the whole tree. A name that is not a valid enum
+name, is registered twice or matches a built-in operator fails schema construction.
+
+```rust
+use laravel_lighthouse::{Error, Lighthouse};
+use laravel_lighthouse::query::Condition;
+use serde_json::Value;
+
+let lighthouse = Lighthouse::new()
+    .schema_sdl(r#"
+        type User { id: ID! }
+        type Query {
+            users(where: _ @whereConditions(columns: ["id"])): [User!]! @all
+        }
+    "#)
+    .where_operator("DOUBLE_EQ", |column, value| {
+        let value = value
+            .and_then(Value::as_i64)
+            .and_then(|value| value.checked_mul(2))
+            .ok_or_else(|| Error::client("DOUBLE_EQ requires a doubling-safe integer."))?;
+        Ok(Condition::eq(column, value))
+    });
+```
+
 ## More hooks
 
 | Directive | Register with |

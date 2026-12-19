@@ -11,8 +11,9 @@ use serde_json::Value as Json;
 
 use crate::datasource::{AuthUser, Context, Row};
 use crate::error::Result;
-use crate::query::QuerySpec;
+use crate::query::{Condition, QuerySpec};
 use crate::schema::extensions::{DirectiveExtension, Middleware, Next};
+use crate::schema::operators::WhereOperatorFn;
 
 /// Engine settings. The `laravel` feature fills them from the `lighthouse` config section.
 #[derive(Debug, Clone, PartialEq)]
@@ -201,6 +202,7 @@ pub struct Lighthouse {
     pub(crate) type_resolvers: HashMap<String, TypeResolverFn>,
     pub(crate) events: HashMap<String, EventFn>,
     pub(crate) builder_methods: HashMap<String, BuilderMethodFn>,
+    pub(crate) where_operators: Vec<(String, WhereOperatorFn)>,
     pub(crate) validators: HashMap<String, ValidatorFn>,
     pub(crate) complexities: HashMap<String, ComplexityFn>,
     pub(crate) ast_hooks: Vec<crate::lifecycle::AstHook>,
@@ -470,6 +472,25 @@ impl Lighthouse {
         F: Fn(&mut QuerySpec, &Json) + Send + Sync + 'static,
     {
         self.builder_methods.insert(name.into(), Arc::new(method));
+        self
+    }
+
+    /// Register a custom operator for `@whereConditions` and `@whereHasConditions`. The name is added to
+    /// `SQLOperator` and is case-sensitive.
+    ///
+    /// The callback gets the column and the value and returns the condition to apply. The value is `None` when the
+    /// client left it out and `Some(Json::Null)` for an explicit null. An error from the callback fails the field.
+    ///
+    /// The operator also works inside `AND`, `OR` and `HAS` conditions, but not as the operator of a `HAS` count.
+    /// A `handler` on `@whereConditions` still replaces the whole tree. Schema construction fails when the name is
+    /// not a valid enum name, is registered twice or matches a built-in operator, and when an AST hook removes or
+    /// remaps the entry in `SQLOperator`.
+    #[must_use]
+    pub fn where_operator<F>(mut self, name: impl Into<String>, operator: F) -> Self
+    where
+        F: Fn(&str, Option<&Json>) -> Result<Condition> + Send + Sync + 'static,
+    {
+        self.where_operators.push((name.into(), Arc::new(operator)));
         self
     }
 
