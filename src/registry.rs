@@ -148,7 +148,6 @@ pub(crate) type GlobalScopeFn = Arc<dyn Fn(&mut QuerySpec) + Send + Sync>;
 pub(crate) type TypeResolverFn = Arc<dyn Fn(&Row) -> Option<String> + Send + Sync>;
 pub(crate) type EventFn = Arc<dyn Fn(Json, Context) -> BoxFuture<'static, Result<()>> + Send + Sync>;
 pub(crate) type BuilderMethodFn = Arc<dyn Fn(&mut QuerySpec, &Json) + Send + Sync>;
-
 pub(crate) type ValidatorFn = Arc<dyn Fn(&Row) -> Vec<(String, Vec<String>)> + Send + Sync>;
 pub(crate) type ComplexityFn = Arc<dyn Fn(usize, &Row) -> usize + Send + Sync>;
 
@@ -476,21 +475,16 @@ impl Lighthouse {
         self
     }
 
-    /// Register a case-sensitive custom where-operator name and fallible typed leaf translator.
+    /// Register a custom operator for `@whereConditions` and `@whereHasConditions`. The name is added to
+    /// `SQLOperator` and is case-sensitive.
     ///
-    /// The callback receives the prepared column and `None` for an omitted value or `Some(Json::Null)`
-    /// for explicit null. It returns `Result<Condition>` without mutating the surrounding query;
-    /// errors propagate through GraphQL instead of dropping the predicate. Unknown operator tokens fail.
-    /// The callback must be `Send + Sync + 'static` and is stored with this Lighthouse instance.
+    /// The callback gets the column and the value and returns the condition to apply. The value is `None` when the
+    /// client left it out and `Some(Json::Null)` for an explicit null. An error from the callback fails the field.
     ///
-    /// Schema construction rejects invalid or reserved GraphQL enum names, duplicate registrations and
-    /// native names/internal tokens, including parsed native aliases and the `JsonLength` prefix.
-    /// The final `SQLOperator` canonical entry must appear once and map to itself; other enum entries
-    /// may alias its token only without shadowing a native operator. Built-ins and defaults remain.
-    ///
-    /// Translation applies to built-in condition-tree leaves, including nested `AND`, `OR`,
-    /// `HAS.condition` and `@whereHasConditions`, but not HAS-count comparisons. A custom
-    /// `@whereConditions(handler:)` replaces tree handling and takes precedence over leaf translation.
+    /// The operator also works inside `AND`, `OR` and `HAS` conditions, but not as the operator of a `HAS` count.
+    /// A `handler` on `@whereConditions` still replaces the whole tree. Schema construction fails when the name is
+    /// not a valid enum name, is registered twice or matches a built-in operator, and when an AST hook removes or
+    /// remaps the entry in `SQLOperator`.
     #[must_use]
     pub fn where_operator<F>(mut self, name: impl Into<String>, operator: F) -> Self
     where

@@ -512,10 +512,13 @@ default, while variable defaults follow GraphQL coercion. An unknown handler fai
 
 ### Custom where operators
 
-Register a case-sensitive leaf operator with `Lighthouse::where_operator`; this example makes
-`{ column: ID, operator: DOUBLE_EQ, value: 2 }` compare `id` to `4`.
-The callback returns a typed condition or an error and receives `None` for missing values, distinct from explicit null.
-Nested conditions use it too, but HAS-count comparisons do not, and a custom `handler` still replaces tree handling.
+`Lighthouse::where_operator` adds an operator to `SQLOperator`. The callback gets the column and the value and returns
+the condition to apply, or an error. The value is `None` when the client left it out and `Some(Value::Null)` for an
+explicit null. With the registration below, `{ column: ID, operator: DOUBLE_EQ, value: 2 }` compares `id` to `4`.
+
+The operator also works inside `AND`, `OR`, `HAS` conditions and `@whereHasConditions`. It cannot be the operator of a
+`HAS` count, and a `handler` on `@whereConditions` still replaces the whole tree. A name that is not a valid enum
+name, is registered twice or matches a built-in operator fails schema construction.
 
 ```rust
 use laravel_lighthouse::{Error, Lighthouse};

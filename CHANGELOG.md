@@ -8,8 +8,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
-- `Lighthouse::where_operator` for custom where-condition leaves with fallible typed translation, preserving
-  built-ins and defaults; custom HAS-count operators are not supported.
+- `Lighthouse::where_operator` registers a custom operator for `@whereConditions` and `@whereHasConditions`. The
+  callback turns the column and the value into a `Condition` or returns an error. A custom operator cannot be the
+  operator of a `HAS` count.
 
 ## [0.8.0] - 2026-12-19
 
