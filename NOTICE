@@ -27,6 +27,10 @@ Native custom where-operator registration was informed by nuwave/lighthouse v6.7
 (66fcd2d85abd64891ffed227ab884c2ce174ed7f), src/WhereConditions/Operator.php and SQLOperator.php.
 These sources were consulted, not executed or copied; the tests in tests/PORTS.md are not upstream test ports.
 
+Native caller-owned query enhancement was informed by nuwave/lighthouse v6.79.0
+(0f93c06315d3f3fc264c2076721ef194e270b572), src/Execution/ResolveInfo.php::enhanceBuilder.
+PHP sources and tests were consulted, not executed or copied; the native typed-builder design is not full PHP parity.
+
 The schema in graphql/schema.graphql is Lighthouse's default schema. The original is licensed under the MIT License:
 
 

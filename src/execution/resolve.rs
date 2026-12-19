@@ -20,6 +20,8 @@ use crate::schema::{Directive, Document, HasDirectives, PaginationKind};
 
 /// State shared by every resolver of a schema.
 pub(crate) struct Shared {
+    #[cfg(feature = "laravel")]
+    pub(crate) enhancement: Arc<super::enhancement::State>,
     pub(crate) document: Document,
     pub(crate) enums: Enums,
     pub(crate) lighthouse: Lighthouse,
@@ -488,14 +490,26 @@ async fn resolve(
             method(root.unwrap_or(&empty), final_args)
         }
         Resolver::Custom(resolver) => {
-            resolver(ResolveInfo::new(
+            let info = ResolveInfo::new(
                 root.cloned(),
                 final_args.clone(),
                 context.clone(),
                 call.parent_type,
                 call.field_name,
-            ))
-            .await
+            );
+            #[cfg(feature = "laravel")]
+            let info = {
+                let mut info = info;
+                if plan.enhancement {
+                    info.enhancement = Some(Arc::new(super::enhancement::Snapshot::capture(
+                        &shared.enhancement,
+                        builder,
+                        final_args,
+                    )));
+                }
+                info
+            };
+            resolver(info).await
         }
         Resolver::Auth => Ok(context
             .user()
