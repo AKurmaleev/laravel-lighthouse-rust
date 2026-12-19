@@ -4,6 +4,13 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project follows
 [Semantic Versioning](https://semver.org/) (0.x releases may change the API between minor versions).
 
+## [Unreleased]
+
+### Added
+
+- `@paginate(resolver:)` calls a registered resolver returning ready pagination JSON. The callback owns scoped
+  data and metadata; native limits and zero-size normalization apply without automatic query enhancement.
+
 ## [0.9.0] - 2026-12-19
 
 ### Added

@@ -487,15 +487,37 @@ async fn resolve(
             let empty = Map::new();
             method(root.unwrap_or(&empty), final_args)
         }
-        Resolver::Custom(resolver) => {
-            resolver(ResolveInfo::new(
+        Resolver::Custom(resolver) | Resolver::CustomPaginate(_, resolver) => {
+            let pagination = if let Resolver::CustomPaginate(pagination, _) = &plan.resolver {
+                Some((pagination, page_args(pagination, final_args)?.0))
+            } else {
+                None
+            };
+            let value = resolver(ResolveInfo::new(
                 root.cloned(),
                 final_args.clone(),
                 context.clone(),
                 call.parent_type,
                 call.field_name,
             ))
-            .await
+            .await?;
+            if let Some((pagination, 0)) = pagination {
+                let total = if pagination.kind == PaginationKind::Simple {
+                    0
+                } else {
+                    let info = if pagination.kind == PaginationKind::Connection {
+                        "pageInfo"
+                    } else {
+                        "paginatorInfo"
+                    };
+                    value[info]["total"]
+                        .as_u64()
+                        .or_else(|| value[info]["total"].as_str().and_then(|total| total.parse().ok()))
+                        .ok_or_else(|| Error::internal("Custom paginator result requires a non-negative total."))?
+                };
+                return paginate_rows(context, Vec::new(), total, pagination, final_args);
+            }
+            Ok(value)
         }
         Resolver::Auth => Ok(context
             .user()

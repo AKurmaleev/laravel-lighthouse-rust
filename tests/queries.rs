@@ -242,6 +242,628 @@ async fn paginate_with_where_like_and_order_by_enum() {
 }
 
 #[laravel::test]
+async fn paginate_resolver_returns_its_envelope_without_model_queries() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let observed = Arc::clone(&calls);
+    let lighthouse = laravel_lighthouse::Lighthouse::new()
+        .schema_sdl(
+            r#"
+            type Query {
+                warm: Int! @field(resolver: "Warm")
+                users: [User!]! @paginate(resolver: "Summary")
+            }
+            type User { id: ID! }
+            "#,
+        )
+        .resolver("Warm", |_| async { Ok(json!(1)) })
+        .resolver("Summary", move |info| {
+            observed.lock().unwrap().push(info.args);
+            async {
+                Ok(json!({
+                    "data": [{"id": 1}, {"id": 2}],
+                    "paginatorInfo": {
+                        "count": 2, "currentPage": 1, "firstItem": 1, "hasMorePages": false,
+                        "lastItem": 2, "lastPage": 1, "perPage": 5, "total": 2
+                    }
+                }))
+            }
+        });
+    let app = common::app_from(common::configure_with(
+        laravel_lighthouse::LighthouseServiceProvider::new(lighthouse),
+    ))
+    .await;
+    app.graphql("{ warm }").await.assert_ok().assert_graphql_ok();
+
+    let queries = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&queries);
+    app.scope(async || {
+        laravel::db::listen(move |_| {
+            counter.fetch_add(1, Ordering::SeqCst);
+        });
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+    .unwrap();
+
+    let response = app
+        .graphql("{ users(first: 5, page: 1) { data { id } paginatorInfo { count currentPage firstItem hasMorePages lastItem lastPage perPage total } } }")
+        .await;
+    println!("S6_PAGINATOR_RESPONSE {}", response.json());
+    response.assert_ok().assert_graphql_ok().assert_json_path(
+        "data.users",
+        json!({
+            "data": [{"id": "1"}, {"id": "2"}],
+            "paginatorInfo": {
+                "count": 2, "currentPage": 1, "firstItem": 1, "hasMorePages": false,
+                "lastItem": 2, "lastPage": 1, "perPage": 5, "total": 2
+            }
+        }),
+    );
+    assert_eq!(
+        *calls.lock().unwrap(),
+        vec![json!({"first": 5, "page": 1}).as_object().unwrap().clone()]
+    );
+    assert_eq!(queries.load(Ordering::SeqCst), 0);
+}
+
+fn paginator_resolver_schema(field: &str) -> laravel_lighthouse::Lighthouse {
+    laravel_lighthouse::Lighthouse::new()
+        .schema_sdl(format!(
+            "type Query {{ {field} }} type User {{ id: ID! posts: [Post!]! @hasMany }} type Post {{ id: ID! }} input Filter {{ id: Int @eq }}"
+        ))
+        .resolver("Page", |_| async { Ok(Value::Null) })
+}
+
+#[test]
+fn paginate_resolver_lookup_is_checked_at_build_time() {
+    use laravel_lighthouse::GraphQL;
+
+    GraphQL::build(paginator_resolver_schema(
+        "users: [User!]! @paginate(resolver: \"Page@__invoke\")",
+    ))
+    .unwrap();
+    for name in ["\"Missing\"", "\"\"", "null", "true"] {
+        let error = GraphQL::build(paginator_resolver_schema(&format!(
+            "users: [User!]! @paginate(resolver: {name})"
+        )))
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("no resolver") && error.contains("@paginate"), "{error}");
+    }
+}
+
+#[test]
+fn paginate_resolver_rejects_model_and_builder_conflicts() {
+    for arguments in [
+        "resolver: \"Page\", model: \"User\"",
+        "model: \"User\", resolver: \"Page\"",
+        "resolver: \"Page\", builder: \"Build\"",
+        "builder: \"Build\", resolver: \"Page\"",
+    ] {
+        let schema =
+            paginator_resolver_schema(&format!("users: [User!]! @paginate({arguments})")).builder("Build", |_, _| {});
+        let error = laravel_lighthouse::GraphQL::build(schema).unwrap_err().to_string();
+        assert!(error.contains("mutually exclusive"), "{error}");
+    }
+    for directives in [
+        "@field(resolver: \"Page\") @paginate(resolver: \"Page\")",
+        "@paginate(resolver: \"Page\") @field(resolver: \"Page\")",
+    ] {
+        let error =
+            laravel_lighthouse::GraphQL::build(paginator_resolver_schema(&format!("users: [User!]! {directives}")))
+                .unwrap_err()
+                .to_string();
+        assert!(error.contains("one resolver directive"), "{error}");
+    }
+}
+
+#[test]
+fn paginate_resolver_rejects_ignored_query_constraints() {
+    for field in [
+        "users: [User!]! @paginate(resolver: \"Page\", scopes: [\"tenant\"])",
+        "users(id: Int @eq): [User!]! @paginate(resolver: \"Page\")",
+        "users(input: Filter @spread): [User!]! @paginate(resolver: \"Page\")",
+        "users(where: _ @whereConditions(columns: [\"id\"])): [User!]! @paginate(resolver: \"Page\")",
+        "users(hasPosts: _ @whereHasConditions(relation: \"posts\", columns: [\"id\"])): [User!]! @paginate(resolver: \"Page\")",
+        "users: [User!]! @paginate(resolver: \"Page\") @where(key: \"id\", value: 1)",
+        "users: [User!]! @paginate(resolver: \"Page\") @orderBy(column: \"id\")",
+        "users: [User!]! @paginate(resolver: \"Page\") @builder(method: \"Constraint\")",
+        "users: [User!]! @paginate(resolver: \"Page\") @whereAuth(relation: \"posts\")",
+    ] {
+        let schema = paginator_resolver_schema(field)
+            .scope("User", "tenant", |_, _| {})
+            .builder_method("Constraint", |_, _| {});
+        let error = laravel_lighthouse::GraphQL::build(schema).unwrap_err().to_string();
+        assert!(error.contains("query constraints"), "{error}");
+    }
+}
+
+#[laravel::test]
+async fn paginate_resolver_checks_limits_before_invocation() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let observed = Arc::clone(&calls);
+    let schema = paginator_resolver_schema("users: [User!]! @paginate(resolver: \"Page\", maxCount: 2)").resolver(
+        "Page",
+        move |_| {
+            observed.fetch_add(1, Ordering::SeqCst);
+            async { Ok(Value::Null) }
+        },
+    );
+    let app = common::app_from(common::configure_with(
+        laravel_lighthouse::LighthouseServiceProvider::new(schema),
+    ))
+    .await;
+    for (first, message) in [
+        (
+            3,
+            "Maximum number of 2 requested items exceeded, got 3. Fetch smaller chunks.",
+        ),
+        (-1, "Requested pagination amount must be non-negative, got -1."),
+    ] {
+        app.graphql(&format!("{{ users(first: {first}) {{ data {{ id }} }} }}"))
+            .await
+            .assert_graphql_error_message(message);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[laravel::test]
+async fn paginate_resolver_zero_invokes_then_normalizes_existing_styles() {
+    use std::sync::{Arc, Mutex};
+
+    for style in ["PAGINATOR", "SIMPLE", "CONNECTION"] {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let observed = Arc::clone(&calls);
+        let page = if style == "CONNECTION" {
+            json!({"edges": [{"node": {"id": 7}, "cursor": "MQ=="}], "pageInfo": {
+                "hasNextPage": true, "hasPreviousPage": true, "startCursor": "MQ==", "endCursor": "MQ==",
+                "total": 9, "count": 1, "currentPage": 9, "lastPage": 9
+            }})
+        } else {
+            json!({"data": [{"id": 7}], "paginatorInfo": {
+                "count": 1, "currentPage": 9, "firstItem": 9, "hasMorePages": true,
+                "lastItem": 9, "lastPage": 9, "perPage": 5, "total": 9
+            }})
+        };
+        let schema =
+            paginator_resolver_schema(&format!("users: [User!]! @paginate(resolver: \"Page\", type: {style})"))
+                .resolver("Page", move |info| {
+                    observed.lock().unwrap().push(info.args);
+                    let page = page.clone();
+                    async move { Ok(page) }
+                });
+        let app = common::app_from(common::configure_with(
+            laravel_lighthouse::LighthouseServiceProvider::new(schema),
+        ))
+        .await;
+        let (query, args, expected) = if style == "CONNECTION" {
+            (
+                "{ users(first: 0, after: \"Mg==\") { edges { node { id } } pageInfo { total count currentPage lastPage hasNextPage hasPreviousPage startCursor endCursor } } }",
+                json!({"first": 0, "after": "Mg=="}),
+                json!({"edges": [], "pageInfo": {"total": 9, "count": 0, "currentPage": 1, "lastPage": 1,
+                    "hasNextPage": false, "hasPreviousPage": false, "startCursor": null, "endCursor": null}}),
+            )
+        } else if style == "SIMPLE" {
+            (
+                "{ users(first: 0, page: 0) { data { id } paginatorInfo { count currentPage firstItem lastItem perPage hasMorePages } } }",
+                json!({"first": 0, "page": 0}),
+                json!({"data": [], "paginatorInfo": {"count": 0, "currentPage": 1, "firstItem": null,
+                    "lastItem": null, "perPage": 0, "hasMorePages": false}}),
+            )
+        } else {
+            (
+                "{ users(first: 0, page: 0) { data { id } paginatorInfo { total count currentPage lastPage firstItem lastItem perPage hasMorePages } } }",
+                json!({"first": 0, "page": 0}),
+                json!({"data": [], "paginatorInfo": {"total": 9, "count": 0, "currentPage": 1, "lastPage": 1,
+                    "firstItem": null, "lastItem": null, "perPage": 0, "hasMorePages": false}}),
+            )
+        };
+        app.graphql(query)
+            .await
+            .assert_graphql_ok()
+            .assert_json_path("data.users", expected);
+        assert_eq!(*calls.lock().unwrap(), vec![args.as_object().unwrap().clone()]);
+    }
+}
+
+#[laravel::test]
+async fn paginate_resolver_preserves_already_paged_styles_and_totals_without_reads() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    for style in ["PAGINATOR", "SIMPLE", "CONNECTION"] {
+        let page = if style == "CONNECTION" {
+            json!({"edges": [{"node": {"id": 7}, "cursor": "Mw=="}], "pageInfo": {
+                "hasNextPage": true, "hasPreviousPage": true, "startCursor": "Mw==", "endCursor": "Mw==",
+                "total": 9, "count": 1, "currentPage": 2, "lastPage": 5
+            }})
+        } else {
+            json!({"data": [{"id": 7}], "paginatorInfo": {
+                "count": 1, "currentPage": 2, "firstItem": 3, "hasMorePages": true,
+                "lastItem": 3, "lastPage": 5, "perPage": 2, "total": 9
+            }})
+        };
+        let schema =
+            paginator_resolver_schema(&format!("users: [User!]! @paginate(resolver: \"Page\", type: {style})"))
+                .resolver("Page", move |_| {
+                    let page = page.clone();
+                    async move { Ok(page) }
+                });
+        let app = common::app_from(common::configure_with(
+            laravel_lighthouse::LighthouseServiceProvider::new(schema),
+        ))
+        .await;
+        app.graphql("{ __typename }").await.assert_graphql_ok();
+        let queries = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&queries);
+        app.scope(async || {
+            laravel::db::listen(move |_| {
+                counter.fetch_add(1, Ordering::SeqCst);
+            });
+            Ok::<_, laravel::Error>(())
+        })
+        .await
+        .unwrap();
+        let (query, expected) = match style {
+            "CONNECTION" => (
+                "{ users(first: 2, after: \"Mg==\") { edges { cursor node { id } } pageInfo { total count currentPage lastPage hasNextPage hasPreviousPage startCursor endCursor } } }",
+                json!({"edges": [{"node": {"id": "7"}, "cursor": "Mw=="}], "pageInfo": {
+                    "total": 9, "count": 1, "currentPage": 2, "lastPage": 5, "hasNextPage": true,
+                    "hasPreviousPage": true, "startCursor": "Mw==", "endCursor": "Mw=="}}),
+            ),
+            "SIMPLE" => (
+                "{ users(first: 2, page: 2) { data { id } paginatorInfo { count currentPage firstItem lastItem perPage hasMorePages } } }",
+                json!({"data": [{"id": "7"}], "paginatorInfo": {"count": 1, "currentPage": 2,
+                    "firstItem": 3, "lastItem": 3, "perPage": 2, "hasMorePages": true}}),
+            ),
+            _ => (
+                "{ users(first: 2, page: 2) { data { id } paginatorInfo { total count currentPage lastPage firstItem lastItem perPage hasMorePages } } }",
+                json!({"data": [{"id": "7"}], "paginatorInfo": {"total": 9, "count": 1, "currentPage": 2,
+                    "lastPage": 5, "firstItem": 3, "lastItem": 3, "perPage": 2, "hasMorePages": true}}),
+            ),
+        };
+        app.graphql(query)
+            .await
+            .assert_graphql_ok()
+            .assert_json_path("data.users", expected);
+        assert_eq!(queries.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[laravel::test]
+async fn paginate_resolver_inherits_native_defaults_and_forwards_page_arguments() {
+    use std::sync::{Arc, Mutex};
+
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let observed = Arc::clone(&calls);
+    let schema = paginator_resolver_schema(
+        "configured: [User!]! @paginate(resolver: \"Page\")
+         overridden: [User!]! @paginate(resolver: \"Page\", defaultCount: 3, maxCount: 4)
+         inherited: [User!]! @paginate(resolver: \"Page\", defaultCount: null, maxCount: null)",
+    )
+    .resolver("Page", move |info| {
+        observed
+            .lock()
+            .unwrap()
+            .push(json!({"field": info.field_name(), "args": info.args}));
+        async { Ok(json!({"data": []})) }
+    });
+    let app = common::app_from(
+        common::configure_with(laravel_lighthouse::LighthouseServiceProvider::new(schema))
+            .with_env("LIGHTHOUSE_PAGINATION_DEFAULT_COUNT", "2")
+            .with_env("LIGHTHOUSE_PAGINATION_MAX_COUNT", "3"),
+    )
+    .await;
+    for query in [
+        "{ configured(page: -2) { data { id } } }",
+        "{ overridden { data { id } } }",
+        "{ inherited { data { id } } }",
+    ] {
+        app.graphql(query).await.assert_graphql_ok();
+    }
+    assert_eq!(
+        *calls.lock().unwrap(),
+        vec![
+            json!({"field": "configured", "args": {"first": 2, "page": -2}}),
+            json!({"field": "overridden", "args": {"first": 3}}),
+            json!({"field": "inherited", "args": {"first": 2}}),
+        ]
+    );
+    app.graphql("{ overridden(first: 4) { data { id } } }")
+        .await
+        .assert_graphql_ok();
+    assert_eq!(
+        calls.lock().unwrap().last().unwrap(),
+        &json!({"field": "overridden", "args": {"first": 4}})
+    );
+    let before = calls.lock().unwrap().len();
+    for field in ["configured", "inherited"] {
+        app.graphql(&format!("{{ {field}(first: 4) {{ data {{ id }} }} }}"))
+            .await
+            .assert_graphql_error_message("Maximum number of 3 requested items exceeded, got 4. Fetch smaller chunks.");
+    }
+    let invalid = app.graphql("{ configured(first: null) { data { id } } }").await;
+    assert!(invalid.json()["data"].is_null());
+    assert!(
+        invalid.json()["errors"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("first")
+    );
+    assert_eq!(calls.lock().unwrap().len(), before);
+}
+
+#[laravel::test]
+async fn paginate_resolver_preserves_forwarding_guards_middleware_and_errors() {
+    use std::sync::{Arc, Mutex};
+
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let observed = Arc::clone(&calls);
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let callback_events = Arc::clone(&events);
+    let middleware_events = Arc::clone(&events);
+    let schema = laravel_lighthouse::Lighthouse::new()
+        .schema_sdl(
+            r#"
+            type Query {
+                parent: Parent! @field(resolver: "Parent")
+                users(note: String @rename(attribute: "label")): [User!]! @paginate(resolver: "Page")
+                guarded: [User!]! @guard @paginate(resolver: "Page")
+            }
+            type Parent { users(input: PageInput @spread): [User!]! @paginate(resolver: "Page") }
+            input PageInput { note: String @rename(attribute: "label") }
+            type User { id: ID! }
+        "#,
+        )
+        .resolver("Parent", |_| async { Ok(json!({"tag": "parent"})) })
+        .resolver("Page", move |info| {
+            callback_events.lock().unwrap().push("callback");
+            observed.lock().unwrap().push(json!({
+                "root": info.root, "args": info.args, "parent": info.parent_type(), "field": info.field_name(),
+                "user": info.context.user().and_then(|user| user.attributes().get("id")).cloned()
+            }));
+            let result = match info.args.get("label").and_then(Value::as_str) {
+                Some("client") => Err(laravel_lighthouse::Error::client("page denied")),
+                Some("internal") => Err(laravel_lighthouse::Error::internal("private paginator failure")),
+                _ => Ok(json!({"data": [{"id": 7}]})),
+            };
+            async move { result }
+        })
+        .field_middleware(move |info, next| {
+            let events = Arc::clone(&middleware_events);
+            Box::pin(async move {
+                let tracked = matches!(info.field_name(), "users" | "guarded");
+                if tracked {
+                    events.lock().unwrap().push("before");
+                }
+                let result = next.run(info).await;
+                if tracked {
+                    events.lock().unwrap().push("after");
+                }
+                result
+            })
+        });
+    let app = common::app_from(
+        common::configure_with(laravel_lighthouse::LighthouseServiceProvider::new(schema).auth::<common::User>())
+            .with_env("LIGHTHOUSE_DEBUG", "false"),
+    )
+    .await;
+    app.graphql("{ guarded(first: 1) { data { id } } }")
+        .await
+        .assert_graphql_error_message("Unauthenticated.");
+    assert!(calls.lock().unwrap().is_empty());
+    assert!(events.lock().unwrap().is_empty());
+
+    let user = common::user(&app, 1).await;
+    app.graphql("{ parent { alias: users(input: {note: \" hello \"}, first: 1, page: 1) { data { id } } } }")
+        .acting_as(&user)
+        .await
+        .assert_graphql_ok()
+        .assert_json_path("data.parent.alias.data", json!([{"id": "7"}]));
+    assert_eq!(
+        *calls.lock().unwrap(),
+        vec![json!({"root": {"tag": "parent"},
+        "args": {"label": "hello", "first": 1, "page": 1}, "parent": "Parent", "field": "users", "user": 1})]
+    );
+    assert_eq!(*events.lock().unwrap(), ["before", "callback", "after"]);
+    events.lock().unwrap().clear();
+    app.graphql("{ guarded(first: 1) { data { id } } }")
+        .acting_as(&user)
+        .await
+        .assert_graphql_ok()
+        .assert_json_path("data.guarded.data", json!([{"id": "7"}]));
+    assert_eq!(calls.lock().unwrap().len(), 2);
+    assert_eq!(*events.lock().unwrap(), ["before", "callback", "after"]);
+
+    for (note, message) in [("client", "page denied"), ("internal", "Internal server error")] {
+        events.lock().unwrap().clear();
+        let response = app
+            .graphql(&format!("{{ users(note: \"{note}\", first: 1) {{ data {{ id }} }} }}"))
+            .await;
+        response.assert_graphql_error_message(message);
+        assert!(response.json()["data"].is_null());
+        assert!(!response.json().to_string().contains("private paginator failure"));
+        assert_eq!(*events.lock().unwrap(), ["before", "callback", "after"]);
+    }
+    assert_eq!(calls.lock().unwrap().len(), 4);
+}
+
+#[laravel::test]
+async fn paginate_resolver_isolates_overlapping_users_arguments_and_aliases() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    let barrier = Arc::new(tokio::sync::Barrier::new(2));
+    let entered = Arc::new(AtomicUsize::new(0));
+    let observed = Arc::new(Mutex::new(Vec::new()));
+    let calls = Arc::clone(&observed);
+    let arrivals = Arc::clone(&entered);
+    let schema = laravel_lighthouse::Lighthouse::new()
+        .schema_sdl(
+            r#"
+            type Query { users(tag: String!): [Item!]! @guard @paginate(resolver: "Page") }
+            type Item { id: ID! tag: String! }
+        "#,
+        )
+        .resolver("Page", move |info| {
+            let barrier = Arc::clone(&barrier);
+            let entered = Arc::clone(&arrivals);
+            let observed = Arc::clone(&calls);
+            async move {
+                entered.fetch_add(1, Ordering::SeqCst);
+                barrier.wait().await;
+                assert_eq!(entered.load(Ordering::SeqCst), 2);
+                let user = info.context.user().unwrap().attributes()["id"].as_u64().unwrap();
+                let first = info.args["first"].as_u64().unwrap();
+                let page = info.args["page"].as_u64().unwrap();
+                let total = user + 8;
+                let item = (page - 1) * first + 1;
+                observed.lock().unwrap().push(json!({"user": user, "args": info.args,
+                    "field": info.field_name(), "parent": info.parent_type()}));
+                Ok(
+                    json!({"data": [{"id": user + 100, "tag": info.args["tag"]}], "paginatorInfo": {
+                        "count": 1, "currentPage": page, "firstItem": item, "lastItem": item,
+                        "perPage": first, "total": total, "lastPage": total.div_ceil(first),
+                        "hasMorePages": page < total.div_ceil(first)
+                    }}),
+                )
+            }
+        });
+    let app = common::app_from(common::configure_with(
+        laravel_lighthouse::LighthouseServiceProvider::new(schema).auth::<common::User>(),
+    ))
+    .await;
+    let left_user = common::user(&app, 1).await;
+    let right_user = common::user(&app, 2).await;
+    let (left, right) = tokio::time::timeout(std::time::Duration::from_secs(30), futures_util::future::join(
+        async { app.graphql("{ left: users(tag: \"alpha\", first: 1, page: 1) { data { id tag } paginatorInfo { count currentPage perPage total } } }").acting_as(&left_user).await },
+        async { app.graphql("{ right: users(tag: \"beta\", first: 2, page: 3) { data { id tag } paginatorInfo { count currentPage perPage total } } }").acting_as(&right_user).await },
+    )).await.expect("both resolver futures must reach the barrier");
+    left.assert_ok().assert_graphql_ok().assert_json_path("data", json!({"left": {
+        "data": [{"id": "101", "tag": "alpha"}], "paginatorInfo": {"count": 1, "currentPage": 1, "perPage": 1, "total": 9}
+    }}));
+    right.assert_ok().assert_graphql_ok().assert_json_path("data", json!({"right": {
+        "data": [{"id": "102", "tag": "beta"}], "paginatorInfo": {"count": 1, "currentPage": 3, "perPage": 2, "total": 10}
+    }}));
+    let mut observed = observed.lock().unwrap().clone();
+    observed.sort_by_key(|call| call["user"].as_u64().unwrap());
+    assert_eq!(
+        observed,
+        vec![
+            json!({"user": 1, "args": {"tag": "alpha", "first": 1, "page": 1}, "field": "users", "parent": "Query"}),
+            json!({"user": 2, "args": {"tag": "beta", "first": 2, "page": 3}, "field": "users", "parent": "Query"}),
+        ]
+    );
+    assert_eq!(entered.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn paginate_resolver_style_admission_does_not_silently_fallback() {
+    for (style, wrapper) in [
+        ("PAGINATOR", "UserPaginator"),
+        ("\"PAGINATOR\"", "UserPaginator"),
+        ("SIMPLE", "UserSimplePaginator"),
+        ("\"SIMPLE\"", "UserSimplePaginator"),
+        ("CONNECTION", "UserConnection"),
+        ("\"CONNECTION\"", "UserConnection"),
+        ("null", "UserPaginator"),
+    ] {
+        let graphql = laravel_lighthouse::GraphQL::build(paginator_resolver_schema(&format!(
+            "users: [User!]! @paginate(resolver: \"Page\", type: {style})"
+        )))
+        .unwrap();
+        assert!(graphql.sdl_sorted().contains(&format!("type {wrapper} {{")));
+    }
+    for style in [
+        "BOGUS",
+        "\"paginator\"",
+        "true",
+        "1",
+        "[PAGINATOR]",
+        "{kind: PAGINATOR}",
+    ] {
+        let error = laravel_lighthouse::GraphQL::build(paginator_resolver_schema(&format!(
+            "users: [User!]! @paginate(resolver: \"Page\", type: {style})"
+        )))
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("pagination type"), "{error}");
+    }
+}
+
+#[laravel::test]
+async fn paginate_resolver_invalid_results_fail_instead_of_falling_back() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let observed = Arc::clone(&calls);
+    let schema = paginator_resolver_schema("users(note: String): [User!]! @paginate(resolver: \"Page\")").resolver(
+        "Page",
+        move |info| {
+            observed.fetch_add(1, Ordering::SeqCst);
+            let page = match info.args["note"].as_str().unwrap() {
+                "null" => Value::Null,
+                "list" => json!({"data": "not a list"}),
+                _ => json!({"data": [], "paginatorInfo": {}}),
+            };
+            async move { Ok(page) }
+        },
+    );
+    let app = common::app_from(
+        common::configure_with(laravel_lighthouse::LighthouseServiceProvider::new(schema))
+            .with_env("LIGHTHOUSE_DEBUG", "false"),
+    )
+    .await;
+    app.graphql("{ __typename }").await.assert_graphql_ok();
+    let queries = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&queries);
+    app.scope(async || {
+        laravel::db::listen(move |_| {
+            counter.fetch_add(1, Ordering::SeqCst);
+        });
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+    .unwrap();
+    for (index, (note, first, data, message, path)) in [
+        (
+            "null",
+            1,
+            Value::Null,
+            "internal: non-null types require a return value",
+            Some(json!(["users"])),
+        ),
+        ("list", 1, json!({"users": null}), "Internal server error", None),
+        ("missing-total", 0, Value::Null, "Internal server error", None),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let response = app
+            .graphql(&format!(
+                "{{ users(note: \"{note}\", first: {first}) {{ data {{ id }} }} }}"
+            ))
+            .await;
+        response.assert_ok();
+        let value = response.json();
+        assert_eq!(value["data"], data);
+        assert_eq!(value["errors"].as_array().unwrap().len(), 1);
+        assert_eq!(value["errors"][0]["message"], message);
+        assert_eq!(value["errors"][0].get("path"), path.as_ref());
+        assert!(value["errors"][0].get("extensions").is_none());
+        assert_eq!(calls.load(Ordering::SeqCst), index + 1);
+    }
+    assert_eq!(queries.load(Ordering::SeqCst), 0);
+}
+
+#[laravel::test]
 async fn paginate_limits_and_simple_and_connection_styles() {
     let app = common::app().await;
 

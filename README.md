@@ -171,6 +171,36 @@ the pivot `role_user`. Register a model with `.model::<M>()` to use its table an
 `@model(table: "...")`. Relation directives also take `foreignKey`, `ownerKey`, `localKey`, `table`,
 `foreignPivotKey` and `relatedPivotKey` for other layouts.
 
+### Custom pagination resolvers
+
+`@paginate(resolver: "Page")` calls a registered `Lighthouse::resolver` returning ready JSON:
+`data`/`paginatorInfo` for `PAGINATOR` or `SIMPLE`, `edges`/`pageInfo` for `CONNECTION`.
+For positive sizes, the callback owns scoped reads, paging and consistent data/metadata; Lighthouse does not
+enhance a query or repage the result. An empty SIMPLE page:
+
+```rust
+use laravel_lighthouse::Lighthouse;
+use serde_json::{Value, json};
+
+let lighthouse = Lighthouse::new()
+    .schema_sdl(r#"
+        type Query { users: [User!]! @paginate(type: SIMPLE, resolver: "Empty", defaultCount: 1) }
+        type User { id: ID! }
+    "#)
+    .resolver("Empty", |info| async move {
+        Ok(json!({"data": [], "paginatorInfo": {
+            "count": 0, "currentPage": info.args.get("page").and_then(Value::as_i64).unwrap_or(1).max(1),
+            "firstItem": null, "lastItem": null, "perPage": info.args["first"], "hasMorePages": false
+        }}))
+    });
+```
+
+Unknown resolvers, `model`/`builder`, another resolver directive, scopes and query constraints such as `@eq`,
+`@whereConditions`, `@where`, `@orderBy`, `@builder` or `@whereAuth` are rejected at schema build.
+Native defaults and limits apply before invocation. With `first: 0`, the callback runs before empty-envelope
+normalization; PAGINATOR/CONNECTION require a readable nonnegative `paginatorInfo.total`/`pageInfo.total`
+even when unselected, while SIMPLE needs no total.
+
 ### Output attribute paths
 
 A dotted `@rename` attribute is a path into nested objects, as in PHP Lighthouse:

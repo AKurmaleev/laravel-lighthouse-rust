@@ -169,6 +169,7 @@ pub(crate) enum Resolver {
     Find,
     First,
     Paginate(Pagination),
+    CustomPaginate(Pagination, ResolverFn),
     Count {
         relation: Option<Relation>,
         column: String,
@@ -630,6 +631,37 @@ pub(crate) fn plan_field(
             "all" => Some(Resolver::All),
             "find" => Some(Resolver::Find),
             "first" => Some(Resolver::First),
+            "paginate" if directive.has("resolver") => {
+                if directive.args.get("type").is_some_and(|value| {
+                    !matches!(value, async_graphql::Value::Null) && directive.string("type").is_none()
+                }) {
+                    return Err(error(
+                        ty,
+                        field,
+                        "The pagination type of @paginate resolver must be PAGINATOR, SIMPLE or CONNECTION.",
+                    ));
+                }
+                if directive.has("model") || directive.has("builder") {
+                    return Err(error(
+                        ty,
+                        field,
+                        "@paginate resolver, model and builder are mutually exclusive.",
+                    ));
+                }
+                let name = directive.string("resolver").unwrap_or_default();
+                let found = lighthouse
+                    .resolvers
+                    .get(name)
+                    .or_else(|| {
+                        name.strip_suffix("@__invoke")
+                            .and_then(|short| lighthouse.resolvers.get(short))
+                    })
+                    .ok_or_else(|| error(ty, field, format!("no resolver [{name}] is registered for @paginate.")))?;
+                let pagination = pagination
+                    .clone()
+                    .ok_or_else(|| error(ty, field, "@paginate resolver needs generated pagination metadata."))?;
+                Some(Resolver::CustomPaginate(pagination, found.clone()))
+            }
             "paginate" => pagination.clone().map(Resolver::Paginate),
             "count" | "aggregate" => {
                 let relation_value = match directive.string("relation") {
@@ -907,6 +939,23 @@ pub(crate) fn plan_field(
         if !lighthouse.builder_methods.contains_key(method) {
             return Err(error(ty, field, format!("no builder method [{method}] is registered.")));
         }
+    }
+
+    if field
+        .directive("paginate")
+        .is_some_and(|directive| directive.has("resolver"))
+        && (!scopes.is_empty()
+            || has_builder_args(document, &field.args)
+            || !field_conditions.is_empty()
+            || !field_orders.is_empty()
+            || !field_builders.is_empty()
+            || field.has_directive("whereAuth"))
+    {
+        return Err(error(
+            ty,
+            field,
+            "@paginate resolver cannot apply query constraints; resolve scoped data in the callback.",
+        ));
     }
 
     let mut withs = Vec::new();

@@ -82,6 +82,28 @@ Implementation sources were consulted, not executed or copied; these tests are n
 - `advanced.rs::registered_where_operator_preserves_nested_related_and_paginated_constraints`: SQLite nested/related
   conditions, scopes, ordering, filtered pagination, callback errors and HAS-count rejection; not PostgreSQL or full PHP parity.
 
+## Native pagination resolvers (not PHP ports)
+
+Implementation reference: nuwave/lighthouse v6.77.1, commit **`66fcd2d85abd64891ffed227ab884c2ce174ed7f`**,
+[`PaginateDirective::resolveField` and directive definition](https://github.com/nuwave/lighthouse/blob/66fcd2d85abd64891ffed227ab884c2ce174ed7f/src/Pagination/PaginateDirective.php).
+PHP was consulted, not executed or copied. Rust callbacks return ready JSON envelopes, not PHP paginator objects;
+these native `queries.rs` tests are not upstream test ports or PHP parity claims:
+
+- `paginate_resolver_returns_its_envelope_without_model_queries` and
+  `paginate_resolver_preserves_already_paged_styles_and_totals_without_reads`: ready envelopes and no automatic
+  pagination reads across the three styles; query counters exclude callback-owned I/O and setup.
+- `paginate_resolver_lookup_is_checked_at_build_time`, `paginate_resolver_rejects_model_and_builder_conflicts`,
+  `paginate_resolver_rejects_ignored_query_constraints` and `paginate_resolver_style_admission_does_not_silently_fallback`:
+  lookup, incompatible combinations and style admission.
+- `paginate_resolver_checks_limits_before_invocation`, `paginate_resolver_zero_invokes_then_normalizes_existing_styles`
+  and `paginate_resolver_inherits_native_defaults_and_forwards_page_arguments`: native limits/defaults and zero handling;
+  the callback runs before empty normalization, with a readable nonnegative total required for PAGINATOR/CONNECTION
+  even when unselected, not for SIMPLE.
+- `paginate_resolver_preserves_forwarding_guards_middleware_and_errors` and
+  `paginate_resolver_invalid_results_fail_instead_of_falling_back`: callback context, guards, middleware and errors.
+- `paginate_resolver_isolates_overlapping_users_arguments_and_aliases`: two barrier-overlapped authenticated
+  requests retain distinct users, arguments, response aliases and caller-supplied data/metadata; callback field identity stays `Query.users`.
+
 ## Native handler characterization (not PHP ports)
 
 - `core.rs::where_conditions_rejects_unknown_handler_at_schema_build`,
