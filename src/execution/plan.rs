@@ -203,6 +203,14 @@ pub(crate) struct CacheSpec {
     pub(crate) private: bool,
 }
 
+/// One relation or count to load before resolving a field.
+#[derive(Clone)]
+pub(crate) struct EagerLoadSpec {
+    pub(crate) relation: String,
+    pub(crate) count: bool,
+    pub(crate) scopes: Vec<String>,
+}
+
 /// Everything a field needs at run time.
 #[derive(Clone)]
 pub(crate) struct FieldPlan {
@@ -231,8 +239,8 @@ pub(crate) struct FieldPlan {
     pub(crate) field_builders: Vec<(String, Json)>,
     /// `@globalId` on the field: encode the value as a Relay global ID.
     pub(crate) global_id: bool,
-    /// `@with(relation: ...)` (false) and `@withCount(relation: ...)` (true) on the field.
-    pub(crate) withs: Vec<(String, bool)>,
+    /// `@with` and `@withCount` entries, in declaration order.
+    pub(crate) withs: Vec<EagerLoadSpec>,
     /// `@lazyLoad(relations: [...])` on the field.
     pub(crate) lazy_loads: Vec<String>,
     /// `@event(dispatch: ...)` on the field.
@@ -777,7 +785,9 @@ pub(crate) fn plan_field(
             resolver = Some(found);
         }
 
-        if let Some(names) = directive.strings("scopes") {
+        if !matches!(directive.name.as_str(), "with" | "withCount")
+            && let Some(names) = directive.strings("scopes")
+        {
             scopes.extend(names);
         }
 
@@ -970,21 +980,40 @@ pub(crate) fn plan_field(
         let Some(relation_name) = directive.string("relation") else {
             return Err(error(ty, field, format!("@{} needs a `relation`.", directive.name)));
         };
-        if ty
+        let relation = ty
             .field(relation_name)
             .and_then(|relation_field| relation_of_field(document, lighthouse, ty, relation_field))
-            .is_none()
-        {
-            return Err(error(
-                ty,
-                field,
-                format!(
-                    "@{} needs a relation field [{relation_name}] with a relation directive on [{}].",
-                    directive.name, ty.name
-                ),
-            ));
+            .ok_or_else(|| {
+                error(
+                    ty,
+                    field,
+                    format!(
+                        "@{} needs a relation field [{relation_name}] with a relation directive on [{}].",
+                        directive.name, ty.name
+                    ),
+                )
+            })??;
+        let scopes = directive.strings("scopes").unwrap_or_default();
+        for scope in &scopes {
+            if !lighthouse
+                .scopes
+                .contains_key(&(relation.related.name.clone(), scope.clone()))
+            {
+                return Err(error(
+                    ty,
+                    field,
+                    format!(
+                        "no scope [{scope}] is registered for the model [{}].",
+                        relation.related.name
+                    ),
+                ));
+            }
         }
-        withs.push((relation_name.to_owned(), count));
+        withs.push(EagerLoadSpec {
+            relation: relation_name.to_owned(),
+            count,
+            scopes,
+        });
     }
 
     let lazy_loads: Vec<String> = field

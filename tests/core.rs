@@ -505,6 +505,179 @@ async fn where_conditions_validates_handlers_after_ast_changes() {
 }
 
 #[test]
+fn eager_scopes_reject_registration_on_the_method_return_type() {
+    for (directive, result, wrong_model) in [("with", "[ID!]!", "ID"), ("withCount", "Int!", "Int")] {
+        let lighthouse = Lighthouse::new()
+            .schema_sdl(format!(
+                r#"type Query {{ user: User @first }}
+                type User {{
+                    posts: [Post!]! @hasMany
+                    loaded: {result} @{directive}(relation: "posts", scopes: ["onlyPost"]) @method(name: "loaded")
+                }}
+                type Post {{ id: ID! }}"#,
+            ))
+            .scope(wrong_model, "onlyPost", |_, _| {})
+            .method("User", "loaded", |_, _| Ok(Value::Null));
+        let error = GraphQL::build(lighthouse)
+            .expect_err("eager scopes belong to the related model")
+            .to_string();
+        assert!(
+            error.contains("no scope [onlyPost] is registered for the model [Post]"),
+            "{error}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn eager_missing_keys_skip_reads_and_source_errors_stop_methods() {
+    use laravel_lighthouse::{Error, Result};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Default)]
+    struct FailedReads(AtomicUsize);
+    impl DataSource for FailedReads {
+        fn select(&self, _: QuerySpec) -> BoxFuture<'_, Result<Vec<Row>>> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Err(Error::internal("eager source failed")) })
+        }
+        fn aggregate(
+            &self,
+            _: QuerySpec,
+            _: Aggregate,
+            _: String,
+            _: Option<String>,
+        ) -> BoxFuture<'_, Result<Vec<(Value, Value)>>> {
+            Box::pin(async { Err(Error::internal("unexpected aggregate")) })
+        }
+        fn mutate(&self, _: Vec<Mutation>) -> BoxFuture<'_, Result<Vec<MutationOutput>>> {
+            Box::pin(async { Err(Error::internal("unexpected mutation")) })
+        }
+    }
+
+    for debug in [false, true] {
+        let methods = Arc::new(AtomicUsize::new(0));
+        let scopes = Arc::new(AtomicUsize::new(0));
+        let calls = Arc::clone(&methods);
+        let scope_calls = Arc::clone(&scopes);
+        let source = Arc::new(FailedReads::default());
+        let mut lighthouse = Lighthouse::new()
+            .schema_sdl(
+                r#"type Query {
+                    absent: User @field(resolver: "Absent")
+                    missing: User @field(resolver: "Missing")
+                    nullKey: User @field(resolver: "NullKey")
+                    present: User @field(resolver: "Present")
+                }
+                type User {
+                    posts: [Post!]! @hasMany
+                    summary: Summary @with(relation: "posts", scopes: ["visible"])
+                        @withCount(relation: "posts", scopes: ["visible"]) @method(name: "summary")
+                    native: Summary @with(relation: "posts") @withCount(relation: "posts") @method(name: "summary")
+                }
+                type Summary { rows: [Post!]! total: Int! }
+                type Post { id: ID! }"#,
+            )
+            .resolver("Absent", |_| async { Ok(Value::Null) })
+            .resolver("Missing", |_| async { Ok(json!({})) })
+            .resolver("NullKey", |_| async { Ok(json!({"id": null})) })
+            .resolver("Present", |_| async { Ok(json!({"id": 1})) })
+            .scope("Post", "visible", move |_, value| {
+                assert_eq!(value, &Value::Null);
+                scope_calls.fetch_add(1, Ordering::SeqCst);
+            })
+            .method("User", "summary", move |row, _| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Ok(json!({"rows": row["posts"], "total": row["posts_count"]}))
+            });
+        lighthouse.settings_mut().debug = debug;
+        let graphql = GraphQL::build(lighthouse).unwrap();
+        let response = graphql.execute_json("{ absent { summary { rows { id } total } } missing { summary { rows { id } total } } nullKey { summary { rows { id } total } } }", Context::new(source.clone())).await;
+        assert_eq!(
+            response,
+            json!({"data": {"absent": null, "missing": {"summary": {"rows": [], "total": 0}}, "nullKey": {"summary": {"rows": [], "total": 0}}}})
+        );
+        assert_eq!(source.0.load(Ordering::SeqCst), 0);
+        assert_eq!(methods.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            scopes.load(Ordering::SeqCst),
+            4,
+            "missing keys preserve scope callback timing"
+        );
+
+        let response = graphql
+            .execute_json(
+                "{ broken: present { summary { rows { id } total } } }",
+                Context::new(source.clone()),
+            )
+            .await;
+        let native = graphql
+            .execute_json(
+                "{ broken: present { summary: native { rows { id } total } } }",
+                Context::new(source.clone()),
+            )
+            .await;
+        assert_eq!(response["data"], json!({"broken": {"summary": null}}));
+        assert_eq!(response["data"], native["data"]);
+        let errors = |response: &Value| {
+            response["errors"].as_array().unwrap().iter().map(|error| {
+            json!({"message": error["message"], "path": error["path"], "extensions": error["extensions"]})
+        }).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            errors(&response),
+            errors(&native),
+            "scopes must preserve native error completion"
+        );
+        assert_eq!(response["errors"][0]["message"], "Internal server error");
+        assert_eq!(response["errors"][0]["path"], json!(["broken", "summary"]));
+        if debug {
+            assert_eq!(
+                response["errors"][0]["extensions"]["debugMessage"],
+                "eager source failed"
+            );
+        } else {
+            assert!(response["errors"][0].get("extensions").is_none());
+        }
+        assert_eq!(
+            source.0.load(Ordering::SeqCst),
+            2,
+            "one read per field, without fallback"
+        );
+        assert_eq!(scopes.load(Ordering::SeqCst), 5);
+        assert_eq!(
+            methods.load(Ordering::SeqCst),
+            2,
+            "failed reads must stop before the method"
+        );
+    }
+}
+
+#[test]
+fn eager_missing_relation_and_unknown_related_scope_are_rejected() {
+    for directive in ["with", "withCount"] {
+        for (arguments, expected) in [
+            (String::new(), "requires the argument `relation`"),
+            (
+                r#"(relation: "missing")"#.to_owned(),
+                "needs a relation field [missing]",
+            ),
+            (
+                r#"(relation: "posts", scopes: ["missing"])"#.to_owned(),
+                "no scope [missing] is registered for the model [Post]",
+            ),
+        ] {
+            let lighthouse = Lighthouse::new()
+                .schema_sdl(format!("type Query {{ user: User @first }} type User {{ posts: [Post!]! @hasMany loaded: Int @{directive}{arguments} @method(name: \"loaded\") }} type Post {{ id: ID! }}"))
+                .method("User", "loaded", |_, _| Ok(json!(0)));
+            let error = GraphQL::build(lighthouse)
+                .expect_err("invalid eager configuration must fail at build time")
+                .to_string();
+            assert!(error.contains(expected), "{error}");
+        }
+    }
+}
+
+#[test]
 fn prints_the_client_schema_with_generated_types() {
     let sdl = GraphQL::build(lighthouse()).unwrap().sdl();
 

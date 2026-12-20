@@ -3,6 +3,7 @@
 use serde_json::Value as Json;
 
 use super::loader::{KeyValue, load_related};
+use super::plan::EagerLoadSpec;
 use super::resolve::{Shared, apply_global_scopes};
 use crate::datasource::{Context, Row};
 use crate::error::{Error, Result};
@@ -14,17 +15,18 @@ pub(crate) async fn load_withs(
     shared: &Shared,
     context: &Context,
     type_name: &str,
-    withs: &[(String, bool)],
+    withs: &[EagerLoadSpec],
     row: &mut Row,
 ) -> Result<()> {
-    for (name, count) in withs {
+    for entry in withs {
+        let name = &entry.relation;
         let mut rows = vec![row.clone()];
-        attach(shared, context, type_name, name, &mut rows).await?;
+        attach(shared, context, type_name, name, &entry.scopes, &mut rows).await?;
         let Some(loaded) = rows.pop().and_then(|mut loaded| loaded.remove(name)) else {
             continue;
         };
 
-        if *count {
+        if entry.count {
             let total = match &loaded {
                 Json::Array(items) => items.len(),
                 Json::Null => 0,
@@ -57,7 +59,7 @@ pub(crate) async fn lazy_load(
     };
 
     for name in relations {
-        attach(shared, context, type_name, name, &mut rows).await?;
+        attach(shared, context, type_name, name, &[], &mut rows).await?;
     }
 
     match result {
@@ -83,7 +85,14 @@ pub(crate) async fn lazy_load(
 }
 
 /// Attach the relation `name` to every row, in one batch.
-async fn attach(shared: &Shared, context: &Context, type_name: &str, name: &str, rows: &mut [Row]) -> Result<()> {
+async fn attach(
+    shared: &Shared,
+    context: &Context,
+    type_name: &str,
+    name: &str,
+    scopes: &[String],
+    rows: &mut [Row],
+) -> Result<()> {
     let relation = shared
         .relation(type_name, name)
         .ok_or_else(|| Error::internal(format!("no relation [{name}] on [{type_name}]")))?;
@@ -94,6 +103,19 @@ async fn attach(shared: &Shared, context: &Context, type_name: &str, name: &str,
         .collect();
 
     let mut spec = QuerySpec::table(relation.related.table.clone());
+    for name in scopes {
+        let scope = shared
+            .lighthouse
+            .scopes
+            .get(&(relation.related.name.clone(), name.clone()))
+            .ok_or_else(|| {
+                Error::internal(format!(
+                    "no scope [{name}] is registered for [{}]",
+                    relation.related.name
+                ))
+            })?;
+        scope(&mut spec, &Json::Null);
+    }
     apply_global_scopes(&shared.lighthouse, &relation.related, &mut spec, None, &[]);
     let mut loaded = if values.is_empty() {
         std::collections::HashMap::new()

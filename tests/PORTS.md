@@ -136,6 +136,34 @@ restricted additive typed queries, not PHP builder replacement, directive filter
   `enhancement_preserves_recursive_plain_inputs_and_shared_input_types`: recursive plain inputs remain valid,
   while non-spread nested builder directives reject before scope callbacks or reads.
 
+## Native scoped eager loading (not PHP ports)
+
+Reference: nuwave/lighthouse v6.79.0, commit **`0f93c06315d3f3fc264c2076721ef194e270b572`**,
+[`WithRelationDirective::handleField`](https://github.com/nuwave/lighthouse/blob/0f93c06315d3f3fc264c2076721ef194e270b572/src/Schema/Directives/WithRelationDirective.php)
+and [`RelationDirectiveHelpers::makeBuilderDecorator`](https://github.com/nuwave/lighthouse/blob/0f93c06315d3f3fc264c2076721ef194e270b572/src/Schema/Directives/RelationDirectiveHelpers.php).
+The related-field isolation contracts in
+[`WithDirectiveTest`](https://github.com/nuwave/lighthouse/blob/0f93c06315d3f3fc264c2076721ef194e270b572/tests/Integration/Schema/Directives/WithDirectiveTest.php)
+(`testResolvesFromOwnRelationWhenAnotherFieldFiltersTheSameRelation`) and
+[`WithCountDirectiveTest`](https://github.com/nuwave/lighthouse/blob/0f93c06315d3f3fc264c2076721ef194e270b572/tests/Integration/Schema/Directives/WithCountDirectiveTest.php)
+(`testResolvesFromOwnCountWhenAnotherFieldCountsTheSameRelation`) informed native fixtures, not PHP test ports.
+PHP sources/tests were consulted, not executed or copied.
+
+- `advanced.rs::scoped_with_filters_related_rows_before_method`: scoped rows reach the method before resolution.
+- `advanced.rs::scoped_with_admits_scalar_method` and `scoped_with_count_admits_scalar_method_and_filters_count`:
+  related-model admission and actual scalar list/count results.
+- `advanced.rs::eager_scopes_keep_entry_order_and_parent_request_isolation`: repeated declarations/scopes,
+  reversed declaration/selection order, aliases, parents and successive requests, globals and soft deletes.
+- `advanced.rs::eager_scopes_preserve_custom_keys_pivot_through_and_lazy_loading`: existing relation mappings,
+  pivot values and unscoped lazy loading remain intact.
+- `core.rs::eager_scopes_reject_registration_on_the_method_return_type` and
+  `eager_missing_relation_and_unknown_related_scope_are_rejected`: relation and related-scope admission.
+- `core.rs::eager_missing_keys_skip_reads_and_source_errors_stop_methods`: missing-key read avoidance,
+  source-error propagation before the method and unchanged native error completion/debug behavior.
+
+Rust retains same-parent public relation-field lookup and native `Null` scope payloads, not PHP's full argument
+builder decorator or dotted relation paths. Counts still load related rows; no SQL-count, batching/query-count,
+concurrent-request or full PHP parity claim. See [NOTICE](../NOTICE) for provenance.
+
 ## Native handler characterization (not PHP ports)
 
 - `core.rs::where_conditions_rejects_unknown_handler_at_schema_build`,
