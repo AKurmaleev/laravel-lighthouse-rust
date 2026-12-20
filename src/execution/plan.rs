@@ -642,15 +642,6 @@ pub(crate) fn plan_field(
             "find" => Some(Resolver::Find),
             "first" => Some(Resolver::First),
             "paginate" if directive.has("resolver") => {
-                if directive.args.get("type").is_some_and(|value| {
-                    !matches!(value, async_graphql::Value::Null) && directive.string("type").is_none()
-                }) {
-                    return Err(error(
-                        ty,
-                        field,
-                        "The pagination type of @paginate resolver must be PAGINATOR, SIMPLE or CONNECTION.",
-                    ));
-                }
                 if directive.has("model") || directive.has("builder") {
                     return Err(error(
                         ty,

@@ -46,7 +46,7 @@ PHP sources and tests were consulted, not executed or copied; the native control
 
 Relation pagination follows nuwave/lighthouse v6.79.0 (0f93c06315d3f3fc264c2076721ef194e270b572),
 RelationDirective::manipulateFieldDefinition and the MorphToMany, MorphedByMany and HasManyThrough
-directive definitions. These sources informed native Rust tests and were neither copied nor executed.
+directive definitions. These sources informed native Rust tests and were not copied.
 
 The schema in graphql/schema.graphql is Lighthouse's default schema. The original is licensed under the MIT License:
 

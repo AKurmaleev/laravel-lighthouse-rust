@@ -108,17 +108,27 @@ fn apply_visibility(document: &mut Document, environment: &str) -> Result<Vec<(S
     Ok(discarded)
 }
 
-fn pagination_kind(
-    directive: &Directive,
-    default: Option<PaginationKind>,
-) -> Result<Option<PaginationKind>, SchemaError> {
+pub(super) const PAGINATION_DIRECTIVES: [&str; 7] = [
+    "paginate",
+    "hasMany",
+    "belongsToMany",
+    "hasManyThrough",
+    "morphMany",
+    "morphToMany",
+    "morphedByMany",
+];
+
+pub(super) fn pagination_kind(directive: &Directive) -> Result<Option<PaginationKind>, SchemaError> {
+    let value = match directive.args.get("type") {
+        None | Some(Value::Null) => return Ok((directive.name == "paginate").then_some(PaginationKind::Paginator)),
+        Some(value) => value,
+    };
     match directive.string("type") {
-        None => Ok(default),
         Some("PAGINATOR") => Ok(Some(PaginationKind::Paginator)),
         Some("SIMPLE") => Ok(Some(PaginationKind::Simple)),
         Some("CONNECTION") => Ok(Some(PaginationKind::Connection)),
-        Some(other) => Err(SchemaError::definition(format!(
-            "The pagination type [{other}] of @{} is not one of PAGINATOR, SIMPLE or CONNECTION.",
+        _ => Err(SchemaError::definition(format!(
+            "The pagination type [{value}] of @{} is not one of PAGINATOR, SIMPLE or CONNECTION.",
             directive.name
         ))),
     }
@@ -133,25 +143,10 @@ fn apply_pagination(document: &mut Document, settings: &Settings) -> Result<(), 
         let Some(fields) = ty.fields_mut() else { continue };
 
         for field in fields.iter_mut() {
-            let (directive, default) = if let Some(directive) = field.directive("paginate") {
-                (directive.clone(), Some(PaginationKind::Paginator))
-            } else if let Some(directive) = [
-                "hasMany",
-                "belongsToMany",
-                "hasManyThrough",
-                "morphMany",
-                "morphToMany",
-                "morphedByMany",
-            ]
-            .into_iter()
-            .find_map(|name| field.directive(name))
-            {
-                (directive.clone(), None)
-            } else {
+            let Some(directive) = PAGINATION_DIRECTIVES.into_iter().find_map(|name| field.directive(name)) else {
                 continue;
             };
-
-            let Some(kind) = pagination_kind(&directive, default)? else {
+            let Some(kind) = pagination_kind(directive)? else {
                 continue;
             };
 

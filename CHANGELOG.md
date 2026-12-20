@@ -19,6 +19,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Invalid pagination types such as `type: true` now fail at schema build time instead of being ignored.
 - `@morphToMany`, `@morphedByMany` and `@hasManyThrough` now respect the `PAGINATOR`, `SIMPLE` and `CONNECTION` pagination types.
 - Paginated `@belongsToMany` relations now preserve pivot attributes and count duplicate links correctly. Pivot loading also avoids repeated scans of pivot rows. ([#26](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/26))
 - `@with` and `@withCount` validate and apply each declaration's scopes to the related model before field

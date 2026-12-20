@@ -57,7 +57,7 @@ method and the three directive definitions in nuwave/lighthouse v6.79.0 informed
 
 - `relations.rs::paginated_morph_to_many_and_inverse_keep_the_right_pivot_rows` checks both directions, morph types and pivot data.
 - `relations.rs::paginated_has_many_through_applies_the_parent_and_scope_before_paging` checks scoped pages, totals and limits.
-- `core.rs::rejects_unknown_pagination_types_on_relations` checks schema errors for unknown pagination types.
+- `core.rs::rejects_invalid_pagination_types` covers unknown names and invalid literals on relations and `@paginate`.
 
 ## Native output rename characterization (not PHP ports)
 
