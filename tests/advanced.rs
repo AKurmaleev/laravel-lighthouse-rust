@@ -612,6 +612,24 @@ async fn events_builders_namespaces_and_validators() {
 }
 
 #[laravel::test]
+async fn registered_validators_enforce_supported_rules_over_http() {
+    let app = common::app().await;
+
+    app.graphql(r#"{ validated(input: { email: "nope" }) }"#)
+        .await
+        .assert_graphql_validation_keys(&["input.email"]);
+    app.graphql(r#"{ validated(input: { email: "ok@example.com" }) }"#)
+        .await
+        .assert_graphql_ok();
+    app.graphql("{ validatedField }")
+        .await
+        .assert_graphql_validation_keys(&["email"]);
+    app.graphql(r#"{ validatedField(email: "ok@example.com") }"#)
+        .await
+        .assert_graphql_ok();
+}
+
+#[laravel::test]
 async fn complexity_functions_count_toward_the_limit() {
     let app = common::app_from(common::configure().with_env("LIGHTHOUSE_SECURITY_MAX_QUERY_COMPLEXITY", "9")).await;
 

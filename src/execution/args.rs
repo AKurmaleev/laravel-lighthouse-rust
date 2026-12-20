@@ -189,7 +189,7 @@ pub(crate) fn collect_rules(
     args: &Row,
     prefix: &str,
     out: &mut Vec<FieldRules>,
-) {
+) -> Result<()> {
     for def in defs {
         let path = if prefix.is_empty() {
             def.name.clone()
@@ -245,23 +245,24 @@ pub(crate) fn collect_rules(
 
         let nested = |row: &Row, path: &str, out: &mut Vec<FieldRules>| {
             if let Some(validator) = validator {
-                out.extend(validator_rules(validator.as_ref(), row, path));
+                out.extend(validator_rules(validator.as_ref(), row, path)?);
             }
-            collect_rules(lighthouse, document, fields, row, path, out);
+            collect_rules(lighthouse, document, fields, row, path, out)
         };
 
         match value {
-            Some(Json::Object(row)) => nested(row, &path, out),
+            Some(Json::Object(row)) => nested(row, &path, out)?,
             Some(Json::Array(items)) => {
                 for (index, item) in items.iter().enumerate() {
                     if let Json::Object(row) = item {
-                        nested(row, &format!("{path}.{index}"), out);
+                        nested(row, &format!("{path}.{index}"), out)?;
                     }
                 }
             }
             _ => {}
         }
     }
+    Ok(())
 }
 
 /// The validator of an input type with `@validator`.
@@ -277,22 +278,24 @@ fn input_validator<'a>(lighthouse: &'a Lighthouse, document: &Document, type_nam
 pub(crate) type ValidatorFnRef = dyn Fn(&Row) -> Vec<(String, Vec<String>)> + Send + Sync;
 
 /// The rules a `@validator` returns, at paths under `prefix`.
-pub(crate) fn validator_rules(validator: &ValidatorFnRef, input: &Row, prefix: &str) -> Vec<FieldRules> {
+pub(crate) fn validator_rules(validator: &ValidatorFnRef, input: &Row, prefix: &str) -> Result<Vec<FieldRules>> {
     validator(input)
         .into_iter()
-        .filter_map(|(field, rules)| {
+        .map(|(field, rules)| {
             let rules = rules
                 .iter()
                 .map(|rule| RuleSpec::parse(rule))
                 .collect::<std::result::Result<Vec<_>, _>>()
-                .ok()?;
+                .map_err(|_| {
+                    Error::internal("A registered validator returned an unsupported or malformed validation rule.")
+                })?;
             let kind = match input.get(&field) {
                 Some(Json::Number(_)) => ValueKind::Number,
                 Some(Json::Array(_)) => ValueKind::List,
                 Some(Json::String(_)) => ValueKind::String,
                 _ => ValueKind::Other,
             };
-            Some(FieldRules {
+            Ok(FieldRules {
                 path: if prefix.is_empty() {
                     field
                 } else {

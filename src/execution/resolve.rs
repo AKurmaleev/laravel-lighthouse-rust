@@ -81,11 +81,11 @@ pub(crate) async fn run(shared: &Shared, plan: &FieldPlan, call: Call<'_>) -> Re
 
     if plan.has_rules || plan.validator.is_some() {
         let mut rules = Vec::new();
-        collect_rules(&shared.lighthouse, document, &plan.field.args, &args, "", &mut rules);
+        collect_rules(&shared.lighthouse, document, &plan.field.args, &args, "", &mut rules)?;
         if let Some(name) = &plan.validator
             && let Some(validator) = shared.lighthouse.validators.get(name)
         {
-            rules.extend(super::args::validator_rules(validator.as_ref(), &args, ""));
+            rules.extend(super::args::validator_rules(validator.as_ref(), &args, "")?);
         }
         if !rules.is_empty() {
             context.source().validate(rules, args.clone()).await?;

@@ -215,6 +215,159 @@ async fn run(graphql: &GraphQL, source: Arc<Memory>, query: &str) -> Value {
 }
 
 #[tokio::test]
+async fn validator_callback_parse_errors_fail_closed_before_resolver() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let resolver_calls = Arc::clone(&calls);
+    let graphql = GraphQL::build(
+        Lighthouse::new()
+            .schema_sdl(
+                r#"type Query {
+                    checked(email: String): Boolean @field(resolver: "Checked") @validator(class: "CheckedRules")
+                }"#,
+            )
+            .validator("CheckedRules", |_| {
+                vec![(
+                    "email".to_owned(),
+                    vec!["required".to_owned(), "unsupported_private_marker".to_owned()],
+                )]
+            })
+            .resolver("Checked", move |_| {
+                resolver_calls.fetch_add(1, Ordering::SeqCst);
+                async { Ok(json!(true)) }
+            }),
+    )
+    .unwrap();
+
+    let response = run(&graphql, source(), r#"{ checked(email: "input_private_marker") }"#).await;
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        0,
+        "invalid rules must stop before the resolver"
+    );
+    assert_eq!(response["errors"][0]["message"], "Internal server error");
+    assert_eq!(response["data"]["checked"], Value::Null);
+}
+
+#[tokio::test]
+async fn invalid_validator_rules_are_redacted_on_fields_and_nested_lists() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    for rule in ["unsupported_private_marker:parameter_private_marker", "between:1"] {
+        for debug in [false, true] {
+            for (query, nested_calls, field_calls) in [
+                (r#"{ checked(email: "input_private_marker") }"#, 0, 1),
+                (
+                    r#"{ checked(input: {items: [{email: "valid"}, {email: "input_private_marker"}, {email: "unvisited"}]}) }"#,
+                    2,
+                    0,
+                ),
+                (r#"{ checked(item: {email: "input_private_marker"}) }"#, 1, 0),
+            ] {
+                let visits = Arc::new(AtomicUsize::new(0));
+                let fields = Arc::new(AtomicUsize::new(0));
+                let calls = Arc::new(AtomicUsize::new(0));
+                let input_visits = Arc::clone(&visits);
+                let field_visits = Arc::clone(&fields);
+                let resolver_calls = Arc::clone(&calls);
+                let mut lighthouse = Lighthouse::new()
+                    .schema_sdl(
+                        r#"input Item @validator(class: "ItemRules") { email: String }
+                        input Batch { items: [Item!]! }
+                        type Query {
+                            checked(email: String, input: Batch, item: Item): Boolean
+                                @field(resolver: "Checked") @validator(class: "FieldRules")
+                        }"#,
+                    )
+                    .validator("ItemRules", move |input| {
+                        input_visits.fetch_add(1, Ordering::SeqCst);
+                        let rules = if input["email"] == "valid" {
+                            vec!["email".to_owned()]
+                        } else {
+                            vec!["required".to_owned(), rule.to_owned()]
+                        };
+                        vec![("email".to_owned(), rules)]
+                    })
+                    .validator("FieldRules", move |_| {
+                        field_visits.fetch_add(1, Ordering::SeqCst);
+                        vec![("email".to_owned(), vec!["required".to_owned(), rule.to_owned()])]
+                    })
+                    .resolver("Checked", move |_| {
+                        resolver_calls.fetch_add(1, Ordering::SeqCst);
+                        async { Ok(json!(true)) }
+                    });
+                lighthouse.settings_mut().debug = debug;
+                let response = run(&GraphQL::build(lighthouse).unwrap(), source(), query).await;
+                assert_eq!(calls.load(Ordering::SeqCst), 0);
+                assert_eq!(visits.load(Ordering::SeqCst), nested_calls);
+                assert_eq!(fields.load(Ordering::SeqCst), field_calls);
+                assert_eq!(response["data"], json!({"checked": null}));
+                assert_eq!(response["errors"].as_array().unwrap().len(), 1);
+                let error = &response["errors"][0];
+                assert_eq!(error["message"], "Internal server error");
+                assert_eq!(error["path"], json!(["checked"]));
+                if debug {
+                    assert_eq!(
+                        error["extensions"],
+                        json!({"debugMessage": "A registered validator returned an unsupported or malformed validation rule."})
+                    );
+                } else {
+                    assert!(error.get("extensions").is_none());
+                }
+                let output = response.to_string();
+                assert!(!output.contains("private_marker"), "callback details must stay private");
+                assert!(!output.contains("between"), "malformed rule details must stay private");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn valid_and_empty_validator_callbacks_preserve_input_and_order() {
+    let visits = Arc::new(Mutex::new(Vec::new()));
+    let input_visits = Arc::clone(&visits);
+    let field_visits = Arc::clone(&visits);
+    let resolver_visits = Arc::clone(&visits);
+    let graphql = GraphQL::build(
+        Lighthouse::new()
+            .schema_sdl(
+                r#"input CheckedItem @validator(class: "ItemRules") { email: String }
+                type Query {
+                    checked(items: [CheckedItem!]!): [Item!]! @field(resolver: "Checked") @validator(class: "FieldRules")
+                }
+                type Item { email: String }"#,
+            )
+            .validator("ItemRules", move |input| {
+                input_visits.lock().unwrap().push(input["email"].as_str().unwrap().to_owned());
+                if input["email"] == "empty" { Vec::new() } else { vec![("email".to_owned(), vec!["required".to_owned(), "email".to_owned()])] }
+            })
+            .validator("FieldRules", move |_| {
+                field_visits.lock().unwrap().push("field".to_owned());
+                Vec::new()
+            })
+            .resolver("Checked", move |info| {
+                resolver_visits.lock().unwrap().push("resolver".to_owned());
+                async move { Ok(info.args["items"].clone()) }
+            }),
+    ).unwrap();
+    let response = run(
+        &graphql,
+        source(),
+        r#"{ checked(items: [{email: "ok@example.com"}, {email: "empty"}]) { email } }"#,
+    )
+    .await;
+    assert_eq!(
+        response,
+        json!({"data": {"checked": [{"email": "ok@example.com"}, {"email": "empty"}]}})
+    );
+    assert_eq!(
+        *visits.lock().unwrap(),
+        ["ok@example.com", "empty", "field", "resolver"]
+    );
+}
+
+#[tokio::test]
 async fn executes_directives_over_a_custom_data_source() {
     let graphql = GraphQL::build(lighthouse()).unwrap();
     let source = source();
