@@ -25,9 +25,9 @@ fn validate(previous: &QuerySpec, next: &QuerySpec, columns: &[String]) -> Resul
         || *trashed != Trashed::Without
         || limit.is_some()
         || offset.is_some()
-        || !orders.is_empty()
+        || *orders != previous.orders
         || !conditions.starts_with(&previous.conditions)
-        || conditions.iter().any(|condition| {
+        || conditions[previous.conditions.len()..].iter().any(|condition| {
             !matches!(condition,
             Condition::Compare { column, part: None, .. } if columns.contains(column))
         })
@@ -41,9 +41,11 @@ impl ResolveInfo {
     /// Add the supported Lighthouse constraints to a caller-owned canonical model query.
     ///
     /// This opt-in helper is for ordinary named `@field` resolvers on `Query`. Basic
-    /// `@eq` arguments must be flat, directly or through `@spread`; plain input data may
-    /// remain nested. Other query-builder directives, field-level query constraints and
-    /// custom resolver-directive replacements are unsupported, not silently ignored.
+    /// `@eq`, built-in grouped `@whereConditions` and plain argument `@orderBy` are
+    /// supported directly or through `@spread`; plain input data may remain nested.
+    /// Custom condition handlers/operators, HAS/relations, JSON-specific conditions, other
+    /// query-builder directives, field constraints and resolver-directive replacements
+    /// are unsupported, not silently ignored.
     /// Classification follows final schema definitions, including omitted input branches;
     /// it is not limited to directives on values supplied by the current request.
     ///
@@ -53,7 +55,14 @@ impl ResolveInfo {
     /// relation source or prior enhancement. Arbitrary source changes and prior enhancement
     /// cannot be detected through the ORM public API; these remain caller preconditions.
     /// Existing caller joins, predicates, ordering and other builder state are retained;
-    /// appended comparisons are qualified to the canonical model table.
+    /// appended leaf columns and order terms are qualified to the canonical model table.
+    /// Client orders append after caller orders in supplied order, without deduplication.
+    /// Empty groups emit no predicate; mixed nodes combine their leaf and groups with AND,
+    /// unlike the inherited PHP boolean inside OR. Leaves admit scalar comparisons, scalar
+    /// IN/NOT_IN lists, exactly two BETWEEN/NOT_BETWEEN bounds and null checks. Missing
+    /// comparison values differ from explicit null; a null operator uses native equality.
+    /// LIKE/NOT_LIKE reuse native Rust
+    /// case-insensitive matching, not PostgreSQL PHP LIKE semantics.
     ///
     /// Explicit named scopes run in order with an immutable object of finalized arguments,
     /// then registered global scopes run. Scopes may only append flat native comparisons
@@ -68,23 +77,31 @@ impl ResolveInfo {
     /// Trusted synchronous callbacks must not perform I/O; synchrony does not bound their
     /// output or make external effects reversible. Independently constructed count/row
     /// builders may each be enhanced; repeated enhancement is not promised idempotent.
-    /// This method does not execute, count, paginate or open a transaction.
+    /// Before private copies or recursive construction of supplied built-in grouped inputs,
+    /// a guard permits at most 16 condition objects along a branch (32 generated wrapper/leaf
+    /// levels) and value depth 32 from each grouped root (33 including its argument-map wrapper).
+    /// Unrelated finalized scope arguments and existing flat comparisons are not traversed or
+    /// restricted by this guard. Flat width is not capped. These helper-only limits do not bound
+    /// earlier parsing/copies, opaque caller queries, trusted callback output or total work;
+    /// they are not an end-to-end stack-safety guarantee. This method does not execute, count,
+    /// paginate or open a transaction.
     ///
     /// # Errors
     ///
+    /// Returns a fixed client-safe nesting error when the structural input guard is exceeded.
     /// Returns an internal error for unsupported operations, missing/conflicting canonical
-    /// registration, unknown columns/scopes or non-additive scope output. All helper
+    /// registration, unknown columns/scopes, malformed built-in conditions or non-additive
+    /// scope output. Custom operator callbacks are not dispatched. All helper
     /// validation finishes before predicates are appended to the passed builder. Errors
     /// return no builder and never trigger fallback reads; callback effects are not rolled back.
     pub fn enhance_builder<M: Model>(&self, builder: Builder<M>, scopes: &[&str]) -> Result<Builder<M>> {
         let snapshot = self.enhancement.as_ref().ok_or_else(invalid)?;
+        snapshot.check_depth()?;
         let args = &snapshot.builder;
-        if !args.orders.is_empty()
-            || args.limit.is_some()
+        if args.limit.is_some()
             || !args.scopes.is_empty()
             || !args.searches.is_empty()
             || !args.keys.is_empty()
-            || !args.where_conditions.is_empty()
             || !args.builder_methods.is_empty()
             || args.trashed.is_some()
             || !args.without_scopes.is_empty()
@@ -102,8 +119,13 @@ impl ResolveInfo {
         }) {
             return Err(invalid());
         }
+        if args.orders.iter().any(|order| !binding.columns.contains(&order.column)) {
+            return Err(invalid());
+        }
         let mut spec = QuerySpec::table(binding.table.clone());
+        spec.orders.extend(args.orders.iter().cloned());
         spec.conditions.extend(args.conditions.iter().cloned());
+        spec.conditions.extend(snapshot.grouped_conditions(&binding.columns)?);
         let finalized = Json::Object(snapshot.args.clone());
         for name in scopes {
             let scope = snapshot

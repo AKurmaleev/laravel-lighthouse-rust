@@ -12,6 +12,518 @@ use std::sync::{
 };
 
 #[laravel::test]
+async fn enhancement_preserves_flat_eq_with_deep_opaque_scope_arguments() {
+    let mut opaque = json!(1);
+    for _ in 1..40 {
+        opaque = json!({"nested":opaque});
+    }
+    let original = opaque.clone();
+    let scopes = Arc::new(AtomicUsize::new(0));
+    let applied = Arc::clone(&scopes);
+    let entered = Arc::new(AtomicUsize::new(0));
+    let calls = Arc::clone(&entered);
+    let lighthouse = laravel_lighthouse::Lighthouse::new().schema_sdl(r#"
+        scalar Any @scalar(class: "Any")
+        type Query {
+            flat(title: String! @eq, opaque: Any): Report @field(resolver: "Report")
+            optional(title: String! @eq, opaque: Any, where: _ @whereConditions(columns: ["id"])): Report @field(resolver: "Report")
+        }
+        type Report { rows: [Post!]! total: Int! } type Post { id: ID! }
+    "#).scalar("Any", |_| true)
+        .scope("Post", "original", move |query, args| {
+            assert_eq!(args["opaque"], original);
+            applied.fetch_add(1, Ordering::SeqCst);
+            query.where_eq("published", true);
+        })
+        .resolver("Report", move |mut info| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            async move {
+                info.args.insert("opaque".into(), json!("changed in callback"));
+                let query = common::Post::query().filter(common::Post::user_id.eq(1)).order_by(common::Post::id);
+                let query = info.enhance_builder(query, &["original"])?;
+                let total = query.count().await.map_err(laravel_lighthouse::Error::internal)?;
+                let rows = query.get().await.map_err(laravel_lighthouse::Error::internal)?;
+                Ok(json!({"rows":rows,"total":total}))
+            }
+        });
+    let provider = laravel_lighthouse::LighthouseServiceProvider::new(lighthouse).model::<common::Post>();
+    let app = common::app_from(common::configure_with(provider)).await;
+    let reads = enhancement_read_counter(&app).await;
+    for (index, (field, grouped)) in [
+        ("flat", ""),
+        ("optional", ""),
+        ("optional", ", where:{column:ID,value:1}"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let response = app.graphql_with(&format!(r#"query($opaque: Any) {{result: {field}(title:"Rust tips", opaque:$opaque{grouped}) {{rows {{id}} total}}}}"#), json!({"opaque":opaque})).await;
+        assert_eq!(entered.load(Ordering::SeqCst), index + 1);
+        response
+            .assert_graphql_ok()
+            .assert_json_path("data.result", json!({"rows":[{"id":"1"}],"total":1}));
+    }
+    assert_eq!(scopes.load(Ordering::SeqCst), 3);
+    assert_eq!(reads.load(Ordering::SeqCst), 6);
+}
+
+#[laravel::test]
+async fn enhancement_rejects_excessive_nesting_before_scopes_or_reads() {
+    fn conditions(levels: usize) -> Value {
+        let mut value = json!({"column":"ID","value":1});
+        for level in 1..levels {
+            value = if level % 2 == 0 {
+                json!({"AND":[value,{"column":"ID","operator":"GTE","value":1}]})
+            } else {
+                json!({"OR":[value,{"column":"ID","value":999}]})
+            };
+        }
+        value
+    }
+    fn nested_value(levels: usize) -> Value {
+        let mut value = json!(1);
+        for _ in 1..levels {
+            value = json!({"nested":value});
+        }
+        value
+    }
+    fn grouped_value(levels: usize) -> Value {
+        // Null checks ignore their value, but the newly captured grouped payload still owns it.
+        json!({"column":"ID","operator":"IS_NOT_NULL","value":nested_value(levels),"AND":[{"column":"ID","value":1}]})
+    }
+    let scopes = Arc::new(AtomicUsize::new(0));
+    let named = Arc::clone(&scopes);
+    let global = Arc::clone(&scopes);
+    let entered = Arc::new(AtomicUsize::new(0));
+    let calls = Arc::clone(&entered);
+    let lighthouse = enhancement_lighthouse("")
+        .schema_sdl(
+            r#"
+        scalar Any @scalar(class: "Any")
+        type Query {
+            native(where: _ @whereConditions(columns: ["id"])): [Post!]! @all(model: "Post")
+            report(where: _ @whereConditions(columns: ["id"]), extra: Any): Report @field(resolver: "Report")
+            untouched(where: _ @whereConditions(columns: ["id"]), extra: Any): Boolean! @field(resolver: "Untouched")
+        }
+        type Report { rows: [Post!]! total: Int! } type Post { id: ID! }
+    "#,
+        )
+        .scalar("Any", |_| true)
+        .resolver("Untouched", |info| async move {
+            Ok(json!(info.args["extra"].get("nested").is_some()))
+        })
+        .scope("Post", "checked", move |query, _| {
+            named.fetch_add(1, Ordering::SeqCst);
+            query.where_eq("published", true);
+        })
+        .global_scope("Post", "visible", move |query| {
+            global.fetch_add(1, Ordering::SeqCst);
+            query.where_eq("status", "published");
+        })
+        .resolver("Report", move |info| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            enhanced_post_report(info, &["checked"])
+        });
+    let provider = laravel_lighthouse::LighthouseServiceProvider::new(lighthouse).model::<common::Post>();
+    let app = common::app_from(common::configure_with(provider)).await;
+    app.graphql_with(
+        "query($w: QueryNativeWhereWhereConditions) {native(where:$w) {id}}",
+        json!({"w":conditions(17)}),
+    )
+    .await
+    .assert_graphql_ok()
+    .assert_json_path("data.native", json!([{"id":"1"}]));
+    let reads = enhancement_read_counter(&app).await;
+    let request = "query($w: QueryReportWhereWhereConditions, $x: Any) {report(where:$w,extra:$x) {rows {id} total}}";
+    for (where_value, extra) in [(conditions(17), Value::Null), (grouped_value(32), Value::Null)] {
+        scopes.store(0, Ordering::SeqCst);
+        reads.store(0, Ordering::SeqCst);
+        app.graphql_with(request, json!({"w":where_value,"x":extra}))
+            .await
+            .assert_graphql_error_message("Query enhancement input nesting exceeds supported depth.");
+        assert_eq!(scopes.load(Ordering::SeqCst), 0);
+        assert_eq!(reads.load(Ordering::SeqCst), 0);
+    }
+    let wide = json!({"AND":(0..128).map(|_| json!({"column":"ID","value":1})).collect::<Vec<_>>()});
+    for (where_value, extra) in [
+        (conditions(16), Value::Null),
+        (grouped_value(31), Value::Null),
+        (wide, Value::Null),
+    ] {
+        scopes.store(0, Ordering::SeqCst);
+        reads.store(0, Ordering::SeqCst);
+        app.graphql_with(request, json!({"w":where_value,"x":extra}))
+            .await
+            .assert_graphql_ok()
+            .assert_json_path("data.report", json!({"rows":[{"id":"1"}],"total":1}));
+        assert_eq!(scopes.load(Ordering::SeqCst), 2);
+        assert_eq!(reads.load(Ordering::SeqCst), 2);
+    }
+    assert_eq!(entered.load(Ordering::SeqCst), 5);
+    scopes.store(0, Ordering::SeqCst);
+    reads.store(0, Ordering::SeqCst);
+    app.graphql_with(
+        "query($w: QueryUntouchedWhereWhereConditions, $x: Any) {untouched(where:$w,extra:$x)}",
+        json!({"w":conditions(17),"x":nested_value(33)}),
+    )
+    .await
+    .assert_graphql_ok()
+    .assert_json_path("data.untouched", json!(true));
+    assert_eq!(scopes.load(Ordering::SeqCst), 0);
+    assert_eq!(reads.load(Ordering::SeqCst), 0);
+}
+
+#[laravel::test]
+async fn enhancement_nullable_operator_matches_native_equality() {
+    let lighthouse = enhancement_lighthouse("").schema_sdl(
+        r#"
+        type Query {
+            native(where: _ @whereConditions(columns: ["id"])): [Post!]! @all(model: "Post")
+            report(where: _ @whereConditions(columns: ["id"])): Report @field(resolver: "Report")
+        }
+        type Report { rows: [Post!]! total: Int! } type Post { id: ID! }
+    "#,
+    );
+    let provider = laravel_lighthouse::LighthouseServiceProvider::new(lighthouse).model::<common::Post>();
+    let app = common::app_from(common::configure_with(provider)).await;
+    app.graphql("{ native(where: {column:ID,operator:null,value:1}) {id} }")
+        .await
+        .assert_graphql_ok()
+        .assert_json_path("data.native", json!([{"id":"1"}]));
+    app.graphql("{ report(where: {column:ID,operator:null,value:1}) {rows {id} total} }")
+        .await
+        .assert_graphql_ok()
+        .assert_json_path("data.report", json!({"rows":[{"id":"1"}],"total":1}));
+}
+
+#[laravel::test]
+async fn custom_report_enhances_grouped_builtin_conditions() {
+    use laravel::db::{self, col, values};
+
+    let entered = Arc::new(AtomicUsize::new(0));
+    let calls = Arc::clone(&entered);
+    let lighthouse = enhancement_lighthouse("where: _ @whereConditions(columns: [\"id\"])")
+        .global_scope("Post", "visible", |query| {
+            query.filter(laravel_lighthouse::query::Condition::compare(
+                "status",
+                laravel_lighthouse::query::Operator::Ne,
+                "hidden",
+            ));
+        })
+        .scope("Post", "published", |query, _| {
+            query.where_eq("published", true);
+        })
+        .resolver("Report", move |info| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            async move {
+                let query = common::Post::query()
+                    .join("users", col("users.id").eq(col("posts.user_id")))
+                    .filter(common::Post::user_id.eq(1))
+                    .order_by(common::Post::votes.desc());
+                let query = info.enhance_builder(query, &["published"])?;
+                let total = query.count().await.map_err(laravel_lighthouse::Error::internal)?;
+                let rows = query.get().await.map_err(laravel_lighthouse::Error::internal)?;
+                Ok(json!({"rows": rows, "total": total}))
+            }
+        });
+    let provider = laravel_lighthouse::LighthouseServiceProvider::new(lighthouse).model::<common::Post>();
+    let app = common::app_from(common::configure_with(provider)).await;
+    app.scope(async || {
+        db::table("posts")
+            .insert([
+                values! { user_id: 1, title: "Grouped", votes: 30, published: true, status: "published", deleted_at: None::<String> },
+                values! { user_id: 1, title: "Hidden", votes: 30, published: true, status: "hidden", deleted_at: None::<String> },
+                values! { user_id: 1, title: "Deleted", votes: 30, published: true, status: "published", deleted_at: "2026-12-01 00:00:00" },
+            ])
+            .await
+    })
+    .await
+    .unwrap();
+    let response = app.graphql("{ report(where: {OR: [{column: ID, value: 1}, {column: ID, value: 2}, {column: ID, value: 3}, {column: ID, value: 5}, {column: ID, value: 6}, {column: ID, value: 7}]}) { rows { id } total } }").await;
+    assert_eq!(entered.load(Ordering::SeqCst), 1);
+    response
+        .assert_graphql_ok()
+        .assert_json_path("data.report", json!({"rows": [{"id": "5"}, {"id": "1"}], "total": 2}));
+}
+
+#[laravel::test]
+async fn enhancement_appends_plain_order_after_caller_prefix_before_tiebreaker() {
+    use laravel::db::{self, col, values};
+
+    let lighthouse = enhancement_lighthouse("sort: _ @orderBy(columns: [\"title\", \"id\"])")
+        .scope("Post", "published", |query, _| {
+            query.where_eq("published", true);
+        })
+        .resolver("Report", |info| async move {
+            let base = common::Post::query()
+                .join("users", col("users.id").eq(col("posts.user_id")))
+                .filter(common::Post::user_id.eq(1))
+                .order_by(common::Post::votes.desc());
+            let count = info.enhance_builder(base.clone(), &["published"])?;
+            let rows = info
+                .enhance_builder(base.limit(2).offset(1), &["published"])?
+                .order_by(common::Post::id);
+            let total = count.count().await.map_err(laravel_lighthouse::Error::internal)?;
+            let rows = rows.get().await.map_err(laravel_lighthouse::Error::internal)?;
+            Ok(json!({"rows":rows,"total":total}))
+        });
+    let provider = laravel_lighthouse::LighthouseServiceProvider::new(lighthouse).model::<common::Post>();
+    let app = common::app_from(common::configure_with(provider)).await;
+    app.scope(async || {
+        db::table("posts")
+            .insert([
+                values! { user_id:1,title:"Alpha",votes:30,published:true,status:"published" },
+                values! { user_id:1,title:"Zulu",votes:10,published:true,status:"published" },
+                values! { user_id:1,title:"Alpha",votes:10,published:true,status:"published" },
+            ])
+            .await
+    })
+    .await
+    .unwrap();
+    let reads = enhancement_read_counter(&app).await;
+    app.graphql("{ report(sort: [{column: TITLE, order: ASC}, {column: TITLE, order: ASC}]) { rows { id } total } }")
+        .await
+        .assert_graphql_ok()
+        .assert_json_path("data.report", json!({"rows":[{"id":"7"},{"id":"1"}],"total":4}));
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+}
+
+#[laravel::test]
+async fn enhancement_rejects_omitted_custom_condition_handler_before_scopes_or_reads() {
+    let scopes = Arc::new(AtomicUsize::new(0));
+    let applied = Arc::clone(&scopes);
+    let entered = Arc::new(AtomicUsize::new(0));
+    let calls = Arc::clone(&entered);
+    let lighthouse = enhancement_lighthouse(r#"where: _ @whereConditions(handler: "Custom")"#)
+        .builder_method("Custom", |query, _| {
+            query.where_eq("published", true);
+        })
+        .global_scope("Post", "visible", move |_| {
+            applied.fetch_add(1, Ordering::SeqCst);
+        })
+        .resolver("Report", move |info| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            enhanced_post_report(info, &[])
+        });
+    let provider = laravel_lighthouse::LighthouseServiceProvider::new(lighthouse).model::<common::Post>();
+    let app = common::app_from(common::configure_with(provider)).await;
+    let reads = enhancement_read_counter(&app).await;
+    let response = app.graphql("{ report { rows { id } total } }").await;
+    assert_eq!(entered.load(Ordering::SeqCst), 1);
+    response.assert_graphql_error_message("Internal server error");
+    assert_eq!(scopes.load(Ordering::SeqCst), 0);
+    assert_eq!(reads.load(Ordering::SeqCst), 0);
+}
+
+#[laravel::test]
+async fn enhancement_preserves_native_mixed_node_conjunction() {
+    use laravel::db::{self, col, values};
+
+    let entered = Arc::new(AtomicUsize::new(0));
+    let calls = Arc::clone(&entered);
+    let lighthouse = laravel_lighthouse::Lighthouse::new()
+        .schema_sdl(
+            r#"
+        type Query {
+            native(where: _ @whereConditions(columns: ["id", "published"])): [Post!]! @all(model: "Post")
+            report(where: _ @whereConditions(columns: ["id", "published"])): Report! @field(resolver: "Report")
+        }
+        type Report { rows: [Post!]! total: Int! } type Post { id: ID! }
+    "#,
+        )
+        .resolver("Report", move |info| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            async move {
+                let query = info.enhance_builder(common::Post::query().order_by(common::Post::id), &[])?;
+                let total = query.count().await.map_err(laravel_lighthouse::Error::internal)?;
+                let rows = query.get().await.map_err(laravel_lighthouse::Error::internal)?;
+                Ok(json!({"rows":rows,"total":total}))
+            }
+        });
+    let provider = laravel_lighthouse::LighthouseServiceProvider::new(lighthouse).model::<common::Post>();
+    let app = common::app_from(common::configure_with(provider)).await;
+    app.scope(async || {
+        db::table("posts")
+            .filter(col("id").eq(1))
+            .update(values! {published:false})
+            .await?;
+        db::table("posts")
+            .filter(col("id").eq(2))
+            .update(values! {published:true})
+            .await?;
+        db::table("posts")
+            .filter(col("id").eq(3))
+            .update(values! {published:false})
+            .await
+    })
+    .await
+    .unwrap();
+    let condition = "{OR:[{column:ID,value:1,AND:[{column:PUBLISHED,value:true}]},{column:ID,value:3}]}";
+    let response = app
+        .graphql(&format!(
+            "{{ native(where:{condition}) {{ id }} report(where:{condition}) {{ rows {{ id }} total }} }}"
+        ))
+        .await;
+    response
+        .assert_graphql_ok()
+        .assert_json_path("data.native", json!([{"id":"3"}]))
+        .assert_json_path("data.report", json!({"rows":[{"id":"3"}],"total":1}));
+    assert_eq!(entered.load(Ordering::SeqCst), 1);
+    app.graphql("{ native(where:{OR:[]}) { id } report(where:{OR:[]}) { rows { id } total } }")
+        .await
+        .assert_graphql_ok()
+        .assert_json_path("data.native", json!([]))
+        .assert_json_path(
+            "data.report",
+            json!({"rows":[{"id":"1"},{"id":"2"},{"id":"3"},{"id":"4"}],"total":4}),
+        );
+    assert_eq!(entered.load(Ordering::SeqCst), 2);
+}
+
+#[laravel::test]
+async fn enhancement_omits_empty_groups_and_preserves_builtin_leaf_values() {
+    let lighthouse = enhancement_lighthouse(r#"where: _ @whereConditions(columns: ["id", "title", "body"])"#);
+    let provider = laravel_lighthouse::LighthouseServiceProvider::new(lighthouse).model::<common::Post>();
+    let app = common::app_from(common::configure_with(provider)).await;
+    for (supplied, expected) in [
+        ("", vec!["1", "2"]),
+        ("(where:null)", vec!["1", "2"]),
+        ("(where:{})", vec!["1", "2"]),
+        ("(where:{AND:[],OR:[]})", vec!["1", "2"]),
+        ("(where:{OR:[{}, {OR:[]}]})", vec!["1", "2"]),
+        ("(where:{OR:[{}, {OR:[]}, {column:ID,value:2}]})", vec!["2"]),
+        ("(where:{column:ID,operator:IN,value:[1,3]})", vec!["1"]),
+        ("(where:{column:ID,operator:IN,value:[]})", vec![]),
+        ("(where:{column:ID,operator:NOT_IN,value:[]})", vec!["1", "2"]),
+        ("(where:{column:ID,operator:BETWEEN,value:[1,2]})", vec!["1", "2"]),
+        ("(where:{column:ID,operator:NOT_BETWEEN,value:[1,1]})", vec!["2"]),
+        ("(where:{column:BODY,operator:IS_NULL})", vec!["2"]),
+        ("(where:{column:BODY,value:null})", vec!["2"]),
+        (r#"(where:{column:TITLE,operator:LIKE,value:"Rust%"})"#, vec!["1"]),
+        (r#"(where:{column:TITLE,operator:NOT_LIKE,value:"Rust%"})"#, vec!["2"]),
+    ] {
+        let response = app
+            .graphql(&format!("{{ report{supplied} {{ rows {{ id }} total }} }}"))
+            .await;
+        response.assert_graphql_ok();
+        let result = response.json();
+        let rows: Vec<_> = result["data"]["report"]["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(rows, expected, "{supplied}");
+        assert_eq!(result["data"]["report"]["total"], json!(expected.len()), "{supplied}");
+    }
+}
+
+#[laravel::test]
+async fn enhancement_rejects_custom_and_unsupported_group_leaves_without_dispatch_or_reads() {
+    use laravel_lighthouse::query::Condition;
+    let operators = Arc::new(AtomicUsize::new(0));
+    let dispatched = Arc::clone(&operators);
+    let scopes = Arc::new(AtomicUsize::new(0));
+    let applied = Arc::clone(&scopes);
+    let entered = Arc::new(AtomicUsize::new(0));
+    let calls = Arc::clone(&entered);
+    let lighthouse = enhancement_lighthouse("where: _ @whereConditions")
+        .where_operator("CUSTOM", move |column, _| {
+            dispatched.fetch_add(1, Ordering::SeqCst);
+            Ok(Condition::eq(column, 1))
+        })
+        .global_scope("Post", "visible", move |_| {
+            applied.fetch_add(1, Ordering::SeqCst);
+        })
+        .resolver("Report", move |info| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            enhanced_post_report(info, &[])
+        });
+    let provider = laravel_lighthouse::LighthouseServiceProvider::new(lighthouse).model::<common::Post>();
+    let app = common::app_from(common::configure_with(provider)).await;
+    let reads = enhancement_read_counter(&app).await;
+    for condition in [
+        r#"{column:"id",operator:CUSTOM,value:1}"#,
+        r#"{OR:[{column:"id",value:1},{column:"id",operator:CUSTOM,value:2}]}"#,
+        r#"{column:"id",operator:JSON_CONTAINS,value:1}"#,
+        r#"{HAS:{relation:"users"}}"#,
+        r#"{column:"missing",value:1}"#,
+        r#"{column:"id"}"#,
+        r#"{column:"id",operator:IN,value:1}"#,
+        r#"{column:"id",operator:BETWEEN,value:[1]}"#,
+        r#"{column:"id",operator:BETWEEN,value:[1,2,3]}"#,
+        r#"{column:"id",value:{nested:1}}"#,
+    ] {
+        app.graphql(&format!("{{ report(where:{condition}) {{ rows {{ id }} total }} }}"))
+            .await
+            .assert_graphql_error_message("Internal server error");
+    }
+    assert_eq!(entered.load(Ordering::SeqCst), 10);
+    assert_eq!(operators.load(Ordering::SeqCst), 0);
+    assert_eq!(scopes.load(Ordering::SeqCst), 0);
+    assert_eq!(reads.load(Ordering::SeqCst), 0);
+}
+
+#[laravel::test]
+async fn enhancement_preserves_group_defaults_variables_and_order_validation() {
+    let entered = Arc::new(AtomicUsize::new(0));
+    let calls = Arc::clone(&entered);
+    let lighthouse = enhancement_lighthouse(r#"where: _ = {column: ID, value: 2} @whereConditions(columns: ["id"]), sort: _ = [{column: ID, order: DESC}] @orderBy(columns: ["id"])"#)
+        .resolver("Report", move |info| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            async move {
+                let query = info.enhance_builder(common::Post::query().filter(common::Post::user_id.eq(1)), &[])?
+                    .order_by(common::Post::id);
+                let total = query.count().await.map_err(laravel_lighthouse::Error::internal)?;
+                let rows = query.get().await.map_err(laravel_lighthouse::Error::internal)?;
+                Ok(json!({"rows":rows,"total":total}))
+            }
+        });
+    let provider = laravel_lighthouse::LighthouseServiceProvider::new(lighthouse).model::<common::Post>();
+    let app = common::app_from(common::configure_with(provider)).await;
+    for (arguments, expected) in [
+        ("", vec!["2"]),
+        ("(where:null)", vec!["2", "1"]),
+        ("(where:null, sort:null)", vec!["1", "2"]),
+        ("(where:{column:ID,value:1}, sort:[{column:ID,order:DESC}])", vec!["1"]),
+    ] {
+        let response = app
+            .graphql(&format!("{{report{arguments} {{rows {{id}} total}}}}"))
+            .await;
+        response.assert_graphql_ok();
+        let data = response.json();
+        let rows: Vec<_> = data["data"]["report"]["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(rows, expected);
+        assert_eq!(data["data"]["report"]["total"], json!(expected.len()));
+    }
+    app.graphql_with(
+        "query($w: QueryReportWhereWhereConditions, $s: [QueryReportSortOrderByClause!]) { report(where:$w,sort:$s) {rows {id} total} }",
+        json!({"w":{"column":"ID","value":1},"s":[{"column":"ID","order":"DESC"}]}),
+    ).await.assert_graphql_ok().assert_json_path("data.report", json!({"rows":[{"id":"1"}],"total":1}));
+    let reads = enhancement_read_counter(&app).await;
+    for arguments in [
+        "(sort:[{column:ID}])",
+        "(sort:[{column:ID,order:null}])",
+        "(sort:[{column:UNKNOWN,order:ASC}])",
+        "(where:{column:ID,operator:UNKNOWN,value:1})",
+    ] {
+        let response = app.graphql(&format!("{{report{arguments} {{total}}}}")).await;
+        assert!(!response.json()["errors"].as_array().unwrap().is_empty());
+    }
+    assert_eq!(
+        entered.load(Ordering::SeqCst),
+        5,
+        "invalid inputs must fail before callback"
+    );
+    assert_eq!(reads.load(Ordering::SeqCst), 0);
+}
+
+#[laravel::test]
 async fn custom_report_enhances_caller_builder_with_explicit_scopes() {
     use laravel::db::{self, values};
 
@@ -336,13 +848,16 @@ async fn enhancement_rejects_unsupported_operations_before_scopes_or_reads() {
             "(disabled: true)",
         ),
         ("take: Int @limit", "(take: 2)"),
-        (r#"where: _ @whereConditions(columns: ["title"])"#, ""),
+        (
+            r#"where: _ @whereConditions(columns: ["title"])"#,
+            r#"(where: {HAS: {relation: "users"}})"#,
+        ),
         (
             r#"title: String @eq(key: "not_a_column")"#,
             r#"(title: "private-marker-987")"#,
         ),
         ("title: String @neq", r#"(title: "private-marker-987")"#),
-        (r#"sort: _ @orderBy(columns: ["id"])"#, ""),
+        (r#"sort: _ @orderBy"#, r#"(sort: [{column: "missing", order: ASC}])"#),
         ("empty: Boolean @whereNull(key: \"body\")", "(empty: true)"),
     ] {
         for debug in [false, true] {
@@ -391,7 +906,7 @@ async fn enhancement_rejects_scope_mutation_and_unknown_columns_before_reads() {
     use std::sync::atomic::Ordering;
 
     for mode in 0..12 {
-        let lighthouse = enhancement_lighthouse("title: String @eq")
+        let lighthouse = enhancement_lighthouse(r#"title: String @eq, sort: _ @orderBy(columns: ["id"])"#)
             .scope("Post", "checked", move |q, _| match mode {
                 0 => q.conditions.clear(),
                 1 => q.conditions[0] = Condition::eq("title", "different"),
@@ -423,7 +938,7 @@ async fn enhancement_rejects_scope_mutation_and_unknown_columns_before_reads() {
         let app = common::app_from(common::configure_with(provider)).await;
         let reads = enhancement_read_counter(&app).await;
         let response = app
-            .graphql(r#"{ report(title: "Rust tips") { rows { id } total } }"#)
+            .graphql(r#"{ report(title: "Rust tips", sort:[{column:ID,order:ASC}]) { rows { id } total } }"#)
             .await;
         if mode == 9 {
             response

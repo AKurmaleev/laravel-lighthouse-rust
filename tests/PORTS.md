@@ -136,6 +136,29 @@ restricted additive typed queries, not PHP builder replacement, directive filter
   `enhancement_preserves_recursive_plain_inputs_and_shared_input_types`: recursive plain inputs remain valid,
   while non-spread nested builder directives reject before scope callbacks or reads.
 
+### Built-in groups and ordering
+
+Additional references at the same v6.79.0 pin: `src/WhereConditions/{WhereConditionsHandler,SQLOperator}.php`,
+`src/OrderBy/OrderByDirective.php` and `tests/Integration/WhereConditions/WhereConditionsDirectiveTest.php`.
+PHP grouping/list/null examples informed review, not copied test ports. Additional native `builder_enhancement.rs` controls:
+
+- `enhancement_preserves_flat_eq_with_deep_opaque_scope_arguments`: a true flat field and optional omitted/shallow
+  groups retain a 40-level unrelated scope argument and immutable captured values despite public-args mutation.
+- `enhancement_rejects_excessive_nesting_before_scopes_or_reads`: grouped payloads permit 16 condition levels and
+  value depth 32 from the grouped root (33 including its argument-map wrapper); the next level rejects before scopes/reads.
+  Nested-value boundaries are inside the grouped subtree, not unrelated scope data. Width 128 and the unchanged
+  native depth control remain valid; excessive groups do not reject no-helper callbacks. This is not a width/output/work budget.
+- `enhancement_nullable_operator_matches_native_equality`: explicit null operator uses EQ like the native path.
+- `custom_report_enhances_grouped_builtin_conditions`: grouped filters retain owner, global, named and deletion fences on a joined query.
+- `enhancement_appends_plain_order_after_caller_prefix_before_tiebreaker`: client terms, including duplicates, append between caller orders.
+- `enhancement_rejects_omitted_custom_condition_handler_before_scopes_or_reads`: configured custom handlers reject even when omitted.
+- `enhancement_preserves_native_mixed_node_conjunction`: mixed nodes use Rust AND rather than inherited PHP OR; helper empty OR is a no-op, unlike native Rust empty OR.
+- `enhancement_omits_empty_groups_and_preserves_builtin_leaf_values`: empty groups, IN/NOT_IN, BETWEEN/NOT_BETWEEN, null and LIKE controls.
+- `enhancement_rejects_custom_and_unsupported_group_leaves_without_dispatch_or_reads`: custom operators, HAS, JSON-specific and malformed leaves reject without dispatch/scopes/reads.
+- `enhancement_preserves_group_defaults_variables_and_order_validation`: defaults, explicit null, variables and pre-callback enum/order validation.
+
+SQLite controls do not establish PostgreSQL LIKE/null parity, generic callback support or end-to-end resource bounds.
+
 ## Native handler characterization (not PHP ports)
 
 - `core.rs::where_conditions_rejects_unknown_handler_at_schema_build`,

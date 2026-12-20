@@ -286,15 +286,52 @@ fn builder(spec: &QuerySpec, tables: &Tables, with_order: bool) -> Builder {
     query
 }
 
-/// Append already-validated flat predicates without replacing caller query state.
-pub(super) fn append_filters<M>(mut query: Builder<M>, spec: &QuerySpec) -> Builder<M> {
+/// Lower validated helper groups iteratively; native query lowering remains unchanged.
+fn enhancement_condition(condition: &Condition, table: &str) -> db::Condition {
+    enum Task<'a> {
+        Node(&'a Condition),
+        Finish(usize, bool),
+    }
+    let mut tasks = vec![Task::Node(condition)];
+    let mut results = Vec::new();
     let tables = Tables::new();
-    for condition in &spec.conditions {
-        let mut qualified = condition.clone();
-        if let Condition::Compare { column, .. } = &mut qualified {
-            *column = format!("{}.{}", spec.table, column);
+    while let Some(task) = tasks.pop() {
+        match task {
+            Task::Node(Condition::All(children)) | Task::Node(Condition::Any(children)) => {
+                let any = matches!(task, Task::Node(Condition::Any(_)));
+                tasks.push(Task::Finish(children.len(), any));
+                tasks.extend(children.iter().rev().map(Task::Node));
+            }
+            Task::Node(leaf) => {
+                let mut qualified = leaf.clone();
+                match &mut qualified {
+                    Condition::Compare { column, .. }
+                    | Condition::In { column, .. }
+                    | Condition::Between { column, .. }
+                    | Condition::Null { column, .. } => *column = format!("{table}.{column}"),
+                    _ => unreachable!("enhancement leaves are validated before lowering"),
+                }
+                results.push(to_condition(&qualified, &tables));
+            }
+            Task::Finish(count, any) => {
+                let children: Vec<_> = results.drain(results.len() - count..).collect();
+                results.push(if any { db::any(children) } else { db::all(children) });
+            }
         }
-        query = query.filter(to_condition(&qualified, &tables));
+    }
+    results
+        .pop()
+        .expect("a validated condition produces one native predicate")
+}
+
+/// Append already-validated predicates without replacing caller query state.
+pub(super) fn append_filters<M>(mut query: Builder<M>, spec: &QuerySpec) -> Builder<M> {
+    for condition in &spec.conditions {
+        query = query.filter(enhancement_condition(condition, &spec.table));
+    }
+    for order in &spec.orders {
+        let column = col(format!("{}.{}", spec.table, order.column));
+        query = query.order_by(if order.descending { column.desc() } else { column.asc() });
     }
     query
 }

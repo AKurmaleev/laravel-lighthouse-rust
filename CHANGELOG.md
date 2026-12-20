@@ -8,6 +8,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `ResolveInfo::enhance_builder` accepts built-in AND/OR conditions and plain argument ordering while preserving
+  caller constraints and sort precedence; custom operators, handlers and relation conditions remain unsupported.
 - `@paginate(resolver:)` calls a registered resolver returning ready pagination JSON. The callback owns scoped
   data and metadata; native limits and zero-size normalization apply without automatic query enhancement.
 - Laravel-feature `ResolveInfo::enhance_builder` adds supported `@eq` filters, registered scopes and soft-delete

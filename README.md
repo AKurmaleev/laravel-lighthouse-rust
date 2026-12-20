@@ -574,14 +574,15 @@ let lighthouse = Lighthouse::new()
 ### Enhancing a caller-owned query
 
 With the `laravel` feature, `ResolveInfo::enhance_builder` supports root `Query` `@field` resolvers with
-flat `@eq` arguments (also through `@spread`), explicit registered scopes, global scopes and default soft-delete exclusion.
+flat `@eq`, built-in grouped `@whereConditions` and plain argument `@orderBy` (also through `@spread`),
+explicit registered scopes, global scopes and default soft-delete exclusion.
 Register `M` with `LighthouseServiceProvider::model::<M>()` and pass a canonical `M::query()` without aliases,
 replacement/derived or relation sources, unions or prior enhancement; caller joins, filters, ordering and pagination
 remain, with appended comparisons qualified to the canonical table, but arbitrary source changes and prior enhancement
 cannot be detected.
 Explicit scopes receive finalized arguments as a JSON object; callbacks must append only flat comparisons,
-and unsupported directives, condition trees, ordering/search/paging requests or non-additive callbacks return an
-internal error rather than executing a query—this is a restricted Rust adaptation, not full PHP enhancement.
+and custom operators/handlers, relation or JSON-specific conditions, field constraints, search/paging directives
+or non-additive callbacks return an internal error rather than executing a query.
 
 ```rust
 use laravel::{db::Builder, model::Model};
@@ -591,6 +592,17 @@ fn filtered<M: Model>(info: &ResolveInfo, query: Builder<M>) -> Result<Builder<M
     info.enhance_builder(query, &[])
 }
 ```
+
+Groups support AND/OR with scalar comparisons, IN/NOT_IN, two-bound BETWEEN/NOT_BETWEEN and null checks;
+an omitted or null operator defaults to EQ, while a missing comparison value differs from explicit null.
+Empty groups contribute no predicate; mixed nodes combine their own comparison and groups with AND, unlike
+the inherited PHP boolean inside OR. Client order terms append after caller orders without deduplication.
+LIKE/NOT_LIKE retain native Rust case-insensitive matching, not PostgreSQL PHP LIKE semantics; null/pattern
+and driver/type behavior are not full PHP parity. A helper-only guard checks only supplied built-in
+`@whereConditions` payloads: 16 condition-object levels and value depth 32 from the grouped root
+(equivalently 33 including its containing argument-map wrapper). Excess grouped depth returns a client error
+before helper scopes or reads. Unrelated opaque scope arguments and existing flat `@eq` values are not walked
+or restricted by this guard. Flat width, callback output, total work and earlier engine processing are not bounded.
 
 ## More hooks
 
