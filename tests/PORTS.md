@@ -146,3 +146,28 @@ restricted additive typed queries, not PHP builder replacement, directive filter
 - `advanced.rs::where_conditions_handler_preserves_scopes_order_and_filtered_pagination` characterizes the Laravel
   integration: existing argument/field constraints, named/global scopes, ordering and filtered pagination totals/pages.
   It is separate from the v6.77.1 handler adaptation above, not additional PHP-suite parity.
+
+## Native request injection values (not PHP ports)
+
+Reference: nuwave/lighthouse v6.79.0, commit **`0f93c06315d3f3fc264c2076721ef194e270b572`**,
+`src/Schema/Directives/InjectDirective.php::handleField`,
+`src/Execution/Arguments/ArgumentSet.php::addValueAtKeys` and
+`tests/Integration/Schema/Directives/InjectDirectiveTest.php`. PHP was consulted, not executed or copied.
+The immutable JSON projection is native Rust, not PHP live-context or wildcard/list traversal parity.
+
+- `core.rs::inject_preserves_builtin_roots_and_overwrites_missing_context_with_null`: built-ins, explicit
+  null/missing/scalar paths, destination overwrite and repeated-write order on fresh contexts.
+- `core.rs::injects_server_projected_context_without_client_override`: trusted custom-root injection replaces caller input.
+- `core.rs::injection_values_reject_reserved_and_invalid_roots_without_exposing_contents`,
+  `injection_values_attach_only_once_even_when_empty_or_cloned` and
+  `injection_values_debug_excludes_projected_keys_and_values`: root validation, attach-once and redacted diagnostics.
+- `core.rs::injection_values_preserve_object_only_paths_and_nested_destination_overwrite`: nested overwrite
+  preserves unrelated input; null, missing, scalar, array-index and wildcard paths resolve to null.
+- `core.rs::injection_values_isolate_overlapping_same_user_contexts_and_subsequent_missing_values`:
+  overlapping same-user contexts, retained clones and subsequent missing projections/roots/leaves stay independent.
+- `core.rs::injection_values_partition_cache_only_when_retained_in_effective_arguments`: retained/renamed
+  arguments partition leaf entries; dropped arguments and child-only injection retain existing cache collisions.
+- `auth.rs::request_injection_values_are_captured_after_authentication_and_outlive_request_changes`:
+  post-auth capture remains unchanged after request-extension replacement and Request drop.
+- `auth.rs::request_injection_values_are_shared_only_within_one_authenticated_http_batch`: same-user
+  successive requests/batches, aliases, missing/null values and ignored client JSON/header spoofing.

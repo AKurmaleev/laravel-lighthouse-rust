@@ -404,26 +404,25 @@ pub(crate) async fn transform(
 pub(crate) fn context_value(context: &Context, path: &str) -> Option<Json> {
     let mut segments = path.split('.');
 
-    let mut current = match segments.next()? {
-        "user" => Json::Object(context.user()?.attributes().clone()),
+    let root = segments.next()?;
+    let builtin = match root {
+        "user" => Some(Json::Object(context.user()?.attributes().clone())),
         "request" => {
             let mut request = Map::new();
             if let Some(ip) = context.ip() {
                 request.insert("ip".to_owned(), Json::String(ip.to_owned()));
             }
-            Json::Object(request)
+            Some(Json::Object(request))
         }
-        _ => return None,
+        _ => None,
     };
+    let mut current = builtin.as_ref().or_else(|| context.injection_value(root))?;
 
     for segment in segments {
-        current = match current {
-            Json::Object(mut row) => row.remove(segment)?,
-            _ => return None,
-        };
+        current = current.as_object()?.get(segment)?;
     }
 
-    Some(current)
+    Some(current.clone())
 }
 
 /// Apply `@inject(context: ..., name: ...)` directives.

@@ -225,3 +225,175 @@ async fn request_guard_can_attach_credentials_to_the_original_request() {
     .await
     .unwrap();
 }
+
+#[laravel::test]
+async fn request_injection_values_are_captured_after_authentication_and_outlive_request_changes() {
+    use laravel::http::Request;
+    use laravel_lighthouse::{InjectionValues, LighthouseServer, LighthouseServiceProvider};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    struct ProjectionGuard(Arc<AtomicUsize>);
+
+    impl laravel::auth::RequestGuard for ProjectionGuard {
+        type User = common::User;
+
+        async fn user(&self, request: &mut Request) -> laravel::Result<Option<Self::User>> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            let user = common::User::find(1).await?.unwrap();
+            let values =
+                InjectionValues::try_new(json!({ "client": { "id": "after-auth" } }).as_object().unwrap().clone())
+                    .unwrap();
+            request.extensions_mut().insert(values);
+            Ok(Some(user))
+        }
+    }
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let observed = Arc::clone(&calls);
+    let lighthouse = common::lighthouse()
+        .schema_sdl(
+            r#"type Query {
+            value(scope_id: String): String @field(resolver: "Injected")
+                @inject(context: "client.id", name: "scope_id")
+        }"#,
+        )
+        .resolver("Injected", |info| async move { Ok(info.args["scope_id"].clone()) });
+    let provider = LighthouseServiceProvider::new(lighthouse).auth_via::<ProjectionGuard>();
+    let app = common::app_from(common::configure_with(provider).with_services(move |services| {
+        services.instance(ProjectionGuard(observed));
+    }))
+    .await;
+
+    app.scope(async || {
+        let server = laravel::resolve::<LighthouseServer>().await?;
+        let mut request = Request::from_http(laravel::axum::http::Request::new(laravel::axum::body::Body::empty()));
+        request.extensions_mut().insert(
+            InjectionValues::try_new(
+                json!({ "client": { "id": "before-auth" } })
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            )
+            .unwrap(),
+        );
+        let context = server.context(&mut request).await?;
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(context.user().unwrap().attributes()["id"], 1);
+        request.extensions_mut().insert(
+            InjectionValues::try_new(
+                json!({ "client": { "id": "later-replacement" } })
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            )
+            .unwrap(),
+        );
+        drop(request);
+
+        for captured in [context.clone(), context] {
+            let response = server.execute(r#"{ value(scope_id: "caller-spoof") }"#, captured).await;
+            assert_eq!(response, json!({ "data": { "value": "after-auth" } }));
+        }
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "execution must not recapture request context"
+        );
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+    .unwrap();
+}
+
+#[laravel::test]
+async fn request_injection_values_are_shared_only_within_one_authenticated_http_batch() {
+    use laravel::http::Request;
+    use laravel_lighthouse::{InjectionValues, LighthouseServiceProvider};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    struct ProjectionGuard(Arc<AtomicUsize>);
+
+    impl laravel::auth::RequestGuard for ProjectionGuard {
+        type User = common::User;
+
+        async fn user(&self, request: &mut Request) -> laravel::Result<Option<Self::User>> {
+            // This test-local sequencer supplies independently trusted values for successive requests.
+            let projection = match self.0.fetch_add(1, Ordering::SeqCst) {
+                0 => Some(json!({ "client": { "id": "server-a" } })),
+                1 => Some(json!({ "client": { "id": "server-b" } })),
+                2 => None,
+                3 => Some(json!({ "other": {} })),
+                4 => Some(json!({ "client": {} })),
+                5 => Some(json!({ "client": { "id": null } })),
+                _ => panic!("unexpected extra authentication or request-context capture"),
+            };
+            let user = common::User::find(1).await?.unwrap();
+            if let Some(projection) = projection {
+                request
+                    .extensions_mut()
+                    .insert(InjectionValues::try_new(projection.as_object().unwrap().clone()).unwrap());
+            }
+            Ok(Some(user))
+        }
+    }
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let observed = Arc::clone(&calls);
+    let lighthouse = common::lighthouse()
+        .schema_sdl(
+            r#"type Query {
+            value(scope_id: String): String @field(resolver: "Injected")
+                @inject(context: "client.id", name: "scope_id")
+            user: ID @field(resolver: "UserId")
+        }"#,
+        )
+        .resolver("Injected", |info| async move { Ok(info.args["scope_id"].clone()) })
+        .resolver("UserId", |info| async move {
+            Ok(info.context.user().unwrap().attributes()["id"].clone())
+        });
+    let provider = LighthouseServiceProvider::new(lighthouse).auth_via::<ProjectionGuard>();
+    let app = common::app_from(common::configure_with(provider).with_services(move |services| {
+        services.instance(ProjectionGuard(observed));
+    }))
+    .await;
+    let query = r#"{ user first: value(scope_id: "caller-a") second: value(scope_id: "caller-b") }"#;
+
+    for (index, expected) in [
+        json!("server-a"),
+        json!("server-b"),
+        Value::Null,
+        Value::Null,
+        Value::Null,
+        Value::Null,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let response = app
+            .post("/graphql")
+            .header("x-client-id", "untrusted-header")
+            .json(json!([
+                { "query": query, "extensions": { "client": { "id": "untrusted-json-a" } } },
+                { "query": query, "extensions": { "client": { "id": "untrusted-json-b" } } }
+            ]))
+            .await;
+        response
+            .assert_ok()
+            .assert_json_path("0.data", json!({ "user": "1", "first": expected, "second": expected }))
+            .assert_json_path("1.data", json!({ "user": "1", "first": expected, "second": expected }));
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            index + 1,
+            "capture/authentication is once per HTTP request"
+        );
+        let body = response.json();
+        assert!(body[0].get("errors").is_none(), "{body}");
+        assert!(body[1].get("errors").is_none(), "{body}");
+    }
+}

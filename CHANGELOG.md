@@ -12,6 +12,8 @@ All notable changes to this project are documented here. The format follows
   data and metadata; native limits and zero-size normalization apply without automatic query enhancement.
 - Laravel-feature `ResolveInfo::enhance_builder` adds supported `@eq` filters, registered scopes and soft-delete
   exclusion to canonical caller-owned model queries without executing or replacing them.
+- `InjectionValues` supplies immutable server-owned `@inject` roots, attached once per request through
+  `Context` or trusted HTTP request extensions.
 
 ## [0.9.0] - 2026-12-19
 

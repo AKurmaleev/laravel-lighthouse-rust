@@ -28,7 +28,7 @@ pub mod schema;
 #[cfg(feature = "laravel")]
 pub mod integration;
 
-pub use datasource::{AuthUser, Context, DataSource, Mutation, MutationOutput, Row, Spawner};
+pub use datasource::{AuthUser, Context, DataSource, InjectionValues, Mutation, MutationOutput, Row, Spawner};
 pub use error::{Error, Result, SchemaError, ValidationMessages};
 pub use execution::{GraphQL, Record};
 pub use registry::{GateCheck, Lighthouse, ModelInfo, ResolveInfo, SchemaSource, Settings};

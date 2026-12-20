@@ -223,6 +223,53 @@ impl fmt::Debug for AuthUser {
 /// Runs a background task, such as a batch of relation loads, in the application's context.
 pub type Spawner = Arc<dyn Fn(BoxFuture<'static, ()>) + Send + Sync>;
 
+/// Immutable server-projected roots for `@inject`, shared only within one logical request.
+///
+/// The trusted producer owns the size and contents of the projection. This value does not authenticate it
+/// or automatically partition caches; create a fresh projection for each logical request. Root names are
+/// case-sensitive, and Debug output omits projected keys and values. Injected arguments remain ordinary
+/// resolver input and can appear in existing cache keys.
+///
+/// ```
+/// use laravel_lighthouse::{Context, InjectionValues, Result};
+/// use serde_json::json;
+///
+/// fn project(context: Context) -> Result<Context> {
+///     let values = InjectionValues::try_new(
+///         json!({ "client": { "id": "server-a" } }).as_object().unwrap().clone(),
+///     )?;
+///     context.with_injection_values(values)
+/// }
+/// ```
+#[derive(Clone)]
+pub struct InjectionValues {
+    values: Arc<Row>,
+}
+
+impl InjectionValues {
+    /// Consume an owned JSON object as a request's injection values.
+    ///
+    /// # Errors
+    ///
+    /// When a root is empty, contains `.` or `*`, or is reserved for `user` or `request`.
+    pub fn try_new(values: Row) -> Result<Self> {
+        if values.keys().any(|root| {
+            root.is_empty() || root.contains('.') || root.contains('*') || matches!(root.as_str(), "user" | "request")
+        }) {
+            return Err(Error::internal("Invalid injection value roots."));
+        }
+        Ok(Self {
+            values: Arc::new(values),
+        })
+    }
+}
+
+impl fmt::Debug for InjectionValues {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("InjectionValues").finish_non_exhaustive()
+    }
+}
+
 /// Per-request state that resolvers see.
 #[derive(Clone)]
 pub struct Context {
@@ -231,6 +278,7 @@ pub struct Context {
     pub(crate) ip: Option<String>,
     pub(crate) spawner: Option<Spawner>,
     pub(crate) uploads: Vec<Arc<dyn Any + Send + Sync>>,
+    injection_values: Option<InjectionValues>,
 }
 
 impl Context {
@@ -242,7 +290,23 @@ impl Context {
             ip: None,
             spawner: None,
             uploads: Vec::new(),
+            injection_values: None,
         }
+    }
+
+    /// Attach frozen server-projected injection values once, including an empty projection.
+    ///
+    /// Clone the context only within the same logical request; a later request needs fresh values and context.
+    ///
+    /// # Errors
+    ///
+    /// When values were already attached. Existing user and request roots remain separate.
+    pub fn with_injection_values(mut self, values: InjectionValues) -> Result<Self> {
+        if self.injection_values.is_some() {
+            return Err(Error::internal("Injection values are already attached."));
+        }
+        self.injection_values = Some(values);
+        Ok(self)
     }
 
     /// Attach the files of a GraphQL multipart request. Variables refer to them with
@@ -279,6 +343,10 @@ impl Context {
     pub fn with_ip(mut self, ip: impl Into<String>) -> Self {
         self.ip = Some(ip.into());
         self
+    }
+
+    pub(crate) fn injection_value(&self, root: &str) -> Option<&Json> {
+        self.injection_values.as_ref()?.values.get(root)
     }
 
     /// The data source.
