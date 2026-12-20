@@ -168,6 +168,8 @@ async fn repeated_pivot_links_count_as_separate_memberships() {
         type User {
             roles: [Role!]! @belongsToMany(type: PAGINATOR, table: "memberships",
                 foreignPivotKey: "member", relatedPivotKey: "role", relatedKey: "name")
+            simple: [Role!]! @belongsToMany(type: SIMPLE, table: "memberships",
+                foreignPivotKey: "member", relatedPivotKey: "role", relatedKey: "name")
         }
         type Role { name: String! pivot: Membership! }
         type Membership { label: String! }
@@ -195,12 +197,17 @@ async fn repeated_pivot_links_count_as_separate_memberships() {
             "{ user(id: 1) {
             first: roles(first: 1) { data { pivot { label } } paginatorInfo { total } }
             next: roles(first: 1, page: 2) { data { pivot { label } } }
+            simple(first: 0) { data { name } paginatorInfo { hasMorePages } }
         } }",
         )
         .await;
     response
         .assert_graphql_ok()
-        .assert_json_path("data.user.first.paginatorInfo.total", 2);
+        .assert_json_path("data.user.first.paginatorInfo.total", 2)
+        .assert_json_path(
+            "data.user.simple",
+            json!({"data": [], "paginatorInfo": {"hasMorePages": false}}),
+        );
     let body = response.json();
     let mut labels = ["first", "next"].map(|page| {
         let data = body["data"]["user"][page]["data"].as_array().unwrap();
@@ -487,6 +494,9 @@ async fn paginated_morph_to_many_and_inverse_keep_the_right_pivot_rows() {
             .insert([
                 laravel::db::values! { tag_id: 1, taggable_id: 3, taggable_type: "user" },
                 laravel::db::values! { tag_id: 3, taggable_id: 3, taggable_type: "post" },
+                // Repeat the same link so both directions page memberships instead of distinct rows.
+                laravel::db::values! { tag_id: 2, taggable_id: 2, taggable_type: "post" },
+                laravel::db::values! { tag_id: 2, taggable_id: 2, taggable_type: "post" },
             ])
             .await?;
         Ok::<_, laravel::Error>(())
@@ -525,6 +535,33 @@ async fn paginated_morph_to_many_and_inverse_keep_the_right_pivot_rows() {
                 "simple": {"data": [post], "paginatorInfo": {"hasMorePages": false}},
                 "connection": {"edges": [{"node": post}], "pageInfo": {"total": 2, "hasNextPage": false}}
             }
+        }),
+    );
+
+    let empty = json!({"data": [], "paginatorInfo": {"hasMorePages": false}});
+    app.graphql(
+        "{
+            post(id: 2) {
+                simple(first: 0) { data { id } paginatorInfo { hasMorePages } }
+                first: simple(first: 1) { data { id } paginatorInfo { hasMorePages } }
+                paged(first: 0) { data { id } paginatorInfo { total } }
+                connection(first: 0) { edges { node { id } } pageInfo { total } }
+            }
+            tag(id: 2) { simple(first: 0) { data { id } paginatorInfo { hasMorePages } } }
+        }",
+    )
+    .await
+    .assert_graphql_ok()
+    .assert_json_path(
+        "data",
+        json!({
+            "post": {
+                "simple": empty,
+                "first": {"data": [{"id": "2"}], "paginatorInfo": {"hasMorePages": true}},
+                "paged": {"data": [], "paginatorInfo": {"total": 2}},
+                "connection": {"edges": [], "pageInfo": {"total": 2}}
+            },
+            "tag": {"simple": empty}
         }),
     );
 }

@@ -910,8 +910,12 @@ async fn relation_field(
                 let (rows, total) = if links.has_multiple_links() {
                     // SQL IN collapses repeated links. Count and page memberships before cloning their rows.
                     let (first, page) = page_args(pagination, final_args)?;
-                    let offset = (page - 1).saturating_mul(first);
                     let simple = pagination.kind == PaginationKind::Simple;
+                    if simple && first == 0 {
+                        return paginate_rows(context, Vec::new(), 0, pagination, final_args);
+                    }
+
+                    let offset = (page - 1).saturating_mul(first);
                     let size = first + u64::from(simple);
                     if simple {
                         spec.limit = Some(offset.saturating_add(size));
