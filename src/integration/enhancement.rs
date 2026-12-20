@@ -62,8 +62,8 @@ impl ResolveInfo {
     /// added only when the registered table has its deleted column. Native value/null
     /// binding is reused; this does not guarantee every value fits every driver/column.
     ///
-    /// Schema policy is shared, but supported resolver invocations capture owned input
-    /// copies. Each helper call copies arguments/predicates and checks each scope's growing
+    /// Schema policy is shared; supported resolver invocations retain owned prepared inputs.
+    /// Each helper call copies arguments/predicates and checks each scope's growing
     /// protected prefix, so many scopes can cause quadratic copying/validation work.
     /// Trusted synchronous callbacks must not perform I/O; synchrony does not bound their
     /// output or make external effects reversible. Independently constructed count/row

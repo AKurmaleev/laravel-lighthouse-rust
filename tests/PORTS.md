@@ -135,6 +135,8 @@ restricted additive typed queries, not PHP builder replacement, directive filter
 - `enhancement_rejects_nonspread_recursive_eq_before_scopes_or_reads` and
   `enhancement_preserves_recursive_plain_inputs_and_shared_input_types`: recursive plain inputs remain valid,
   while non-spread nested builder directives reject before scope callbacks or reads.
+- `enhancement_escaped_and_cloned_info_keeps_original_inputs_after_callback`: escaped/cloned resolver info retains
+  original filters and scope arguments despite public-argument mutation; unused enhancement performs no reads.
 
 ## Native scoped eager loading (not PHP ports)
 
