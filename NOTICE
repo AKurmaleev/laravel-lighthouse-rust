@@ -35,6 +35,11 @@ Native caller-owned query enhancement was informed by nuwave/lighthouse v6.79.0
 (0f93c06315d3f3fc264c2076721ef194e270b572), src/Execution/ResolveInfo.php::enhanceBuilder.
 PHP sources and tests were consulted, not executed or copied; the native typed-builder design is not full PHP parity.
 
+Native scoped eager loading was informed by nuwave/lighthouse v6.79.0
+(0f93c06315d3f3fc264c2076721ef194e270b572), WithDirective, WithCountDirective,
+WithRelationDirective::handleField and RelationDirectiveHelpers::makeBuilderDecorator.
+PHP sources and tests were consulted, not executed or copied; see tests/PORTS.md for native coverage and limits.
+
 The schema in graphql/schema.graphql is Lighthouse's default schema. The original is licensed under the MIT License:
 
 

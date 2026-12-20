@@ -13,6 +13,11 @@ All notable changes to this project are documented here. The format follows
 - Laravel-feature `ResolveInfo::enhance_builder` adds supported `@eq` filters, registered scopes and soft-delete
   exclusion to canonical caller-owned model queries without executing or replacing them.
 
+### Fixed
+
+- `@with` and `@withCount` validate and apply each declaration's scopes to the related model before field
+  resolution, including methods that return scalars.
+
 ## [0.9.0] - 2026-12-19
 
 ### Added

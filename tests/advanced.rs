@@ -24,6 +24,316 @@ fn ids(response: &laravel::testing::TestResponse, path: &str) -> Vec<String> {
 }
 
 #[laravel::test]
+async fn scoped_with_filters_related_rows_before_method() {
+    use std::sync::{Arc, Mutex};
+
+    let scopes = Arc::new(Mutex::new(Vec::new()));
+    let rows = Arc::new(Mutex::new(Vec::new()));
+    let scope_calls = Arc::clone(&scopes);
+    let method_rows = Arc::clone(&rows);
+    let lighthouse = common::lighthouse()
+        .schema_sdl(
+            r#"type Query { user(id: ID! @eq): User @find }
+            type User {
+                id: ID!
+                posts: [Post!]! @hasMany
+                loaded: [Post!]! @with(relation: "posts", scopes: ["publishedOnly"]) @method(name: "loadedPosts")
+            }
+            type Post { id: ID! }"#,
+        )
+        .scope("Post", "publishedOnly", move |query, value| {
+            scope_calls.lock().unwrap().push(value.clone());
+            query.where_eq("published", true);
+        })
+        .method("User", "loadedPosts", move |row, _| {
+            let posts = row["posts"]
+                .as_array()
+                .expect("related rows must be loaded before the method");
+            let mut ids: Vec<_> = posts.iter().map(|post| post["id"].as_i64().unwrap()).collect();
+            ids.sort_unstable();
+            method_rows.lock().unwrap().push(ids);
+            Ok(row["posts"].clone())
+        });
+    let app = common::app_from(common::configure_with(
+        laravel_lighthouse::LighthouseServiceProvider::new(lighthouse)
+            .model::<common::User>()
+            .model::<common::Post>(),
+    ))
+    .await;
+
+    let response = app.graphql("{ user(id: 1) { loaded { id } } }").await;
+    response.assert_ok().assert_graphql_ok();
+    assert_eq!(*scopes.lock().unwrap(), [serde_json::Value::Null]);
+    assert_eq!(*rows.lock().unwrap(), [vec![1]]);
+    response.assert_json_path("data.user.loaded", json!([{"id": "1"}]));
+}
+
+#[laravel::test]
+async fn scoped_with_admits_scalar_method() {
+    use std::sync::{Arc, Mutex};
+
+    let observed = Arc::new(Mutex::new(Vec::new()));
+    let calls = Arc::clone(&observed);
+    let lighthouse = common::lighthouse()
+        .schema_sdl(
+            r#"type Query { user(id: ID! @eq): User @find }
+            type User {
+                posts: [Post!]! @hasMany
+                loaded: [ID!]! @with(relation: "posts", scopes: ["publishedOnly"]) @method(name: "loadedIds")
+            }
+            type Post { id: ID! }"#,
+        )
+        .scope("Post", "publishedOnly", |query, _| {
+            query.where_eq("published", true);
+        })
+        .method("User", "loadedIds", move |row, _| {
+            let ids: Vec<_> = row["posts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|post| post["id"].clone())
+                .collect();
+            calls.lock().unwrap().push(json!(ids));
+            Ok(json!(ids))
+        });
+    let app = common::app_from(common::configure_with(
+        laravel_lighthouse::LighthouseServiceProvider::new(lighthouse)
+            .model::<common::User>()
+            .model::<common::Post>(),
+    ))
+    .await;
+
+    app.graphql("{ user(id: 1) { loaded } }")
+        .await
+        .assert_graphql_ok()
+        .assert_json_path("data.user.loaded", json!(["1"]));
+    assert_eq!(*observed.lock().unwrap(), [json!([1])]);
+}
+
+#[laravel::test]
+async fn scoped_with_count_admits_scalar_method_and_filters_count() {
+    use std::sync::{Arc, Mutex};
+
+    let observed = Arc::new(Mutex::new(Vec::new()));
+    let calls = Arc::clone(&observed);
+    let lighthouse = common::lighthouse()
+        .schema_sdl(
+            r#"type Query { user(id: ID! @eq): User @find }
+            type User {
+                posts: [Post!]! @hasMany
+                loadedCount: Int! @withCount(relation: "posts", scopes: ["publishedOnly"]) @method(name: "loadedCount")
+            }
+            type Post { id: ID! }"#,
+        )
+        .scope("Post", "publishedOnly", |query, _| {
+            query.where_eq("published", true);
+        })
+        .method("User", "loadedCount", move |row, _| {
+            calls.lock().unwrap().push(row["posts_count"].clone());
+            Ok(row["posts_count"].clone())
+        });
+    let app = common::app_from(common::configure_with(
+        laravel_lighthouse::LighthouseServiceProvider::new(lighthouse)
+            .model::<common::User>()
+            .model::<common::Post>(),
+    ))
+    .await;
+
+    app.graphql("{ user(id: 1) { loadedCount } }")
+        .await
+        .assert_graphql_ok()
+        .assert_json_path("data.user.loadedCount", 1);
+    assert_eq!(*observed.lock().unwrap(), [json!(1)]);
+}
+
+#[laravel::test]
+async fn eager_scopes_keep_entry_order_and_parent_request_isolation() {
+    use laravel_lighthouse::query::{Condition, Operator};
+    use std::sync::{Arc, Mutex};
+
+    for reverse in [false, true] {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let observed = Arc::new(Mutex::new(Vec::new()));
+        let method_calls = Arc::clone(&observed);
+        let row_entry = r#"@with(relation: "posts", scopes: ["stamp", "publishedOnly", "stamp"])"#;
+        let count_entry = r#"@withCount(relation: "posts", scopes: ["draftOnly"])"#;
+        let entries = if reverse {
+            format!("{count_entry} {row_entry}")
+        } else {
+            format!("{row_entry} {count_entry}")
+        };
+        let duplicates = if reverse {
+            r#"@with(relation: "posts", scopes: ["draftOnly"]) @with(relation: "posts", scopes: ["publishedOnly"])"#
+        } else {
+            r#"@with(relation: "posts", scopes: ["publishedOnly"]) @with(relation: "posts", scopes: ["draftOnly"])"#
+        };
+        let mut lighthouse = common::lighthouse()
+            .schema_sdl(format!(
+                r#"type Query {{
+                    user(id: ID! @eq): User @find
+                    users: [User!]! @all @orderBy(column: "id", direction: ASC)
+                    publishedPosts: [Post!]! @all(scopes: ["publishedOnly"]) @orderBy(column: "id", direction: ASC)
+                }}
+                type User {{
+                    id: ID!
+                    posts: [Post!]! @hasMany
+                    mixed: Summary! {entries} @method(name: "summary")
+                    all: Summary! @with(relation: "posts") @withCount(relation: "posts") @method(name: "summary")
+                    last: Summary! {duplicates} @withCount(relation: "posts") @method(name: "summary")
+                }}
+                type Summary {{ owner: ID! ids: [ID!]! total: Int! }}
+                type Post {{ id: ID! }}"#,
+            ))
+            .global_scope("Post", "visible", |query| {
+                query.filter(Condition::compare("status", Operator::Ne, "hidden"));
+            })
+            .method("User", "summary", move |row, _| {
+                let mut ids: Vec<_> = row["posts"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|post| post["id"].as_i64().unwrap())
+                    .collect();
+                ids.sort_unstable();
+                let summary = json!({"owner": row["id"], "ids": ids, "total": row["posts_count"]});
+                method_calls.lock().unwrap().push(summary.clone());
+                Ok(summary)
+            });
+        for name in ["stamp", "publishedOnly", "draftOnly"] {
+            let calls = Arc::clone(&events);
+            lighthouse = lighthouse.scope("Post", name, move |query, value| {
+                calls.lock().unwrap().push((name, value.clone()));
+                match name {
+                    "publishedOnly" => {
+                        query.where_eq("published", true);
+                    }
+                    "draftOnly" => {
+                        query.where_eq("published", false);
+                    }
+                    _ => {}
+                }
+            });
+        }
+        let app = common::app_from(common::configure_with(
+            laravel_lighthouse::LighthouseServiceProvider::new(lighthouse)
+                .model::<common::User>()
+                .model::<common::Post>(),
+        ))
+        .await;
+        app.scope(async || {
+            laravel::db::table("posts").insert([
+                laravel::db::values! { user_id: 1, title: "Hidden published", published: true, status: "hidden", deleted_at: None::<String> },
+                laravel::db::values! { user_id: 1, title: "Hidden draft", published: false, status: "hidden", deleted_at: None::<String> },
+                laravel::db::values! { user_id: 1, title: "Deleted published", published: true, status: "published", deleted_at: "2026-01-01 00:00:00" },
+                laravel::db::values! { user_id: 1, title: "Deleted draft", published: false, status: "draft", deleted_at: "2026-01-01 00:00:00" },
+            ]).await?;
+            Ok::<_, laravel::Error>(())
+        }).await.unwrap();
+
+        app.graphql("{ user(id: 1) { mixed { owner ids total } } }")
+            .await
+            .assert_graphql_ok()
+            .assert_json_path("data.user.mixed", json!({"owner": "1", "ids": ["1"], "total": 1}));
+        let names = if reverse {
+            vec!["draftOnly", "stamp", "publishedOnly", "stamp"]
+        } else {
+            vec!["stamp", "publishedOnly", "stamp", "draftOnly"]
+        };
+        assert_eq!(
+            *events.lock().unwrap(),
+            names
+                .into_iter()
+                .map(|name| (name, serde_json::Value::Null))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(*observed.lock().unwrap(), [json!({"owner": 1, "ids": [1], "total": 1})]);
+
+        let fields = [
+            "a: all { owner ids total }",
+            "s: mixed { owner ids total }",
+            "b: all { owner ids total }",
+            "last { owner ids total }",
+        ];
+        let last1 = if reverse { "1" } else { "2" };
+        let last2 = if reverse { "3" } else { "4" };
+        let expected = json!([
+            {"id": "1", "a": {"owner": "1", "ids": ["1", "2"], "total": 2}, "s": {"owner": "1", "ids": ["1"], "total": 1}, "b": {"owner": "1", "ids": ["1", "2"], "total": 2}, "last": {"owner": "1", "ids": [last1], "total": 2}},
+            {"id": "2", "a": {"owner": "2", "ids": ["3", "4"], "total": 2}, "s": {"owner": "2", "ids": ["3"], "total": 1}, "b": {"owner": "2", "ids": ["3", "4"], "total": 2}, "last": {"owner": "2", "ids": [last2], "total": 2}},
+            {"id": "3", "a": {"owner": "3", "ids": [], "total": 0}, "s": {"owner": "3", "ids": [], "total": 0}, "b": {"owner": "3", "ids": [], "total": 0}, "last": {"owner": "3", "ids": [], "total": 0}}
+        ]);
+        for selection in [
+            fields.join(" "),
+            fields.iter().rev().copied().collect::<Vec<_>>().join(" "),
+        ] {
+            observed.lock().unwrap().clear();
+            app.graphql(&format!("{{ users {{ id {selection} }} }}"))
+                .await
+                .assert_graphql_ok()
+                .assert_json_path("data.users", expected.clone());
+            assert_eq!(
+                observed.lock().unwrap().len(),
+                12,
+                "every alias/parent must reach its own method"
+            );
+        }
+        events.lock().unwrap().clear();
+        app.graphql("{ publishedPosts { id } }")
+            .await
+            .assert_graphql_ok()
+            .assert_json_path("data.publishedPosts", json!([{"id": "1"}, {"id": "3"}]));
+        assert_eq!(*events.lock().unwrap(), [("publishedOnly", serde_json::Value::Null)]);
+    }
+}
+
+#[laravel::test]
+async fn eager_scopes_preserve_custom_keys_pivot_through_and_lazy_loading() {
+    let lighthouse = common::lighthouse()
+        .schema_sdl(
+            r#"type Query {
+                mapped: User @field(resolver: "Mapped")
+                lazy: User @field(resolver: "Mapped") @lazyLoad(relations: ["posts"])
+                country: Country @field(resolver: "Mapped")
+            }
+            type User {
+                posts: [Post!]! @hasMany(foreignKey: "user_id", localKey: "lookup")
+                roles: [Role!]! @belongsToMany(table: "role_user", foreignPivotKey: "user_id", relatedPivotKey: "role_id", parentKey: "lookup")
+                loaded: [Post!]! @with(relation: "posts", scopes: ["publishedOnly"]) @method(name: "peekPosts")
+                total: Int! @withCount(relation: "posts", scopes: ["publishedOnly"]) @method(name: "postsTotal")
+                loadedRoles: [Role!]! @with(relation: "roles", scopes: ["second"]) @method(name: "peekRoles")
+                roleCount: Int! @withCount(relation: "roles", scopes: ["second"]) @method(name: "rolesTotal")
+                peek: [Post!]! @method(name: "peekPosts")
+            }
+            type Country {
+                posts: [Post!]! @hasManyThrough(through: "User", firstKey: "country_id", secondKey: "user_id", localKey: "lookup", secondLocalKey: "id")
+                loaded: [Post!]! @with(relation: "posts", scopes: ["publishedOnly"]) @method(name: "peekPosts")
+            }
+            type Post { id: ID! }
+            type Role { id: ID! pivot: Membership! }
+            type Membership { user_id: ID! role_id: ID! }"#,
+        )
+        .resolver("Mapped", |_| async { Ok(json!({"id": 999, "lookup": 1})) })
+        .scope("Post", "publishedOnly", |query, _| { query.where_eq("published", true); })
+        .scope("Role", "second", |query, _| { query.where_eq("id", 2); })
+        .method("User", "peekPosts", |row, _| Ok(row["posts"].clone()))
+        .method("Country", "peekPosts", |row, _| Ok(row["posts"].clone()))
+        .method("User", "peekRoles", |row, _| Ok(row["roles"].clone()))
+        .method("User", "rolesTotal", |row, _| Ok(row["roles_count"].clone()));
+    let app = common::app_from(common::configure_with(
+        laravel_lighthouse::LighthouseServiceProvider::new(lighthouse)
+            .model::<common::User>()
+            .model::<common::Post>(),
+    ))
+    .await;
+
+    app.graphql("{ mapped { loaded { id } total loadedRoles { id pivot { user_id role_id } } roleCount } country { loaded { id } } lazy { peek { id } } }").await
+        .assert_graphql_ok().assert_json_path("data", json!({
+            "mapped": {"loaded": [{"id": "1"}], "total": 1, "loadedRoles": [{"id": "2", "pivot": {"user_id": "1", "role_id": "2"}}], "roleCount": 1},
+            "country": {"loaded": [{"id": "1"}, {"id": "3"}]},
+            "lazy": {"peek": [{"id": "1"}, {"id": "2"}]}
+        }));
+}
+
+#[laravel::test]
 async fn soft_deletes_trashed_force_delete_and_restore() {
     let app = common::app().await;
 
