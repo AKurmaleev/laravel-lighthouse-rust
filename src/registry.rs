@@ -521,6 +521,8 @@ impl Lighthouse {
 
     /// Register a validator for `@validator(class: "name")`: given the input, it returns Laravel rule strings per
     /// field, such as `("email", vec!["required", "email"])`.
+    /// Callback rules with unsupported names or missing required parameters fail field execution with an
+    /// internal error.
     #[must_use]
     pub fn validator<F>(mut self, name: impl Into<String>, rules: F) -> Self
     where

@@ -174,3 +174,19 @@ concurrent-request or full PHP parity claim. See [NOTICE](../NOTICE) for provena
 - `advanced.rs::where_conditions_handler_preserves_scopes_order_and_filtered_pagination` characterizes the Laravel
   integration: existing argument/field constraints, named/global scopes, ordering and filtered pagination totals/pages.
   It is separate from the v6.77.1 handler adaptation above, not additional PHP-suite parity.
+
+## Native validator callback rules (not PHP ports)
+
+Reference: nuwave/lighthouse v6.79.0, commit **`0f93c06315d3f3fc264c2076721ef194e270b572`**,
+`src/Validation/ValidatorDirective.php::rules` and `tests/Integration/Validation/ValidatorDirectiveTest.php`.
+PHP sources and tests were consulted, not executed or copied; no PHP error-equivalence claim.
+
+- `core.rs::validator_callback_parse_errors_fail_closed_before_resolver`: an unsupported callback rule stops resolution.
+- `core.rs::invalid_validator_rules_are_redacted_on_fields_and_nested_lists`: unsupported names or missing required
+  parameters stop field/input/list validation; normal and debug errors omit rule names, parameters and input values.
+- `core.rs::valid_and_empty_validator_callbacks_preserve_input_and_order`: supported and empty results preserve
+  arguments and input-validator/field-validator/resolver order, using a custom data source.
+- `advanced.rs::registered_validators_enforce_supported_rules_over_http`: real HTTP/SQLite checks for supported
+  field/input rules, validation paths and valid inputs.
+
+Rule-parse failures are internal errors, not user validation errors. The accepted rule set is unchanged.
