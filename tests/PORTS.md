@@ -136,6 +136,9 @@ restricted additive typed queries, not PHP builder replacement, directive filter
   `enhancement_preserves_recursive_plain_inputs_and_shared_input_types`: recursive plain inputs remain valid,
   while non-spread nested builder directives reject before scope callbacks or reads.
 
+- `enhancement_escaped_and_cloned_info_keeps_original_inputs_after_callback`: escaped/cloned resolver info retains
+  original filters and scope arguments despite public-argument mutation; unused enhancement performs no reads.
+
 ## Native handler characterization (not PHP ports)
 
 - `core.rs::where_conditions_rejects_unknown_handler_at_schema_build`,

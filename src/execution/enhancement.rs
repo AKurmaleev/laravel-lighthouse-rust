@@ -121,11 +121,11 @@ pub(crate) fn supported(document: &Document, lighthouse: &Lighthouse, plan: &Fie
 }
 
 impl Snapshot {
-    pub(crate) fn capture(state: &Arc<State>, builder: &BuilderArgs, args: &Row) -> Self {
+    pub(crate) fn capture(state: &Arc<State>, builder: BuilderArgs, args: Row) -> Self {
         Self {
             state: Arc::clone(state),
-            builder: builder.clone(),
-            args: args.clone(),
+            builder,
+            args,
         }
     }
 }

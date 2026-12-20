@@ -44,6 +44,54 @@ pub(crate) struct Call<'a> {
     pub(crate) args: Row,
 }
 
+/// Keep immutable processed inputs alive for finishing and escaped resolver info.
+/// Eligible callbacks share this owner instead of copying both payloads into a snapshot.
+// Keep the existing native inputs inline; boxing would add an allocation to non-enhancement paths.
+#[allow(clippy::large_enum_variant)]
+enum Prepared {
+    Owned(BuilderArgs, Row),
+    #[cfg(feature = "laravel")]
+    Enhancement(Arc<super::enhancement::Snapshot>),
+}
+
+impl Prepared {
+    fn new(_shared: &Shared, _plan: &FieldPlan, builder: BuilderArgs, args: Row) -> Self {
+        #[cfg(feature = "laravel")]
+        if _plan.enhancement {
+            return Self::Enhancement(Arc::new(super::enhancement::Snapshot::capture(
+                &_shared.enhancement,
+                builder,
+                args,
+            )));
+        }
+        Self::Owned(builder, args)
+    }
+
+    fn builder(&self) -> &BuilderArgs {
+        match self {
+            Self::Owned(builder, _) => builder,
+            #[cfg(feature = "laravel")]
+            Self::Enhancement(snapshot) => &snapshot.builder,
+        }
+    }
+
+    fn args(&self) -> &Row {
+        match self {
+            Self::Owned(_, args) => args,
+            #[cfg(feature = "laravel")]
+            Self::Enhancement(snapshot) => &snapshot.args,
+        }
+    }
+
+    #[cfg(feature = "laravel")]
+    fn enhancement(&self) -> Option<&Arc<super::enhancement::Snapshot>> {
+        match self {
+            Self::Owned(..) => None,
+            Self::Enhancement(snapshot) => Some(snapshot),
+        }
+    }
+}
+
 /// Resolve a field to JSON, which the caller converts into a GraphQL value of the field's type.
 pub(crate) async fn run(shared: &Shared, plan: &FieldPlan, call: Call<'_>) -> Result<Json> {
     if plan.simple
@@ -125,6 +173,10 @@ pub(crate) async fn run(shared: &Shared, plan: &FieldPlan, call: Call<'_>) -> Re
         (finalize(document, &plan.field.args, args), Vec::new())
     };
 
+    let prepared = Prepared::new(shared, plan, builder, final_args);
+    let builder = prepared.builder();
+    let final_args = prepared.args();
+
     let mut root = call.root.cloned();
     if !plan.withs.is_empty()
         && let Some(row) = root.as_mut()
@@ -134,7 +186,7 @@ pub(crate) async fn run(shared: &Shared, plan: &FieldPlan, call: Call<'_>) -> Re
     let root = root.as_ref();
 
     for can in plan.cans.iter().filter(|can| !can.bool("resolved").unwrap_or(false)) {
-        let outcome = authorize(shared, plan, can, context, &final_args, root, &builder, None).await;
+        let outcome = authorize(shared, plan, can, context, final_args, root, builder, None).await;
         if let Some(value) = can_outcome(can, outcome)? {
             return Ok(value);
         }
@@ -148,7 +200,9 @@ pub(crate) async fn run(shared: &Shared, plan: &FieldPlan, call: Call<'_>) -> Re
             ResolvedCall {
                 context,
                 root,
-                args: &final_args,
+                args: final_args,
+                #[cfg(feature = "laravel")]
+                enhancement: prepared.enhancement(),
                 parent_type: &plan.parent,
                 field_name: &plan.field.name,
             },
@@ -158,17 +212,16 @@ pub(crate) async fn run(shared: &Shared, plan: &FieldPlan, call: Call<'_>) -> Re
         .await;
     }
 
-    let original_args = final_args.clone();
     let info = ResolveInfo::new(
         root.cloned(),
-        final_args,
+        final_args.clone(),
         context.clone(),
         plan.parent.as_str(),
         plan.field.name.as_str(),
     );
     let mut next = crate::schema::extensions::Next::new(move |info| {
         Box::pin(async move {
-            if info.args != original_args {
+            if info.args != *prepared.args() {
                 return Err(Error::client("Field middleware cannot change processed arguments."));
             }
             // The field identity always comes from the plan, never from the forwarded info.
@@ -176,10 +229,12 @@ pub(crate) async fn run(shared: &Shared, plan: &FieldPlan, call: Call<'_>) -> Re
                 context: &info.context,
                 root: info.root.as_ref(),
                 args: &info.args,
+                #[cfg(feature = "laravel")]
+                enhancement: prepared.enhancement(),
                 parent_type: &plan.parent,
                 field_name: &plan.field.name,
             };
-            finish(shared, plan, call.loader, resolved, builder, nested).await
+            finish(shared, plan, call.loader, resolved, prepared.builder(), nested).await
         })
     });
     for middleware in plan.middleware.iter().rev() {
@@ -193,6 +248,8 @@ struct ResolvedCall<'a> {
     context: &'a Context,
     root: Option<&'a Row>,
     args: &'a Row,
+    #[cfg(feature = "laravel")]
+    enhancement: Option<&'a Arc<super::enhancement::Snapshot>>,
     parent_type: &'a str,
     field_name: &'a str,
 }
@@ -202,7 +259,7 @@ async fn finish(
     plan: &FieldPlan,
     loader: Option<&DataLoader<BatchLoader>>,
     call: ResolvedCall<'_>,
-    builder: BuilderArgs,
+    builder: &BuilderArgs,
     nested: Vec<super::nested::NestedOp>,
 ) -> Result<Json> {
     let context = call.context;
@@ -230,7 +287,7 @@ async fn finish(
                     args: &attributes,
                     ..call
                 },
-                &builder,
+                builder,
             )
             .await?;
             match &result {
@@ -245,11 +302,11 @@ async fn finish(
         };
         context.source().transaction(Box::pin(work)).await?
     } else {
-        resolve(shared, plan, loader, call, &builder).await?
+        resolve(shared, plan, loader, call, builder).await?
     };
 
     for can in plan.cans.iter().filter(|can| can.bool("resolved").unwrap_or(false)) {
-        let outcome = authorize(shared, plan, can, context, final_args, root, &builder, Some(&result)).await;
+        let outcome = authorize(shared, plan, can, context, final_args, root, builder, Some(&result)).await;
         if let Some(value) = can_outcome(can, outcome)? {
             return Ok(value);
         }
@@ -505,13 +562,7 @@ async fn resolve(
             #[cfg(feature = "laravel")]
             let info = {
                 let mut info = info;
-                if plan.enhancement {
-                    info.enhancement = Some(Arc::new(super::enhancement::Snapshot::capture(
-                        &shared.enhancement,
-                        builder,
-                        final_args,
-                    )));
-                }
+                info.enhancement = call.enhancement.cloned();
                 info
             };
             let value = resolver(info).await?;

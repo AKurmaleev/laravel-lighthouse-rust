@@ -12,6 +12,53 @@ use std::sync::{
 };
 
 #[laravel::test]
+async fn enhancement_escaped_and_cloned_info_keeps_original_inputs_after_callback() {
+    let saved = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let captured = Arc::clone(&saved);
+    let lighthouse = laravel_lighthouse::Lighthouse::new()
+        .schema_sdl(
+            r#"type Query { keep(title: String! @eq): Boolean! @field(resolver: "Keep") } type Post { id: ID! }"#,
+        )
+        .scope("Post", "original", |query, args| {
+            assert_eq!(args["title"], "Rust tips");
+            query.where_eq("published", true);
+        })
+        .resolver("Keep", move |mut info| {
+            let original = info.clone();
+            info.args.insert("title".into(), json!("changed in callback"));
+            captured.lock().unwrap().extend([info, original]);
+            async { Ok(json!(true)) }
+        });
+    let provider = laravel_lighthouse::LighthouseServiceProvider::new(lighthouse).model::<common::Post>();
+    let app = common::app_from(common::configure_with(provider)).await;
+    let reads = enhancement_read_counter(&app).await;
+    app.graphql(r#"{ keep(title: "Rust tips") }"#)
+        .await
+        .assert_graphql_ok()
+        .assert_json_path("data.keep", json!(true));
+    assert_eq!(reads.load(Ordering::SeqCst), 0, "unused helper must not read");
+    let infos = std::mem::take(&mut *saved.lock().unwrap());
+    assert_eq!(infos.len(), 2);
+    for mut info in infos {
+        info.args.clear();
+        let ids = app
+            .scope(async move || {
+                let query = common::Post::query()
+                    .filter(common::Post::user_id.eq(1))
+                    .order_by(common::Post::id);
+                let query = info
+                    .enhance_builder(query, &["original"])
+                    .expect("escaped private inputs remain usable");
+                Ok::<_, laravel::Error>(query.get().await?.into_iter().map(|post| post.id).collect::<Vec<_>>())
+            })
+            .await
+            .unwrap();
+        assert_eq!(ids, [1]);
+    }
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+}
+
+#[laravel::test]
 async fn custom_report_enhances_caller_builder_with_explicit_scopes() {
     use laravel::db::{self, values};
 
