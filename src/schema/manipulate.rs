@@ -135,9 +135,16 @@ fn apply_pagination(document: &mut Document, settings: &Settings) -> Result<(), 
         for field in fields.iter_mut() {
             let (directive, default) = if let Some(directive) = field.directive("paginate") {
                 (directive.clone(), Some(PaginationKind::Paginator))
-            } else if let Some(directive) = ["hasMany", "belongsToMany", "morphMany"]
-                .into_iter()
-                .find_map(|name| field.directive(name))
+            } else if let Some(directive) = [
+                "hasMany",
+                "belongsToMany",
+                "hasManyThrough",
+                "morphMany",
+                "morphToMany",
+                "morphedByMany",
+            ]
+            .into_iter()
+            .find_map(|name| field.directive(name))
             {
                 (directive.clone(), None)
             } else {

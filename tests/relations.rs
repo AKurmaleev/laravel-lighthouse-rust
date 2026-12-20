@@ -451,3 +451,140 @@ async fn morph_many_simple_and_connection_pagination_keep_parent_and_type_scope(
         }),
     );
 }
+
+#[laravel::test]
+async fn paginated_morph_to_many_and_inverse_keep_the_right_pivot_rows() {
+    let lighthouse = common::lighthouse().schema_sdl(
+        r#"
+        type Query {
+            post(id: ID! @eq): Post @find
+            tag(id: ID! @eq): Tag @find
+        }
+        type Post {
+            id: ID!
+            pivot: Taggable!
+            paged: [Tag!]! @morphToMany(morphName: "taggable", type: PAGINATOR, defaultCount: 1) @orderBy(column: "id")
+            simple: [Tag!]! @morphToMany(morphName: "taggable", type: SIMPLE) @orderBy(column: "id")
+            connection: [Tag!]! @morphToMany(morphName: "taggable", type: CONNECTION) @orderBy(column: "id")
+        }
+        type Tag {
+            id: ID!
+            pivot: Taggable!
+            paged: [Post!]! @morphedByMany(morphName: "taggable", type: PAGINATOR, defaultCount: 1) @orderBy(column: "id")
+            simple: [Post!]! @morphedByMany(morphName: "taggable", type: SIMPLE) @orderBy(column: "id")
+            connection: [Post!]! @morphedByMany(morphName: "taggable", type: CONNECTION) @orderBy(column: "id")
+        }
+        type Taggable { tag_id: ID! taggable_id: ID! }
+        "#,
+    );
+    let app = common::app_from(common::configure_with(
+        laravel_lighthouse::LighthouseServiceProvider::new(lighthouse).model::<common::Post>(),
+    ))
+    .await;
+    app.scope(async || {
+        // Same keys, different morph type. Tag 3 is excluded by the global scope.
+        db::table("taggables")
+            .insert([
+                laravel::db::values! { tag_id: 1, taggable_id: 3, taggable_type: "user" },
+                laravel::db::values! { tag_id: 3, taggable_id: 3, taggable_type: "post" },
+            ])
+            .await?;
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+    .unwrap();
+
+    let tag = json!({"id": "2", "pivot": {"tag_id": "2", "taggable_id": "3"}});
+    let post = json!({"id": "3", "pivot": {"tag_id": "1", "taggable_id": "3"}});
+    app.graphql(
+        r#"{
+            post(id: 3) {
+                paged(page: 2) { data { id pivot { tag_id taggable_id } } paginatorInfo { total } }
+                simple(first: 1, page: 2) { data { id pivot { tag_id taggable_id } } paginatorInfo { hasMorePages } }
+                connection(first: 1, after: "MQ==") { edges { node { id pivot { tag_id taggable_id } } } pageInfo { total hasNextPage } }
+            }
+            tag(id: 1) {
+                paged(page: 2) { data { id pivot { tag_id taggable_id } } paginatorInfo { total } }
+                simple(first: 1, page: 2) { data { id pivot { tag_id taggable_id } } paginatorInfo { hasMorePages } }
+                connection(first: 1, after: "MQ==") { edges { node { id pivot { tag_id taggable_id } } } pageInfo { total hasNextPage } }
+            }
+        }"#,
+    )
+    .await
+    .assert_graphql_ok()
+    .assert_json_path(
+        "data",
+        json!({
+            "post": {
+                "paged": {"data": [tag], "paginatorInfo": {"total": 2}},
+                "simple": {"data": [tag], "paginatorInfo": {"hasMorePages": false}},
+                "connection": {"edges": [{"node": tag}], "pageInfo": {"total": 2, "hasNextPage": false}}
+            },
+            "tag": {
+                "paged": {"data": [post], "paginatorInfo": {"total": 2}},
+                "simple": {"data": [post], "paginatorInfo": {"hasMorePages": false}},
+                "connection": {"edges": [{"node": post}], "pageInfo": {"total": 2, "hasNextPage": false}}
+            }
+        }),
+    );
+}
+
+#[laravel::test]
+async fn paginated_has_many_through_applies_the_parent_and_scope_before_paging() {
+    let lighthouse = common::lighthouse().schema_sdl(
+        r#"
+        type Query { country(id: ID! @eq): Country @find }
+        type Country {
+            paged: [Post!]! @hasManyThrough(through: "User", scopes: ["published"], type: PAGINATOR, defaultCount: 1, maxCount: 2)
+                @orderBy(column: "id", direction: DESC)
+            simple: [Post!]! @hasManyThrough(through: "User", scopes: ["published"], type: SIMPLE)
+                @orderBy(column: "id", direction: DESC)
+            connection: [Post!]! @hasManyThrough(through: "User", scopes: ["published"], type: CONNECTION)
+                @orderBy(column: "id", direction: DESC)
+        }
+        type Post { id: ID! }
+        "#,
+    );
+    let app = common::app_from(common::configure_with(
+        laravel_lighthouse::LighthouseServiceProvider::new(lighthouse)
+            .model::<common::User>()
+            .model::<common::Post>(),
+    ))
+    .await;
+    app.scope(async || {
+        // User 3 has no country. User 2 now has two published posts in country 1.
+        db::table("posts")
+            .insert([
+                laravel::db::values! { id: 5, user_id: 3, title: "Other author", published: true },
+                laravel::db::values! { id: 6, user_id: 2, title: "Another post", published: true },
+            ])
+            .await?;
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+    .unwrap();
+
+    app.graphql(
+        "{ country(id: 1) {
+            paged(page: 2) { data { id } paginatorInfo { total currentPage } }
+            simple(first: 2, page: 2) { data { id } paginatorInfo { hasMorePages } }
+            connection(first: 2) { edges { node { id } } pageInfo { total hasNextPage } }
+        } }",
+    )
+    .await
+    .assert_graphql_ok()
+    .assert_json_path(
+        "data.country",
+        json!({
+            "paged": {"data": [{"id": "3"}], "paginatorInfo": {"total": 3, "currentPage": 2}},
+            "simple": {"data": [{"id": "1"}], "paginatorInfo": {"hasMorePages": false}},
+            "connection": {
+                "edges": [{"node": {"id": "6"}}, {"node": {"id": "3"}}],
+                "pageInfo": {"total": 3, "hasNextPage": true}
+            }
+        }),
+    );
+    app.graphql("{ country(id: 1) { paged(first: 3) { data { id } } } }")
+        .await
+        .assert_graphql_error_message("Maximum number of 2 requested items exceeded, got 3. Fetch smaller chunks.");
+}

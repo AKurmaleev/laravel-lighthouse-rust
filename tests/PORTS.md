@@ -50,6 +50,15 @@ cover directive/config defaults and limits, null fallback, negative amounts and 
 scope on data and totals. These are Rust controls, not PHP ports or full PHP parity; `first: 0` is not
 covered by this durable test. See [NOTICE](../NOTICE) for the preserved upstream copyright and MIT license.
 
+## Pagination through intermediate tables
+
+The [RelationDirective::manipulateFieldDefinition](https://github.com/nuwave/lighthouse/blob/0f93c06315d3f3fc264c2076721ef194e270b572/src/Schema/Directives/RelationDirective.php#L105-L138)
+method and the three directive definitions in nuwave/lighthouse v6.79.0 informed these native Rust tests.
+
+- `relations.rs::paginated_morph_to_many_and_inverse_keep_the_right_pivot_rows` checks both directions, morph types and pivot data.
+- `relations.rs::paginated_has_many_through_applies_the_parent_and_scope_before_paging` checks scoped pages, totals and limits.
+- `core.rs::rejects_unknown_pagination_types_on_relations` checks schema errors for unknown pagination types.
+
 ## Native output rename characterization (not PHP ports)
 
 Implementation references consulted, not executed: nuwave/lighthouse v6.77.1

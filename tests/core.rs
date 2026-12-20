@@ -849,16 +849,32 @@ fn build_error(sdl: &str) -> String {
 }
 
 #[test]
+fn rejects_unknown_pagination_types_on_relations() {
+    for directive in ["morphMany", "morphToMany", "morphedByMany", "hasManyThrough"] {
+        let through = if directive == "hasManyThrough" {
+            r#", through: "User""#
+        } else {
+            ""
+        };
+        let error = build_error(&format!(
+            "type Query {{ a: A }} type A {{ b: [A!]! @{directive}(type: BOGUS{through}) }}"
+        ));
+        assert!(
+            error.contains(&format!(
+                "The pagination type [BOGUS] of @{directive} is not one of PAGINATOR, SIMPLE or CONNECTION."
+            )),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn rejects_invalid_schemas_with_clear_messages() {
     assert!(build_error("type Query { a: String @nope }").contains("No directive found for `nope`"));
     assert!(build_error("type Query { a: String @async }").contains("not supported"));
     assert!(build_error("type Query { a: String @field(resolver: \"Missing\") }").contains("no resolver [Missing]"));
     assert!(build_error("type Query { a: Missing }").contains("[Missing]"));
     assert!(build_error("type Query { a: String @eq }").contains("needs a `key`"));
-    assert!(
-        build_error("type Query { a: A } type A { b: [A!]! @morphMany(type: BOGUS) }")
-            .contains("The pagination type [BOGUS] of @morphMany is not one of PAGINATOR, SIMPLE or CONNECTION.")
-    );
     assert!(
         build_error("type Query { a(x: Int @rules(apply: [\"what\"])): String }").contains("[what] is not supported")
     );

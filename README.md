@@ -488,13 +488,13 @@ Lighthouse: `connect`, `create`, `update`, `upsert`, `disconnect` and `delete` o
 `upsert`, `delete`, `connect` and `disconnect` on `hasOne`, `hasMany` and the morph relations; and `connect`, `sync`,
 `syncWithoutDetaching`, `disconnect`, `create`, `update`, `upsert` and `delete` on the many-to-many relations.
 
-### Paginated morph-many relations
+### Paginated relations
 
-`@morphMany` takes the same `type`, `defaultCount` and `maxCount` arguments as `@hasMany`:
-`comments: [Comment!]! @morphMany(type: PAGINATOR)` returns a `CommentPaginator`, `SIMPLE` a
-`CommentSimplePaginator` and `CONNECTION` a `CommentConnection`. The page and its totals are limited to the
-parent's key and morph type. Without `type` the field stays a plain list, and any other value is rejected when
-the schema is built. Paginated relations are read per parent, not batched.
+`@hasMany`, `@belongsToMany`, `@hasManyThrough`, `@morphMany`, `@morphToMany` and `@morphedByMany` accept
+`type: PAGINATOR`, `SIMPLE` or `CONNECTION` with optional `defaultCount` and `maxCount`.
+For example, `comments: [Comment!]! @morphMany(type: PAGINATOR)` returns a `CommentPaginator`, `SIMPLE` a
+`CommentSimplePaginator` and `CONNECTION` a `CommentConnection`. Omitting `type` keeps the plain list.
+Unknown pagination types fail at schema build time.
 
 ## Custom where conditions
 
@@ -623,7 +623,7 @@ header. `@node` adds the Relay `Node` interface and `Query.node(id:)`, and `@glo
   `.resolver("CreateNote", |info| async move { ... Note::create().title(title).await ... })`.
 - `@hasOneThrough` and `@hasManyThrough` need the `through` model; irregular morph names need `morphName`.
 - `@find` needs at least one argument with a query directive (`@eq`, `@whereKey`, ...).
-- Paginated relations run one query per parent; plain relations are batched.
+- Paginated relations load separately for each parent. Plain relations are batched by default.
 - `@guard` checks the one user type you register; the `with` guard names are reported, not selected.
 - `@throttle(name:)` (named limiters) is not supported. `@upload` ignores `public`, and a multipart request carries at
   most ten files, named `0` to `9`. Nested mutations do not create through relations or `@morphTo` targets.
