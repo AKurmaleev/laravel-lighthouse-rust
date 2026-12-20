@@ -346,8 +346,8 @@ pub const SUPPORTED: &[Spec] = &[
     ),
     spec("whereBetween", &[A, I], &["key"], &[]),
     spec("whereNotBetween", &[A, I], &["key"], &[]),
-    spec("whereNull", &[A, I], &["key"], &[]),
-    spec("whereNotNull", &[A, I], &["key"], &[]),
+    spec("whereNull", &[F, A, I], &["key", "value"], &[]),
+    spec("whereNotNull", &[F, A, I], &["key", "value"], &[]),
     spec("whereKey", &[A, I], &[], &[]),
     spec("whereJsonContains", &[A, I], &["key"], &[]),
     spec("like", &[F, A, I], &["key", "template", "value"], &[]),
@@ -418,6 +418,34 @@ fn check(
     check_with_location(directive, location, place, document, stage, None)
 }
 
+fn validate_null_filter(directive: &Directive, location: Location, place: &str) -> Result<(), SchemaError> {
+    if !matches!(directive.name.as_str(), "whereNull" | "whereNotNull") {
+        return Ok(());
+    }
+
+    let issue = match location {
+        Location::Field if directive.bool("value").is_none() => Some("requires a boolean `value`"),
+        Location::Field => match directive.args.get("key") {
+            Some(async_graphql::Value::String(key)) if !key.trim().is_empty() => None,
+            Some(_) => Some("requires `key` to be a non-empty string"),
+            None => None,
+        },
+        Location::Argument | Location::InputField if directive.has("value") => {
+            Some("does not accept a `value` argument")
+        }
+        _ => None,
+    };
+
+    if let Some(issue) = issue {
+        return Err(SchemaError::definition(format!(
+            "The @{} directive on {place} {issue}.",
+            directive.name
+        )));
+    }
+
+    Ok(())
+}
+
 fn check_with_location(
     directive: &Directive,
     location: Location,
@@ -434,6 +462,8 @@ fn check_with_location(
     if matches!(stage, ValidationStage::ReservedSource) {
         return Ok(());
     }
+
+    validate_null_filter(directive, location, place)?;
 
     if document.registered_directives.contains(&directive.name) {
         use async_graphql::parser::types::DirectiveLocation as L;

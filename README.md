@@ -171,6 +171,31 @@ the pivot `role_user`. Register a model with `.model::<M>()` to use its table an
 `@model(table: "...")`. Relation directives also take `foreignKey`, `ownerKey`, `localKey`, `table`,
 `foreignPivotKey` and `relatedPivotKey` for other layouts.
 
+### Filter by null values
+
+Define a fixed filter on a built-in model query with `@whereNull` or `@whereNotNull`.
+Clients can then request `drafts` without passing a filter.
+
+```graphql
+type Query {
+    drafts: [Post!]! @all @whereNull(key: "published_at", value: true)
+    publishedPosts: [Post!]! @all @whereNotNull(key: "published_at", value: true)
+}
+
+type Post {
+    id: ID!
+    published_at: String
+}
+```
+
+On fields, `value` must be a Boolean. With `true`, `@whereNull` checks `IS NULL` and `@whereNotNull` checks
+`IS NOT NULL`. Use `false` to reverse the check. The column `key` defaults to the field name.
+On `@morphTo`, the column must exist on every target table. A filtered relation can issue a separate query
+so other fields can still read the original preloaded rows.
+
+On arguments and input fields, omit the directive's `value`. The client supplies the Boolean.
+An omitted nullable input without a default or an explicit `null` adds no filter.
+
 ### Custom pagination resolvers
 
 `@paginate(resolver: "Page")` calls a registered `Lighthouse::resolver` returning ready JSON:

@@ -592,6 +592,14 @@ pub(crate) fn has_builder_args(document: &Document, defs: &[InputValueDef]) -> b
     })
 }
 
+/// Build the null check represented by a `@whereNull` or `@whereNotNull` Boolean value.
+pub(crate) fn where_null_condition(name: &str, column: String, value: bool) -> Condition {
+    Condition::Null {
+        column,
+        negate: if name == "whereNull" { !value } else { value },
+    }
+}
+
 fn column_of(def: &InputValueDef, directive: &Directive) -> String {
     directive
         .string("key")
@@ -726,8 +734,8 @@ pub(crate) fn builder_args(
                 }
                 "whereNull" | "whereNotNull" => {
                     if let Json::Bool(flag) = value {
-                        let null = if directive.name == "whereNull" { *flag } else { !*flag };
-                        out.conditions.push(Condition::Null { column, negate: !null });
+                        out.conditions
+                            .push(where_null_condition(&directive.name, column, *flag));
                     }
                 }
                 "whereKey" => match value {

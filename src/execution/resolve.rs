@@ -389,14 +389,12 @@ async fn model_query(
     model: &ModelRef,
     builder: &BuilderArgs,
     final_args: &Row,
-    with_field_constraints: bool,
+    with_field_orders_and_builders: bool,
 ) -> Result<QuerySpec> {
     let lighthouse = &shared.lighthouse;
     let mut spec = QuerySpec::table(model.table.clone());
 
-    if with_field_constraints {
-        spec.conditions.extend(plan.field_conditions.iter().cloned());
-    }
+    spec.conditions.extend(plan.field_conditions.iter().cloned());
     spec.conditions.extend(builder.conditions.iter().cloned());
 
     if !builder.keys.is_empty() {
@@ -404,7 +402,7 @@ async fn model_query(
     }
 
     spec.orders.extend(builder.orders.iter().cloned());
-    if with_field_constraints {
+    if with_field_orders_and_builders {
         spec.orders.extend(plan.field_orders.iter().cloned());
     }
     spec.limit = builder.limit;
@@ -438,15 +436,12 @@ async fn model_query(
         spec.filter(Condition::is_in(model.key.clone(), keys));
     }
 
-    let builder_methods = if with_field_constraints {
-        plan.field_builders
-            .iter()
-            .chain(builder.builder_methods.iter())
-            .collect::<Vec<_>>()
+    let field_builders = if with_field_orders_and_builders {
+        plan.field_builders.as_slice()
     } else {
-        builder.builder_methods.iter().collect()
+        &[]
     };
-    for (method, value) in builder_methods {
+    for (method, value) in field_builders.iter().chain(&builder.builder_methods) {
         let apply = lighthouse
             .builder_methods
             .get(method)
@@ -872,9 +867,10 @@ async fn relation_field(
 ) -> Result<Json> {
     let many = relation.kind.is_many();
 
-    // `@with` and `@lazyLoad` already loaded the relation onto the record.
+    // Preloaded relations do not account for argument or field filters.
     if pagination.is_none()
         && builder.is_empty()
+        && plan.field_conditions.is_empty()
         && let Some(loaded) = root.and_then(|root| root.get(&plan.field.name))
         && (if many {
             loaded.is_array()

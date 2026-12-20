@@ -369,6 +369,7 @@ fn paginate_resolver_rejects_ignored_query_constraints() {
         "users(where: _ @whereConditions(columns: [\"id\"])): [User!]! @paginate(resolver: \"Page\")",
         "users(hasPosts: _ @whereHasConditions(relation: \"posts\", columns: [\"id\"])): [User!]! @paginate(resolver: \"Page\")",
         "users: [User!]! @paginate(resolver: \"Page\") @where(key: \"id\", value: 1)",
+        "users: [User!]! @paginate(resolver: \"Page\") @whereNull(value: true)",
         "users: [User!]! @paginate(resolver: \"Page\") @orderBy(column: \"id\")",
         "users: [User!]! @paginate(resolver: \"Page\") @builder(method: \"Constraint\")",
         "users: [User!]! @paginate(resolver: \"Page\") @whereAuth(relation: \"posts\")",
@@ -948,6 +949,10 @@ async fn between_null_like_key_limit_and_date_clauses() {
     assert_eq!(ids(&response, "data.postsWithoutBody"), ["2"]);
     let response = app.graphql("{ postsWithoutBody(missing: false) { id } }").await;
     assert_eq!(ids(&response, "data.postsWithoutBody"), ["1", "3", "4"]);
+    let response = app.graphql("{ postsWithoutBody { id } }").await;
+    assert_eq!(ids(&response, "data.postsWithoutBody"), ["1", "2", "3", "4"]);
+    let response = app.graphql("{ postsWithoutBody(missing: null) { id } }").await;
+    assert_eq!(ids(&response, "data.postsWithoutBody"), ["1", "2", "3", "4"]);
 
     // The template escapes wildcards in the client value.
     let response = app.graphql(r#"{ postsLike(title: "ust") { id } }"#).await;
@@ -960,6 +965,123 @@ async fn between_null_like_key_limit_and_date_clauses() {
 
     let response = app.graphql("{ postsSince(year: 2026) { id } }").await;
     assert_eq!(ids(&response, "data.postsSince"), ["3", "4"]);
+}
+
+#[laravel::test]
+async fn field_null_filters_apply_to_queries_counts_and_relations() {
+    let schema = common::lighthouse().schema_sdl(
+        r#"
+        type Query {
+            body: [Post!]! @all @whereNull(value: true) @orderBy(column: "id")
+            bodyContradiction: [Post!]! @all
+                @whereNull(key: "body", value: true)
+                @whereNull(key: "body", value: false)
+            bodyNotNull: [Post!]! @all @whereNull(key: "body", value: false) @orderBy(column: "id")
+            bodyPresent: [Post!]! @all @whereNotNull(key: "body", value: true) @orderBy(column: "id")
+            bodyMissing: [Post!]! @all @whereNotNull(key: "body", value: false) @orderBy(column: "id")
+            posts(user_id: Int @eq): [Post!]! @all
+                @whereNotNull(key: "body", value: true)
+                @orderBy(column: "id")
+            filteredCount: Int! @count(model: "Post") @whereNull(key: "body", value: true)
+            users: [User!]! @all @orderBy(column: "id")
+            usersLazy: [User!]! @all @lazyLoad(relations: ["posts"]) @orderBy(column: "id")
+        }
+        type User {
+            id: ID!
+            posts: [Post!]! @hasMany @whereNotNull(key: "body", value: true) @orderBy(column: "id")
+        }
+        type Post { id: ID! body: String }
+        "#,
+    );
+    let provider = laravel_lighthouse::LighthouseServiceProvider::new(schema)
+        .model::<common::User>()
+        .model::<common::Post>();
+    let app = common::app_from(common::configure_with(provider)).await;
+    let expected_users = json!([
+        { "id": "1", "posts": [{ "id": "1" }] },
+        { "id": "2", "posts": [{ "id": "3" }, { "id": "4" }] },
+        { "id": "3", "posts": [] }
+    ]);
+
+    app.graphql(
+        r#"{
+            body { id }
+            bodyContradiction { id }
+            bodyNotNull { id }
+            bodyPresent { id }
+            bodyMissing { id }
+            posts(user_id: 1) { id }
+            filteredCount
+            users { id posts { id } }
+            usersLazy { id posts { id } }
+        }"#,
+    )
+    .await
+    .assert_ok()
+    .assert_graphql_ok()
+    .assert_json_path("data.body", json!([{ "id": "2" }]))
+    .assert_json_path("data.bodyContradiction", json!([]))
+    .assert_json_path("data.bodyNotNull", json!([{ "id": "1" }, { "id": "3" }, { "id": "4" }]))
+    .assert_json_path("data.bodyPresent", json!([{ "id": "1" }, { "id": "3" }, { "id": "4" }]))
+    .assert_json_path("data.bodyMissing", json!([{ "id": "2" }]))
+    .assert_json_path("data.posts", json!([{ "id": "1" }]))
+    .assert_json_path("data.filteredCount", 1)
+    .assert_json_path("data.users", expected_users.clone())
+    .assert_json_path("data.usersLazy", expected_users);
+}
+
+#[laravel::test]
+async fn field_null_filters_apply_to_morph_to_targets() {
+    let schema = common::lighthouse().schema_sdl(
+        r#"
+        type Query {
+            comments: [Comment!]! @all @orderBy(column: "id")
+        }
+        type Comment {
+            id: ID!
+            commentable: Commentable @morphTo @whereNull(key: "updated_at", value: true)
+            present: Commentable @morphTo(relation: "commentable") @whereNotNull(key: "updated_at", value: true)
+        }
+        type Post { id: ID! }
+        type User { id: ID! }
+        union Commentable = Post | User
+        "#,
+    );
+    let provider = laravel_lighthouse::LighthouseServiceProvider::new(schema)
+        .model::<common::User>()
+        .model::<common::Post>();
+    let app = common::app_from(common::configure_with(provider)).await;
+    app.scope(async || {
+        laravel::db::default_connection()?
+            .query("UPDATE posts SET updated_at=NULL WHERE id = 1")
+            .statement()
+            .await?;
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+    .unwrap();
+
+    app.graphql(
+        r#"
+        {
+            comments {
+                id
+                commentable { __typename }
+                present { __typename }
+            }
+        }
+        "#,
+    )
+    .await
+    .assert_ok()
+    .assert_graphql_ok()
+    .assert_json_path(
+        "data.comments",
+        json!([
+            { "id": "1", "commentable": { "__typename": "Post" }, "present": null },
+            { "id": "2", "commentable": null, "present": { "__typename": "User" } }
+        ]),
+    );
 }
 
 #[laravel::test]

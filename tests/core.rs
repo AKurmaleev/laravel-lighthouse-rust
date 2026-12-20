@@ -520,6 +520,39 @@ fn where_has_conditions_rejects_a_handler_at_schema_build() {
 }
 
 #[test]
+fn field_null_filters_require_a_non_null_boolean_value() {
+    for directive in ["whereNull", "whereNotNull"] {
+        for value in ["", "(value: null)", "(value: \"true\")"] {
+            let schema = Lighthouse::new().schema_sdl(format!(
+                "type Query {{ posts: [Post!]! @all @{directive}{value} }} type Post {{ id: ID! }}"
+            ));
+            let error = GraphQL::build(schema).unwrap_err().to_string();
+            assert!(error.contains(directive) && error.contains("value"), "{error}");
+        }
+    }
+
+    for location in [
+        "type Query { posts(flag: Boolean @whereNull(value: true)): [Post!]! @all }",
+        "input Filter { missing: Boolean @whereNotNull(value: false) } type Query { posts(filter: Filter): [Post!]! @all }",
+    ] {
+        let schema = Lighthouse::new().schema_sdl(format!("{location} type Post {{ id: ID! }}"));
+        let error = GraphQL::build(schema).unwrap_err().to_string();
+        assert!(error.contains("value"), "{error}");
+    }
+}
+
+#[test]
+fn field_null_filters_reject_invalid_keys() {
+    for key in ["body", "\"\"", "\"   \"", "null", "true"] {
+        let schema = Lighthouse::new().schema_sdl(format!(
+            "type Query {{ posts: [Post!]! @all @whereNull(key: {key}, value: true) }} type Post {{ id: ID! }}"
+        ));
+        let error = GraphQL::build(schema).unwrap_err().to_string();
+        assert!(error.contains("whereNull") && error.contains("key"), "{error}");
+    }
+}
+
+#[test]
 fn where_conditions_treat_the_explicit_php_default_handler_as_built_in() {
     for directive in [
         r#"@whereConditions(columns: ["title"], handler: "\\Nuwave\\Lighthouse\\WhereConditions\\WhereConditionsHandler")"#,
