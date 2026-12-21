@@ -849,16 +849,79 @@ fn build_error(sdl: &str) -> String {
 }
 
 #[test]
+fn rejects_invalid_pagination_types() {
+    for directive in [
+        "paginate",
+        "hasMany",
+        "belongsToMany",
+        "hasManyThrough",
+        "morphMany",
+        "morphToMany",
+        "morphedByMany",
+    ] {
+        let through = if directive == "hasManyThrough" {
+            r#", through: "User""#
+        } else {
+            ""
+        };
+        for value in ["BOGUS", "123", "true", "[PAGINATOR]", "{kind: PAGINATOR}"] {
+            let error = build_error(&format!(
+                "type Query {{ a: A }} type A {{ b: [A!]! @{directive}(type: {value}{through}) }}"
+            ));
+            assert!(
+                error.contains(&format!(
+                    "The pagination type [{value}] of @{directive} is not one of PAGINATOR, SIMPLE or CONNECTION."
+                )),
+                "{error}"
+            );
+        }
+    }
+}
+
+#[test]
+fn rejects_invalid_pagination_types_on_hidden_fields() {
+    let error =
+        build_error(r#"type Query { id: ID! hidden: [ID!]! @hide(env: ["production"]) @paginate(type: true) }"#);
+    assert!(error.contains("pagination type [true] of @paginate"), "{error}");
+}
+
+#[test]
+fn null_pagination_type_keeps_the_directive_default() {
+    let schema = GraphQL::build(Lighthouse::new().schema_sdl(
+        "type Query { users: [User!]! @paginate(type: null) }
+         type User { friends: [User!]! @hasMany(type: null) }",
+    ))
+    .unwrap()
+    .sdl();
+    assert!(schema.contains("): UserPaginator!"), "{schema}");
+    assert!(schema.contains("friends: [User!]!"), "{schema}");
+}
+
+#[test]
+fn rejects_invalid_pagination_types_set_by_ast_hooks() {
+    let sdl = r#"type Query { users: [User!]! @paginate(resolver: "Page") } type User { id: ID! }"#;
+    let declaration = "directive @paginate(type: String, resolver: String) on FIELD_DEFINITION";
+    for schema in [sdl.to_owned(), format!("{declaration} {sdl}")] {
+        let lighthouse = Lighthouse::new()
+            .schema_sdl(schema)
+            .resolver("Page", |_| async { Ok(Value::Null) })
+            .manipulate_ast(|event| {
+                let fields = event.document.types.get_mut("Query").unwrap().fields_mut().unwrap();
+                fields[0].directives[0].args.insert("type".to_owned(), true.into());
+                Ok(())
+            });
+        let error = GraphQL::build(lighthouse).unwrap_err().to_string();
+        assert!(error.contains("pagination type"), "{error}");
+    }
+}
+
+#[test]
 fn rejects_invalid_schemas_with_clear_messages() {
     assert!(build_error("type Query { a: String @nope }").contains("No directive found for `nope`"));
     assert!(build_error("type Query { a: String @async }").contains("not supported"));
     assert!(build_error("type Query { a: String @field(resolver: \"Missing\") }").contains("no resolver [Missing]"));
     assert!(build_error("type Query { a: Missing }").contains("[Missing]"));
     assert!(build_error("type Query { a: String @eq }").contains("needs a `key`"));
-    assert!(
-        build_error("type Query { a: A } type A { b: [A!]! @morphMany(type: BOGUS) }")
-            .contains("The pagination type [BOGUS] of @morphMany is not one of PAGINATOR, SIMPLE or CONNECTION.")
-    );
     assert!(
         build_error("type Query { a(x: Int @rules(apply: [\"what\"])): String }").contains("[what] is not supported")
     );

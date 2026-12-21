@@ -1,7 +1,7 @@
 //! The directives this crate understands, where they may appear, and which arguments they take.
 
 use super::document::{Directive, Document, FieldDef, HasDirectives, Kind};
-use super::manipulate::GeneratedDirectives;
+use super::manipulate::{GeneratedDirectives, PAGINATION_DIRECTIVES, pagination_kind};
 use crate::error::SchemaError;
 
 /// Where a directive may appear.
@@ -473,6 +473,12 @@ fn check_with_location(
         }
         return Ok(());
     }
+
+    // Check hidden fields before removal and surviving fields after AST hooks, even for SDL-declared directives.
+    if location == Location::Field && PAGINATION_DIRECTIVES.contains(&directive.name.as_str()) {
+        pagination_kind(directive)?;
+    }
+
     if matches!(directive.name.as_str(), "specifiedBy" | "oneOf")
         || (document.registered_directives.is_empty() && document.declared_directives.contains(&directive.name))
     {
