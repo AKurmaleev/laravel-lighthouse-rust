@@ -215,6 +215,49 @@ async fn run(graphql: &GraphQL, source: Arc<Memory>, query: &str) -> Value {
 }
 
 #[tokio::test]
+async fn relay_ids_preserve_text_keys_and_canonical_integer_keys() {
+    let graphql = GraphQL::build(
+        Lighthouse::new()
+            .schema_sdl(
+                r#"
+                type Query {
+                    products: [Product!]! @all
+                    product(id: ID! @globalId(decode: ID) @eq): Product @find
+                    parts(ids: [ID!]! @globalId): String! @field(resolver: "Parts")
+                }
+                type Product @node { id: ID! @globalId, name: String! }
+                "#,
+            )
+            .resolver("Parts", |info| async move { Ok(json!(info.args["ids"].to_string())) }),
+    )
+    .unwrap();
+    let source = Memory::with(
+        "products",
+        json!([
+            { "id": "007", "name": "Notebook" },
+            { "id": 7, "name": "Pencil" },
+            { "id": "+7", "name": "Ruler" }
+        ]),
+    );
+    let list = run(&graphql, Arc::clone(&source), "{ products { id name } }").await;
+    let products = list["data"]["products"].as_array().unwrap();
+    assert_eq!(products.len(), 3);
+    for product in products {
+        let id = &product["id"];
+        let query = format!("{{ product(id: {id}) {{ id name }} node(id: {id}) {{ id ... on Product {{ name }} }} }}");
+        let response = run(&graphql, Arc::clone(&source), &query).await;
+        assert_eq!(response, json!({ "data": { "product": product, "node": product } }));
+    }
+
+    let ids: Vec<_> = products.iter().map(|product| &product["id"]).collect();
+    let response = run(&graphql, source, &format!("{{ parts(ids: {}) }}", json!(ids))).await;
+    assert_eq!(
+        response["data"]["parts"],
+        json!([["Product", "007"], ["Product", 7], ["Product", "+7"]]).to_string()
+    );
+}
+
+#[tokio::test]
 async fn validator_callback_parse_errors_fail_closed_before_resolver() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1075,6 +1118,32 @@ fn rejects_invalid_schemas_with_clear_messages() {
         GraphQL::build(Lighthouse::new().schema_path("does/not/exist.graphql")),
         Err(SchemaError::Io { .. })
     ));
+}
+
+#[test]
+fn upsert_identifying_columns_must_form_a_non_empty_list_of_strings() {
+    for location in [
+        "save: User @upsert(identifyingColumns: [])",
+        "batch: [User!]! @upsertMany(identifyingColumns: [])",
+        "save(user: Input @upsert(identifyingColumns: [])): User @create",
+        "save: User @upsert(identifyingColumns: [\"email\", null])",
+        "save: User @upsert(identifyingColumns: [\"email\", \"email\"])",
+    ] {
+        let sdl = format!(
+            "type Query {{ ok: Int }} type User {{ id: ID }} input Input {{ id: ID }} type Mutation {{ {location} }}"
+        );
+        assert!(build_error(&sdl).contains("identifyingColumns"));
+    }
+
+    let input = "type Query { ok: Int } input Input { post: PostInput @upsert(identifyingColumns: []) } input PostInput { id: ID }";
+    assert!(build_error(input).contains("identifyingColumns"));
+
+    for args in ["", "(identifyingColumns: null)", "(identifyingColumns: \"email\")"] {
+        GraphQL::build(Lighthouse::new().schema_sdl(format!(
+            "type Query {{ ok: Int }} type User {{ id: ID }} type Mutation {{ save(email: String): User @upsert{args} }}"
+        )))
+        .unwrap();
+    }
 }
 
 #[test]

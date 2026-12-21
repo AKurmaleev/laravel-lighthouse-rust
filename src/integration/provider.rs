@@ -15,7 +15,7 @@ use serde_json::Value as Json;
 
 use super::config::LighthouseConfig;
 use super::server::{LighthouseServer, UserResolver, graphql};
-use super::source::{LaravelSource, ModelWrites, TableInfo};
+use super::source::{LaravelSource, ModelWrites, TableInfo, model_text_key};
 use crate::datasource::AuthUser;
 use crate::error::Error;
 use crate::execution::GraphQL;
@@ -162,6 +162,7 @@ impl LighthouseServiceProvider {
             M::META.table.to_owned(),
             TableInfo {
                 writes: self.tables.get(M::META.table).and_then(|info| info.writes),
+                text_keys: model_text_key::<M>().into_iter().map(str::to_owned).collect(),
                 created_at: M::META.created_at.map(|stamp| stamp.name.to_owned()),
                 updated_at: M::META.updated_at.map(|stamp| stamp.name.to_owned()),
                 deleted_at: M::META
@@ -277,6 +278,12 @@ impl LighthouseServiceProvider {
                 .get(&binding.table)
                 .is_some_and(|info| info.deleted_at == binding.deleted_at);
         }
+        let custom_keys = lighthouse
+            .models
+            .values()
+            .filter(|model| model.key != "id")
+            .cloned()
+            .collect();
         let graphql = GraphQL::build(lighthouse).map_err(to_laravel)?;
         for (table, info) in &self.tables {
             if info
@@ -288,7 +295,7 @@ impl LighthouseServiceProvider {
                 )));
             }
         }
-        let source = LaravelSource::new(self.tables.clone(), section.transactional_mutations);
+        let source = LaravelSource::new(self.tables.clone(), custom_keys, section.transactional_mutations);
 
         Ok(LighthouseServer::new(graphql, source, self.user))
     }

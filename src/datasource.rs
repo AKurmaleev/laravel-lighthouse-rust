@@ -38,13 +38,13 @@ pub enum Mutation {
         /// The column values to change.
         values: Row,
     },
-    /// Update the row that the identifying columns match, or insert a new one, and return it.
+    /// Match by configured columns first, then by a supplied primary key. Update the match or insert a new row.
     Upsert {
         /// The table.
         table: String,
         /// The key column.
         key: String,
-        /// The columns that find an existing row; the key column when empty.
+        /// Columns that must all have non-null values. An empty list uses only the primary key.
         identifying: Vec<String>,
         /// The column values.
         values: Row,

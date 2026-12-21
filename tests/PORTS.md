@@ -246,3 +246,13 @@ PHP was consulted, not executed or copied. These native tests do not establish f
 
 Field validators now use the ordinary argument/validation pipeline instead of the attribute-only fast path.
 This does not change the supported rules or add traversal through multiple nested input-list dimensions.
+
+## Native upserts and text IDs
+
+Local fixtures ran against nuwave/lighthouse v6.72.5 (`574cdcfe20331cb8bb8c3a82288a3d78f9656561`).
+The Rust tests were written independently.
+
+- [advanced.rs](advanced.rs) covers nested upserts and distinct text keys such as `7` and `007`.
+- [core.rs](core.rs) covers Relay IDs and schema validation. Rust rejects duplicate `identifyingColumns`
+  when building the schema, while PHP rejects them during execution.
+- [mutations.rs](mutations.rs) covers required values, primary key fallback and conflicting relation keys.

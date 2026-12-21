@@ -10,7 +10,7 @@ use serde_json::{Map, Value as Json, json};
 use super::args::{BuilderArgs, builder_args, collect_rules, finalize, inject, prepare, transform};
 use super::loader::{AggregateBatch, AggregateKey, Batch, BatchLoader, KeyValue, PivotRows, RelationKey, load_related};
 use super::plan::{FieldPlan, ModelRef, MorphTo, Relation, Resolver};
-use super::value::Enums;
+use super::value::{Enums, integer_id};
 use crate::datasource::{Context, Mutation, MutationOutput, Row};
 use crate::error::{Error, Result};
 use crate::query::{Aggregate, Condition, QuerySpec, Trashed};
@@ -283,7 +283,20 @@ async fn finish(
     let mut result = if plan.is_mutation() {
         let work = async {
             let mut attributes = final_args.clone();
-            let after = super::nested::apply_before(shared, context, &plan.model_type, nested, &mut attributes).await?;
+            let identifying = match &plan.resolver {
+                Resolver::Upsert(columns) => columns.as_slice(),
+                _ => &[],
+            };
+            let after = super::nested::apply_before(
+                shared,
+                context,
+                &plan.model_type,
+                nested,
+                &mut attributes,
+                identifying,
+                None,
+            )
+            .await?;
             let result = resolve(
                 shared,
                 plan,
@@ -706,12 +719,10 @@ async fn resolve(
                         values: item,
                     },
                     Resolver::UpdateMany => update_mutation(model, item)?,
-                    Resolver::UpsertMany(identifying) => Mutation::Upsert {
-                        table: model.table.clone(),
-                        key: model.key.clone(),
-                        identifying: identifying.clone(),
-                        values: item,
-                    },
+                    Resolver::UpsertMany(identifying) => {
+                        validate_upsert_columns(identifying, &item)?;
+                        upsert_mutation(model, identifying, item)
+                    }
                     _ => unreachable_mutation()?,
                 });
             }
@@ -746,16 +757,7 @@ async fn resolve(
             }
         }
         Resolver::Upsert(identifying) => {
-            let output = mutate_one(
-                context,
-                Mutation::Upsert {
-                    table: model.table.clone(),
-                    key: model.key.clone(),
-                    identifying: identifying.clone(),
-                    values: final_args.clone(),
-                },
-            )
-            .await?;
+            let output = mutate_one(context, upsert_mutation(model, identifying, final_args.clone())).await?;
             Ok(output.map_or(Json::Null, Json::Object))
         }
         Resolver::Delete | Resolver::ForceDelete | Resolver::Restore => {
@@ -848,6 +850,27 @@ fn update_mutation(model: &ModelRef, mut values: Row) -> Result<Mutation> {
         id,
         values,
     })
+}
+
+pub(super) fn validate_upsert_columns(identifying: &[String], values: &Row) -> Result<()> {
+    if identifying
+        .iter()
+        .any(|column| values.get(column).is_none_or(Json::is_null))
+    {
+        return Err(Error::client(
+            "All configured identifying columns must be present and non-null for upsert.",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn upsert_mutation(model: &ModelRef, identifying: &[String], values: Row) -> Mutation {
+    Mutation::Upsert {
+        table: model.table.clone(),
+        key: model.key.clone(),
+        identifying: identifying.to_vec(),
+        values,
+    }
 }
 
 fn list_argument(final_args: &Row, reference: &str) -> Result<Vec<Row>> {
@@ -1418,11 +1441,12 @@ async fn morph_to_field(
 }
 
 /// Decode a Relay global ID (`base64("Type:id")`).
-pub(crate) fn decode_global_id(id: &str) -> Option<(String, String)> {
+pub(crate) fn decode_global_id(id: &str) -> Option<(String, Json)> {
     let bytes = base64::engine::general_purpose::STANDARD.decode(id).ok()?;
     let text = String::from_utf8(bytes).ok()?;
     let (type_name, key) = text.split_once(':')?;
-    Some((type_name.to_owned(), key.to_owned()))
+    let key = integer_id(key).map_or_else(|| Json::String(key.to_owned()), Json::from);
+    Some((type_name.to_owned(), key))
 }
 
 /// Encode a Relay global ID.
@@ -1439,7 +1463,7 @@ async fn node(shared: &Shared, context: &Context, final_args: &Row) -> Result<Js
     let Some(id) = final_args.get("id").and_then(Json::as_str) else {
         return Ok(Json::Null);
     };
-    let Some((type_name, key)) = decode_global_id(id) else {
+    let Some((type_name, key_value)) = decode_global_id(id) else {
         return Err(Error::client(format!("The ID {id} is not a valid global ID.")));
     };
     let Some(ty) = shared.document.get(&type_name).filter(|ty| ty.has_directive("node")) else {
@@ -1447,10 +1471,6 @@ async fn node(shared: &Shared, context: &Context, final_args: &Row) -> Result<Js
             "[{type_name}] is not a type that implements Node."
         )));
     };
-
-    let key_value = key
-        .parse::<i64>()
-        .map_or_else(|_| Json::String(key.clone()), Json::from);
 
     let row = if let Some(resolver_name) = ty.directive("node").and_then(|directive| directive.string("resolver")) {
         let resolver = shared

@@ -820,6 +820,57 @@ async fn nested_has_many_and_belongs_to_many_updates() {
 }
 
 #[laravel::test]
+async fn nested_upsert_uses_identifying_columns_from_arguments_and_spread_fields() {
+    use laravel_lighthouse::{Lighthouse, LighthouseServiceProvider};
+
+    let schema = Lighthouse::new().schema_sdl(
+        r#"
+        type Query { user(id: ID! @eq): User @find }
+        type Mutation {
+            editPost(id: ID!, writer: AuthorInput! @upsert(relation: "author", identifyingColumns: ["email"])): Post! @update
+            editUser(input: UserInput! @spread): User! @update
+        }
+        input AuthorInput { email: String!, name: String! }
+        input PostInput { title: String!, votes: Int!, body: String! }
+        input RoleInput { name: String! }
+        input UserInput {
+            id: ID!
+            posts: [PostInput!]! @upsert(identifyingColumns: ["title", "votes"])
+            roles: [RoleInput!]! @upsert(identifyingColumns: ["name"])
+        }
+        type User { id: ID!, name: String!, posts: [Post!]! @hasMany, roles: [Role!]! @belongsToMany }
+        type Post { id: ID!, author: User! @belongsTo(relation: "user") }
+        type Role { id: ID! }
+        "#,
+    );
+    let app = common::app_from(common::configure_with(LighthouseServiceProvider::new(schema))).await;
+
+    app.graphql(
+        r#"mutation { editPost(id: 1, writer: { email: "taylor@example.com", name: "Updated" }) { author { id name } } }"#,
+    )
+    .await
+    .assert_graphql_ok()
+    .assert_json_path("data.editPost.author", json!({ "id": "1", "name": "Updated" }));
+
+    app.graphql(
+        r#"mutation { editUser(input: {
+            id: 2, posts: [{ title: "GraphQL 101", votes: 20, body: "Revised" }], roles: [{ name: "editor" }]
+        }) { id } }"#,
+    )
+    .await
+    .assert_graphql_ok();
+
+    app.assert_database_count("users", 3).await;
+    app.assert_database_count("posts", 4).await;
+    app.assert_database_has("posts", json!({ "id": 3, "user_id": 2, "body": "Revised" }))
+        .await;
+    app.assert_database_count("roles", 2).await;
+    app.assert_database_count("role_user", 4).await;
+    app.assert_database_has("role_user", json!({ "user_id": 2, "role_id": 1 }))
+        .await;
+}
+
+#[laravel::test]
 async fn nest_groups_arg_resolvers() {
     let app = common::app().await;
 
@@ -862,6 +913,93 @@ async fn relay_nodes_and_global_ids() {
     .await
     .assert_graphql_ok()
     .assert_json_path("data.countryByGlobalId.name", "Turkey");
+}
+
+#[laravel::test]
+async fn string_model_keys_stay_text_in_id_lookups() {
+    use laravel::model::model;
+    use laravel_lighthouse::{Lighthouse, LighthouseServiceProvider};
+
+    #[model(table = "products")]
+    struct Product {
+        id: String,
+        name: String,
+    }
+
+    let schema = Lighthouse::new().schema_sdl(
+        r#"
+        type Query {
+            products: [Product!]! @all @orderBy(column: "name")
+            direct(id: ID! @eq): Product @find
+            qualified(id: ID! @eq(key: "products.id")): Product @find
+            decoded(id: ID! @globalId(decode: ID) @eq): Product @find
+            selected(ids: [ID!]! @in(key: "products.id")): [Product!]! @all
+        }
+        type Mutation {
+            rename(id: ID! @globalId(decode: ID), name: String!): Product! @update
+            save(id: ID! @globalId(decode: ID), name: String!): Product! @upsert(identifyingColumns: ["name"])
+        }
+        type Product @node { id: ID! @globalId, name: String! }
+        "#,
+    );
+    let provider = LighthouseServiceProvider::new(schema).model::<Product>();
+    let app = common::app_from(common::configure_with(provider)).await;
+    app.scope(async || {
+        let connection = laravel::db::default_connection().unwrap();
+        // No SQLite affinity, so a numeric binding cannot silently match a text key.
+        for sql in [
+            "CREATE TABLE products (id PRIMARY KEY, name TEXT NOT NULL)",
+            "INSERT INTO products VALUES ('007', 'Notebook'), ('7', 'Pencil')",
+        ] {
+            connection.query(sql).statement().await.unwrap();
+        }
+    })
+    .await;
+
+    let list = app.graphql("{ products { id name } }").await;
+    list.assert_graphql_ok();
+    let products = &list.json()["data"]["products"];
+    assert_eq!(products[0]["name"], "Notebook");
+    assert_eq!(products[1]["name"], "Pencil");
+    assert_ne!(products[0]["id"], products[1]["id"]);
+    for (index, key) in ["007", "7"].into_iter().enumerate() {
+        let product = &products[index];
+        app.graphql_with(
+            r#"query ($key: ID!, $id: ID!) {
+                direct(id: $key) { id name }
+                qualified(id: $key) { id name }
+                decoded(id: $id) { id name }
+                node(id: $id) { id ... on Product { name } }
+                selected(ids: [$key]) { id name }
+            }"#,
+            json!({ "key": key, "id": product["id"] }),
+        )
+        .await
+        .assert_graphql_ok()
+        .assert_json_path(
+            "data",
+            json!({ "direct": product, "qualified": product, "decoded": product, "node": product, "selected": [product] }),
+        );
+    }
+
+    app.graphql_with(
+        r#"mutation ($id: ID!) { rename(id: $id, name: "Pen") { id name } }"#,
+        json!({ "id": products[1]["id"] }),
+    )
+    .await
+    .assert_graphql_ok()
+    .assert_json_path("data.rename", json!({ "id": products[1]["id"], "name": "Pen" }));
+
+    app.graphql_with(
+        r#"mutation ($id: ID!) { save(id: $id, name: "Marker") { id name } }"#,
+        json!({ "id": products[1]["id"] }),
+    )
+    .await
+    .assert_graphql_ok()
+    .assert_json_path("data.save", json!({ "id": products[1]["id"], "name": "Marker" }));
+    app.assert_database_count("products", 2).await;
+    app.assert_database_has("products", json!({ "id": "007", "name": "Notebook" }))
+        .await;
 }
 
 #[laravel::test]

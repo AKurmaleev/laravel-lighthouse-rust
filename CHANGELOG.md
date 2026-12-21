@@ -21,6 +21,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Breaking: `@upsert` and `@upsertMany` now reject empty or duplicate `identifyingColumns` at schema build time.
+  Omit `identifyingColumns` instead of passing `[]` to match by primary key.
 - Share prepared enhancement inputs with eligible resolver callbacks instead of cloning an additional snapshot.
 - `@morphToMany`, `@morphedByMany` and `@hasManyThrough` now respect the `PAGINATOR`, `SIMPLE` and `CONNECTION` pagination types.
 
@@ -33,11 +35,16 @@ All notable changes to this project are documented here. The format follows
 - Run registered field `@validator` callbacks on attribute-resolved fields before returning their values. A
   validator on such a field was skipped before, so requests that used to pass can now be rejected.
 - Reject malformed `scopes` literals on `@with` and `@withCount` at schema build instead of silently dropping them.
+- Nested `@upsert` uses `identifyingColumns` declared on an argument or input field when matching related rows.
+- `@upsert` and `@upsertMany` require a non-null value for each configured identifying column.
+- Laravel upserts try the supplied primary key when no row matches the configured identifying columns.
 - `@with` and `@withCount` validate and apply each declaration's scopes to the related model before field
   resolution, including methods that return scalars.
 - Preloaded relations and `@morphTo` now respect field filters such as `@eq`, `@where` and `@like`.
 - Fail the GraphQL field on unsupported `@validator` callback rules or missing required rule parameters instead
   of silently dropping validation.
+- `node` and `@globalId` preserve text keys such as `007` when decoding Relay IDs. The Laravel adapter binds
+  integer-looking IDs as text for known string keys so that `7` and `007` select distinct rows on MySQL.
 
 ## [0.9.0] - 2026-12-19
 

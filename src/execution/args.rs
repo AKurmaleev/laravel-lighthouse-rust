@@ -3,7 +3,7 @@
 
 use serde_json::{Map, Value as Json};
 
-use super::value::Enums;
+use super::value::{Enums, integer_id};
 use crate::datasource::{Context, DataSource, Row};
 use crate::error::{Error, Result};
 use crate::query::{Condition, DatePart, Operator, Order, TextPosition, Trashed};
@@ -52,7 +52,6 @@ fn decode_global_ids(value: &mut Json, mode: &str) {
         }
         Json::String(text) => {
             if let Some((type_name, id)) = super::resolve::decode_global_id(text) {
-                let id = id.parse::<i64>().map_or_else(|_| Json::String(id.clone()), Json::from);
                 *value = match mode {
                     "TYPE" => Json::String(type_name),
                     "ID" => id,
@@ -100,8 +99,7 @@ fn prepare_value(document: &Document, enums: &Enums, ty: &Ty, value: &mut Json, 
 
                     // Integer IDs arrive as strings; compare them as integers so typed databases match them.
                     if name == "ID"
-                        && let Ok(int) = text.parse::<i64>()
-                        && int.to_string() == *text
+                        && let Some(int) = integer_id(text)
                     {
                         *value = Json::from(int);
                     }

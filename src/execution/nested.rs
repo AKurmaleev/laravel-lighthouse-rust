@@ -7,7 +7,7 @@ use serde_json::{Map, Value as Json};
 use super::args::finalize;
 use super::loader::KeyValue;
 use super::plan::{RelationKind, model_for_type, morph_value};
-use super::resolve::Shared;
+use super::resolve::{Shared, upsert_mutation, validate_upsert_columns};
 use crate::datasource::{Context, Mutation, MutationOutput, Row};
 use crate::error::{Error, Result};
 use crate::query::{Condition, QuerySpec, Trashed};
@@ -21,6 +21,7 @@ pub(crate) struct NestedOp {
     /// The input type that holds the operations (implicit form), or the type of the single operation's value.
     input_type: String,
     explicit: bool,
+    identifying_columns: Vec<String>,
 }
 
 const ARG_RESOLVERS: [&str; 4] = ["create", "update", "upsert", "delete"];
@@ -86,6 +87,7 @@ pub(crate) fn split(
                 ops: single,
                 input_type: def.ty.base().to_owned(),
                 explicit: true,
+                identifying_columns: directive.strings("identifyingColumns").unwrap_or_default(),
             });
             continue;
         }
@@ -97,6 +99,7 @@ pub(crate) fn split(
                     ops: row,
                     input_type: def.ty.base().to_owned(),
                     explicit: false,
+                    identifying_columns: Vec::new(),
                 });
             }
             continue;
@@ -128,10 +131,10 @@ fn op_fields(shared: &Shared, op: &NestedOp, name: &str) -> Vec<InputValueDef> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Write {
+enum Write<'a> {
     Create,
     Update,
-    Upsert,
+    Upsert(&'a [String]),
 }
 
 fn one(outputs: Vec<MutationOutput>) -> Option<Row> {
@@ -157,7 +160,7 @@ async fn write(
     type_name: &str,
     defs: &[InputValueDef],
     input: Json,
-    mode: Write,
+    mode: Write<'_>,
     link: &Row,
 ) -> Result<Row> {
     let Json::Object(input) = input else {
@@ -166,8 +169,20 @@ async fn write(
         )));
     };
     let (mut attributes, ops) = split(shared, type_name, defs, input)?;
-    attributes.extend(link.clone());
-    let after = Box::pin(apply_before(shared, context, type_name, ops, &mut attributes)).await?;
+    let identifying = match mode {
+        Write::Upsert(columns) => columns,
+        _ => &[],
+    };
+    let after = Box::pin(apply_before(
+        shared,
+        context,
+        type_name,
+        ops,
+        &mut attributes,
+        identifying,
+        Some(link),
+    ))
+    .await?;
     let model = model_for_type(&shared.document, &shared.lighthouse, type_name);
 
     let mutation = match mode {
@@ -176,12 +191,7 @@ async fn write(
             key: model.key.clone(),
             values: attributes,
         },
-        Write::Upsert => Mutation::Upsert {
-            table: model.table.clone(),
-            key: model.key.clone(),
-            identifying: Vec::new(),
-            values: attributes,
-        },
+        Write::Upsert(identifying) => upsert_mutation(&model, identifying, attributes),
         Write::Update => {
             let id = attributes
                 .remove(&model.key)
@@ -224,7 +234,30 @@ pub(crate) async fn apply_before(
     type_name: &str,
     ops: Vec<NestedOp>,
     attributes: &mut Row,
+    identifying: &[String],
+    parent_link: Option<&Row>,
 ) -> Result<Vec<NestedOp>> {
+    // Relation assignments must neither supply a missing upsert key nor silently change its value.
+    validate_upsert_columns(identifying, attributes)?;
+    let set_link = |attributes: &mut Row, column: &str, value: Json| -> Result<()> {
+        if identifying.iter().any(|key| key == column)
+            && let Some(input) = attributes.get(column)
+            && input != &value
+            && !matches!((KeyValue::from_json(input), KeyValue::from_json(&value)), (Some(a), Some(b)) if a == b)
+        {
+            return Err(Error::client(format!(
+                "The relation conflicts with upsert identifying column {column}."
+            )));
+        }
+        attributes.insert(column.to_owned(), value);
+        Ok(())
+    };
+    if let Some(link) = parent_link {
+        for (column, value) in link {
+            set_link(attributes, column, value.clone())?;
+        }
+    }
+
     let mut after = Vec::new();
     let model = model_for_type(&shared.document, &shared.lighthouse, type_name);
 
@@ -238,15 +271,16 @@ pub(crate) async fn apply_before(
                     "connect" => {
                         let target = value.get("type").and_then(Json::as_str).unwrap_or_default();
                         let target_model = model_for_type(&shared.document, &shared.lighthouse, target);
-                        attributes.insert(id_column.clone(), value.get("id").cloned().unwrap_or(Json::Null));
-                        attributes.insert(
-                            type_column.clone(),
+                        set_link(attributes, &id_column, value.get("id").cloned().unwrap_or(Json::Null))?;
+                        set_link(
+                            attributes,
+                            &type_column,
                             Json::String(morph_value(&shared.lighthouse, &target_model, target)),
-                        );
+                        )?;
                     }
                     "disconnect" | "delete" if value.as_bool() == Some(true) => {
-                        attributes.insert(id_column.clone(), Json::Null);
-                        attributes.insert(type_column.clone(), Json::Null);
+                        set_link(attributes, &id_column, Json::Null)?;
+                        set_link(attributes, &type_column, Json::Null)?;
                     }
                     _ => {}
                 }
@@ -282,13 +316,13 @@ pub(crate) async fn apply_before(
                                 .map_or_else(|| value.to_string(), |key| key.to_json().to_string())
                         )));
                     }
-                    attributes.insert(fk.clone(), value.clone());
+                    set_link(attributes, &fk, value.clone())?;
                 }
                 "create" | "update" | "upsert" => {
                     let mode = match operation.as_str() {
                         "create" => Write::Create,
                         "update" => Write::Update,
-                        _ => Write::Upsert,
+                        _ => Write::Upsert(&op.identifying_columns),
                     };
                     let row = write(
                         shared,
@@ -300,11 +334,15 @@ pub(crate) async fn apply_before(
                         &Map::new(),
                     )
                     .await?;
-                    attributes.insert(fk.clone(), row.get(&relation.foreign).cloned().unwrap_or(Json::Null));
+                    set_link(
+                        attributes,
+                        &fk,
+                        row.get(&relation.foreign).cloned().unwrap_or(Json::Null),
+                    )?;
                 }
                 "disconnect" => {
                     if value.as_bool() == Some(true) {
-                        attributes.insert(fk.clone(), Json::Null);
+                        set_link(attributes, &fk, Json::Null)?;
                     }
                 }
                 "delete" => {
@@ -323,7 +361,7 @@ pub(crate) async fn apply_before(
                                 .mutate(vec![Mutation::Delete { query, force: false }])
                                 .await?;
                         }
-                        attributes.insert(fk.clone(), Json::Null);
+                        set_link(attributes, &fk, Json::Null)?;
                     }
                 }
                 other => {
@@ -377,7 +415,7 @@ pub(crate) async fn apply_after(
                             let mode = if operation == "create" {
                                 Write::Create
                             } else {
-                                Write::Upsert
+                                Write::Upsert(&op.identifying_columns)
                             };
                             for item in items(value) {
                                 write(shared, context, &relation.related_type, &defs, item, mode, &link).await?;
@@ -462,7 +500,7 @@ pub(crate) async fn apply_after(
                             let mode = if operation == "create" {
                                 Write::Create
                             } else {
-                                Write::Upsert
+                                Write::Upsert(&op.identifying_columns)
                             };
                             for item in items(value) {
                                 let row =
