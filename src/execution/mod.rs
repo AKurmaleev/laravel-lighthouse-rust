@@ -21,7 +21,7 @@ use async_graphql::dynamic::{
     Enum, EnumItem, Field, FieldFuture, InputObject, InputValue, Interface, InterfaceField, Object, Scalar, Schema,
     Union,
 };
-use async_graphql::{Request, Response, SDLExportOptions};
+use async_graphql::{QueryPathNode, Request, Response, SDLExportOptions};
 
 use self::loader::BatchLoader;
 use self::plan::{FieldPlan, plan_field};
@@ -109,10 +109,10 @@ fn omit_undefined(ctx: &async_graphql::Context<'_>, args: &mut Row) {
     }
 }
 
-fn graphql_error(shared: &Shared, error: Error, path: Option<String>) -> async_graphql::Error {
+fn graphql_error(shared: &Shared, error: Error, path: Option<QueryPathNode<'_>>) -> async_graphql::Error {
     let error = match error {
         Error::Validation { field, messages } if field.is_empty() => Error::Validation {
-            field: path.unwrap_or_default(),
+            field: path.map(|node| node.to_string()).unwrap_or_default(),
             messages,
         },
         other => other,
@@ -151,8 +151,6 @@ fn object_field(shared: &Arc<Shared>, plan: FieldPlan) -> Field {
                 args,
             };
 
-            let path = ctx.path_node.map(|node| node.to_string_vec().join("."));
-
             let result = match run(&shared, &plan, call).await {
                 Ok(json) => to_field_value(&shared, &plan.field.ty, json, Some(&plan.model.name)),
                 Err(error) => Err(error),
@@ -161,12 +159,12 @@ fn object_field(shared: &Arc<Shared>, plan: FieldPlan) -> Field {
             match result {
                 Ok(value) => Ok(value),
                 Err(error) if !plan.field.ty.is_non_null() => {
-                    let error = graphql_error(&shared, error, path).into_server_error(ctx.item.pos);
+                    let error = graphql_error(&shared, error, ctx.path_node).into_server_error(ctx.item.pos);
                     ctx.add_error(ctx.set_error_path(error));
                     // FieldValue::NULL would still trigger type checks or run child resolvers.
                     Ok(None)
                 }
-                Err(error) => Err(graphql_error(&shared, error, path)),
+                Err(error) => Err(graphql_error(&shared, error, ctx.path_node)),
             }
         })
     });

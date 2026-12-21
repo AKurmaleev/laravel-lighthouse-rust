@@ -2028,6 +2028,30 @@ async fn failed_nullable_fields_return_null_with_only_the_original_error() {
     }
 }
 
+#[tokio::test]
+async fn validation_messages_use_response_aliases_and_list_indices() {
+    let lighthouse = Lighthouse::new()
+        .schema_sdl(
+            r#"
+            type Query { users: [User!]! @all }
+            type User { name: String @field(resolver: "Invalid") }
+            "#,
+        )
+        .resolver("Invalid", |_| async {
+            let messages = [("name".into(), vec!["invalid".into()])];
+            Err(laravel_lighthouse::Error::validation(messages.into()))
+        });
+    let graphql = GraphQL::build(lighthouse).unwrap();
+    let users = Memory::with("users", json!([{"id": 1}]));
+    let response = run(&graphql, users, "{ team: users { label: name } }").await;
+
+    assert_eq!(response["data"], json!({"team": [{"label": null}]}));
+    let error = &response["errors"][0];
+    assert_eq!(error["message"], "Validation failed for the field [team.0.label].");
+    assert_eq!(error["path"], json!(["team", 0, "label"]));
+    assert_eq!(error["extensions"]["validation"], json!({"name": ["invalid"]}));
+}
+
 const S5A_USERS_SCHEMA: &str = r#"
     type User { id: ID! }
     type Query { users(where: _ @whereConditions(columns: ["id"])): [User!]! @all }
