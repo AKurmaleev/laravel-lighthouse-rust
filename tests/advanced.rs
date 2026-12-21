@@ -935,7 +935,10 @@ async fn string_model_keys_stay_text_in_id_lookups() {
             decoded(id: ID! @globalId(decode: ID) @eq): Product @find
             selected(ids: [ID!]! @in(key: "products.id")): [Product!]! @all
         }
-        type Mutation { rename(id: ID! @globalId(decode: ID), name: String!): Product! @update }
+        type Mutation {
+            rename(id: ID! @globalId(decode: ID), name: String!): Product! @update
+            save(id: ID! @globalId(decode: ID), name: String!): Product! @upsert(identifyingColumns: ["name"])
+        }
         type Product @node { id: ID! @globalId, name: String! }
         "#,
     );
@@ -986,6 +989,15 @@ async fn string_model_keys_stay_text_in_id_lookups() {
     .await
     .assert_graphql_ok()
     .assert_json_path("data.rename", json!({ "id": products[1]["id"], "name": "Pen" }));
+
+    app.graphql_with(
+        r#"mutation ($id: ID!) { save(id: $id, name: "Marker") { id name } }"#,
+        json!({ "id": products[1]["id"] }),
+    )
+    .await
+    .assert_graphql_ok()
+    .assert_json_path("data.save", json!({ "id": products[1]["id"], "name": "Marker" }));
+    app.assert_database_count("products", 2).await;
     app.assert_database_has("products", json!({ "id": "007", "name": "Notebook" }))
         .await;
 }

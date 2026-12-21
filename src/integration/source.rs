@@ -545,25 +545,24 @@ async fn run(mutation: &Mutation, tables: &Tables) -> ::laravel::Result<Mutation
             values,
         } => {
             let table_info = info(table);
-            let columns: Vec<&String> = if identifying.is_empty() {
-                vec![key]
-            } else {
-                identifying.iter().collect()
-            };
-
-            let existing = if columns
-                .iter()
-                .all(|column| values.get(*column).is_some_and(|value| !value.is_null()))
-            {
+            let mut existing = None;
+            if !identifying.is_empty() {
                 let mut query = db::table(table.as_str());
-                for column in &columns {
-                    query = query.filter(col(column.as_str()).eq(bind(&values[column.as_str()])));
+                for column in identifying {
+                    let Some(value) = values.get(column).filter(|value| !value.is_null()) else {
+                        return Err(::laravel::Error::msg("Missing upsert identifying column"));
+                    };
+                    query = query.filter(col(column.as_str()).eq(bind(value)));
                 }
                 let found: Option<DynRow> = query.first().await?;
-                found.map(|row| row.0)
-            } else {
-                None
-            };
+                existing = found.map(|row| row.0);
+            }
+
+            if existing.is_none()
+                && let Some(id) = values.get(key).filter(|id| !id.is_null())
+            {
+                existing = find(table, key, id).await?;
+            }
 
             match existing.and_then(|row| row.get(key).cloned()) {
                 Some(id) => Ok(MutationOutput::One(

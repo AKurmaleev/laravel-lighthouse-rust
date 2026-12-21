@@ -22,6 +22,7 @@ All notable changes to this project are documented here. The format follows
 - Nested `@upsert` uses `identifyingColumns` declared on an argument or input field when matching related rows.
 - `@upsert` and `@upsertMany` reject empty or duplicate `identifyingColumns` at schema build time and
   require a non-null value for each configured column at execution time.
+- Laravel upserts try the supplied primary key when no row matches the configured identifying columns.
 - `@with` and `@withCount` validate and apply each declaration's scopes to the related model before field
   resolution, including methods that return scalars.
 - Fail the GraphQL field on unsupported `@validator` callback rules or missing required rule parameters instead

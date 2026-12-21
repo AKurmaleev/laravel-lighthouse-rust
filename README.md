@@ -491,6 +491,7 @@ Lighthouse: `connect`, `create`, `update`, `upsert`, `disconnect` and `delete` o
 `@upsert` and `@upsertMany` match by primary key by default. To match by other columns, use a non-empty
 list of distinct columns such as `@upsert(identifyingColumns: ["code", "issue"])`. After argument renaming,
 each input row must supply a non-null value for every configured column, even on a nested relation.
+If those columns match no row, the Laravel integration tries the supplied primary key before inserting.
 
 ### Paginated morph-many relations
 

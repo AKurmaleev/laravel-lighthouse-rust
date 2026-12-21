@@ -6,7 +6,7 @@ mod common;
 
 use laravel::db::{self, col};
 use laravel::testing::prelude::*;
-use laravel_lighthouse::{AssertsGraphQL, MakesGraphQLRequests};
+use laravel_lighthouse::{AssertsGraphQL, Lighthouse, LighthouseServiceProvider, MakesGraphQLRequests};
 use serde_json::Value;
 
 async fn password_of(app: &Application, email: &str) -> String {
@@ -145,15 +145,12 @@ async fn upsert_by_key_and_by_identifying_columns() {
     .assert_json_path("data.upsertByEmail", json!({ "id": "3", "name": "Admin 2" }));
 }
 
-#[laravel::test]
-async fn upsert_requires_every_configured_column_after_argument_preparation() {
-    use laravel_lighthouse::{Lighthouse, LighthouseServiceProvider};
-
+async fn post_upsert_app() -> Application {
     let schema = Lighthouse::new().schema_sdl(
         r#"
         type Query { posts: [Post!]! @all }
         type User { id: ID!, posts: [Post!]! @hasMany }
-        type Post { id: ID!, votes: Int! }
+        type Post { id: ID!, title: String!, votes: Int! }
         input PostInput { id: ID, user_id: ID, title: String!, text: String @rename(attribute: "body"), votes: Int! }
         type Mutation {
             save(input: PostInput! @spread): Post! @upsert(identifyingColumns: ["title", "body"])
@@ -163,7 +160,12 @@ async fn upsert_requires_every_configured_column_after_argument_preparation() {
         }
         "#,
     );
-    let app = common::app_from(common::configure_with(LighthouseServiceProvider::new(schema))).await;
+    common::app_from(common::configure_with(LighthouseServiceProvider::new(schema))).await
+}
+
+#[laravel::test]
+async fn upsert_requires_every_configured_column_after_argument_preparation() {
+    let app = post_upsert_app().await;
 
     for mutation in [
         r#"mutation { save(input: {user_id: 1, title: "Draft", votes: 1}) { id } }"#,
@@ -262,4 +264,39 @@ async fn upsert_many_updates_and_creates_in_one_transaction() {
         "data.upsertUsers",
         json!([{ "id": "1", "name": "Taylor O" }, { "id": "4", "name": "Fresh" }]),
     );
+}
+
+#[laravel::test]
+async fn upsert_only_falls_back_to_the_primary_key_when_identifying_columns_miss() {
+    let app = post_upsert_app().await;
+
+    app.graphql(
+        r#"mutation { save(input: { id: 1, title: "GraphQL 101", text: "Schemas", votes: 42 }) { id votes } }"#,
+    )
+    .await
+    .assert_graphql_ok()
+    .assert_json_path("data.save", json!({ "id": "3", "votes": 42 }));
+
+    app.graphql(r#"mutation { save(input: { id: 1, title: "Retitled", text: "Root", votes: 11 }) { id title } }"#)
+        .await
+        .assert_graphql_ok()
+        .assert_json_path("data.save", json!({ "id": "1", "title": "Retitled" }));
+
+    app.graphql(
+        r#"mutation { batch(inputs: [
+            { id: 1, title: "Renamed", text: "Batch", votes: 12 }
+            { id: 99, user_id: 1, title: "New post", text: "Created", votes: 0 }
+        ]) { id title } }"#,
+    )
+    .await
+    .assert_graphql_ok()
+    .assert_json_path(
+        "data.batch",
+        json!([{ "id": "1", "title": "Renamed" }, { "id": "99", "title": "New post" }]),
+    );
+
+    app.assert_database_count("posts", 5).await;
+    app.assert_database_has("posts", json!({ "id": 1, "title": "Renamed", "votes": 12 }))
+        .await;
+    app.assert_database_has("posts", json!({ "id": 3, "votes": 42 })).await;
 }
