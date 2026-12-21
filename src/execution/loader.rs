@@ -1,6 +1,6 @@
 //! Batch loading for relation fields, so a list of N parents costs one query per relation instead of N.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
@@ -191,6 +191,27 @@ impl PivotRows {
     }
 }
 
+/// Visit each matching link in query order, borrowing the rows until a caller needs to attach them.
+async fn for_each_pivot_match(
+    source: &dyn DataSource,
+    pivot: &Pivot,
+    related_key: &str,
+    query: &QuerySpec,
+    parent_values: Vec<Json>,
+    mut visit: impl FnMut(KeyValue, &Row, &Row),
+) -> Result<(), Error> {
+    let mut spec = query.clone();
+    let parents = Condition::is_in(pivot.foreign_pivot_key.clone(), parent_values);
+    let links = PivotRows::load(source, pivot, parents, related_key, &mut spec).await?;
+    let rows = source.select(spec).await?;
+    for (row, link) in links.matches(&rows, related_key) {
+        if let Some(parent) = link.get(&pivot.foreign_pivot_key).and_then(KeyValue::from_json) {
+            visit(parent, row, link);
+        }
+    }
+    Ok(())
+}
+
 /// The related rows for each parent value: one query, or two with a pivot table.
 pub(crate) async fn load_related(
     source: &dyn DataSource,
@@ -216,15 +237,17 @@ pub(crate) async fn load_related(
             }
         }
         Some(pivot) => {
-            let mut spec = query.clone();
-            let parents = Condition::is_in(pivot.foreign_pivot_key.clone(), parent_values);
-            let links = PivotRows::load(source, pivot, parents, &relation.foreign, &mut spec).await?;
-            let rows = source.select(spec).await?;
-            for (row, link) in links.matches(&rows, &relation.foreign) {
-                if let Some(parent) = link.get(&pivot.foreign_pivot_key).and_then(KeyValue::from_json) {
+            for_each_pivot_match(
+                source,
+                pivot,
+                &relation.foreign,
+                query,
+                parent_values,
+                |parent, row, link| {
                     out.entry(parent).or_default().push(PivotRows::attach((row, link)));
-                }
-            }
+                },
+            )
+            .await?;
         }
     }
 
@@ -255,48 +278,93 @@ impl Loader<RelationKey> for BatchLoader {
     }
 }
 
-/// An aggregate computed over loaded rows, for relations through a pivot or intermediate table.
-fn aggregate_rows(rows: &[Row], function: Aggregate, column: &str) -> Json {
-    let values: Vec<&Json> = rows
-        .iter()
-        .filter_map(|row| {
-            if column == "*" {
-                Some(&Json::Bool(true))
-            } else {
-                row.get(column)
-            }
-        })
-        .filter(|value| !value.is_null())
-        .collect();
-    let numbers: Vec<f64> = values
-        .iter()
-        .filter_map(|value| {
+/// The running result for one parent, without materializing its related rows.
+enum AggregateAccumulator {
+    Count(usize),
+    CountDistinct(HashSet<String>),
+    Sum(Option<f64>),
+    Avg { sum: f64, count: usize },
+    Min(f64),
+    Max(f64),
+}
+
+impl AggregateAccumulator {
+    fn new(function: Aggregate) -> Self {
+        match function {
+            Aggregate::Count => Self::Count(0),
+            Aggregate::CountDistinct => Self::CountDistinct(HashSet::new()),
+            Aggregate::Sum => Self::Sum(None),
+            Aggregate::Avg => Self::Avg { sum: 0.0, count: 0 },
+            Aggregate::Min => Self::Min(f64::INFINITY),
+            Aggregate::Max => Self::Max(f64::NEG_INFINITY),
+        }
+    }
+
+    fn push(&mut self, row: &Row, link: &Row, column: &str) {
+        // Both * and the attached pivot are non-null and non-numeric. Only DISTINCT needs the link itself.
+        let value = match column {
+            "*" | "pivot" => &Json::Bool(true),
+            _ => match row.get(column) {
+                None | Some(Json::Null) => return,
+                Some(value) => value,
+            },
+        };
+        let number = || {
             value
                 .as_f64()
                 .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
-        })
-        .collect();
-    let number = |value: f64| {
-        if value.fract() == 0.0 && value.abs() < 9.0e15 {
-            Json::from(value as i64)
-        } else {
-            serde_json::Number::from_f64(value).map_or(Json::Null, Json::Number)
-        }
-    };
+        };
 
-    match function {
-        Aggregate::Count => Json::from(values.len()),
-        Aggregate::CountDistinct => {
-            let mut distinct: Vec<String> = values.iter().map(|value| value.to_string()).collect();
-            distinct.sort();
-            distinct.dedup();
-            Json::from(distinct.len())
+        match self {
+            Self::Count(count) => *count += 1,
+            Self::CountDistinct(values) => {
+                let key = if column == "pivot" {
+                    serde_json::to_string(link).expect("a JSON object always serializes")
+                } else {
+                    value.to_string()
+                };
+                values.insert(key);
+            }
+            Self::Sum(sum) => {
+                if let Some(value) = number() {
+                    *sum.get_or_insert(0.0) += value;
+                }
+            }
+            Self::Avg { sum, count } => {
+                if let Some(value) = number() {
+                    *sum += value;
+                    *count += 1;
+                }
+            }
+            Self::Min(min) => {
+                if let Some(value) = number() {
+                    *min = min.min(value);
+                }
+            }
+            Self::Max(max) => {
+                if let Some(value) = number() {
+                    *max = max.max(value);
+                }
+            }
         }
-        _ if numbers.is_empty() => Json::Null,
-        Aggregate::Sum => number(numbers.iter().sum()),
-        Aggregate::Avg => number(numbers.iter().sum::<f64>() / numbers.len() as f64),
-        Aggregate::Min => number(numbers.iter().copied().fold(f64::INFINITY, f64::min)),
-        Aggregate::Max => number(numbers.iter().copied().fold(f64::NEG_INFINITY, f64::max)),
+    }
+
+    fn finish(&self) -> Json {
+        match self {
+            Self::Count(count) => Json::from(*count),
+            Self::CountDistinct(values) => Json::from(values.len()),
+            Self::Sum(None) | Self::Avg { count: 0, .. } => Json::Null,
+            Self::Sum(Some(value)) | Self::Min(value) | Self::Max(value) => aggregate_number(*value),
+            Self::Avg { sum, count } => aggregate_number(sum / *count as f64),
+        }
+    }
+}
+
+fn aggregate_number(value: f64) -> Json {
+    if value.fract() == 0.0 && value.abs() < 9.0e15 {
+        Json::from(value as i64)
+    } else {
+        serde_json::Number::from_f64(value).map_or(Json::Null, Json::Number)
     }
 }
 
@@ -310,12 +378,33 @@ impl Loader<AggregateKey> for BatchLoader {
         for (batch, members) in group_by_batch(keys, |key| (key.batch.id.as_str(), Arc::clone(&key.batch))) {
             let values: Vec<Json> = members.iter().map(|key| key.value.to_json()).collect();
 
-            if batch.relation.pivot.is_some() {
-                let parents: Vec<KeyValue> = members.iter().map(|key| key.value.clone()).collect();
-                let rows = load_related(self.source.as_ref(), &batch.relation, &batch.query, &parents).await?;
+            let empty = match batch.function {
+                Aggregate::Count | Aggregate::CountDistinct => Json::from(0),
+                _ => Json::Null,
+            };
+
+            if let Some(pivot) = &batch.relation.pivot {
+                let mut groups = HashMap::new();
+                for_each_pivot_match(
+                    self.source.as_ref(),
+                    pivot,
+                    &batch.relation.foreign,
+                    &batch.query,
+                    values,
+                    |parent, row, link| {
+                        groups
+                            .entry(parent)
+                            .or_insert_with(|| AggregateAccumulator::new(batch.function))
+                            .push(row, link, &batch.column);
+                    },
+                )
+                .await?;
+
                 for key in members {
-                    let related = rows.get(&key.value).map_or(&[][..], Vec::as_slice);
-                    out.insert(key.clone(), aggregate_rows(related, batch.function, &batch.column));
+                    let value = groups
+                        .get(&key.value)
+                        .map_or_else(|| empty.clone(), AggregateAccumulator::finish);
+                    out.insert(key, value);
                 }
                 continue;
             }
@@ -336,11 +425,6 @@ impl Loader<AggregateKey> for BatchLoader {
                 .into_iter()
                 .filter_map(|(key, value)| Some((KeyValue::from_json(&key)?, value)))
                 .collect();
-
-            let empty = match batch.function {
-                Aggregate::Count | Aggregate::CountDistinct => Json::from(0),
-                _ => Json::Null,
-            };
 
             for key in members {
                 let value = by_key.get(&key.value).cloned().unwrap_or_else(|| empty.clone());
