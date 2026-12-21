@@ -690,12 +690,7 @@ async fn resolve(
                         values: item,
                     },
                     Resolver::UpdateMany => update_mutation(model, item)?,
-                    Resolver::UpsertMany(identifying) => Mutation::Upsert {
-                        table: model.table.clone(),
-                        key: model.key.clone(),
-                        identifying: identifying.clone(),
-                        values: item,
-                    },
+                    Resolver::UpsertMany(identifying) => upsert_mutation(model, identifying, item)?,
                     _ => unreachable_mutation()?,
                 });
             }
@@ -730,16 +725,7 @@ async fn resolve(
             }
         }
         Resolver::Upsert(identifying) => {
-            let output = mutate_one(
-                context,
-                Mutation::Upsert {
-                    table: model.table.clone(),
-                    key: model.key.clone(),
-                    identifying: identifying.clone(),
-                    values: final_args.clone(),
-                },
-            )
-            .await?;
+            let output = mutate_one(context, upsert_mutation(model, identifying, final_args.clone())?).await?;
             Ok(output.map_or(Json::Null, Json::Object))
         }
         Resolver::Delete | Resolver::ForceDelete | Resolver::Restore => {
@@ -830,6 +816,28 @@ fn update_mutation(model: &ModelRef, mut values: Row) -> Result<Mutation> {
         table: model.table.clone(),
         key: model.key.clone(),
         id,
+        values,
+    })
+}
+
+pub(super) fn validate_upsert_columns(identifying: &[String], values: &Row) -> Result<()> {
+    if identifying
+        .iter()
+        .any(|column| values.get(column).is_none_or(Json::is_null))
+    {
+        return Err(Error::client(
+            "All configured identifying columns must be present and non-null for upsert.",
+        ));
+    }
+    Ok(())
+}
+
+fn upsert_mutation(model: &ModelRef, identifying: &[String], values: Row) -> Result<Mutation> {
+    validate_upsert_columns(identifying, &values)?;
+    Ok(Mutation::Upsert {
+        table: model.table.clone(),
+        key: model.key.clone(),
+        identifying: identifying.to_vec(),
         values,
     })
 }

@@ -146,6 +146,56 @@ async fn upsert_by_key_and_by_identifying_columns() {
 }
 
 #[laravel::test]
+async fn upsert_requires_every_configured_column_after_argument_preparation() {
+    use laravel_lighthouse::{Lighthouse, LighthouseServiceProvider};
+
+    let schema = Lighthouse::new().schema_sdl(
+        r#"
+        type Query { posts: [Post!]! @all }
+        type User { id: ID!, posts: [Post!]! @hasMany }
+        type Post { id: ID!, votes: Int! }
+        input PostInput { id: ID, user_id: ID, title: String!, text: String @rename(attribute: "body"), votes: Int! }
+        type Mutation {
+            save(input: PostInput! @spread): Post! @upsert(identifyingColumns: ["title", "body"])
+            batch(inputs: [PostInput!]!): [Post!]! @upsertMany(identifyingColumns: ["title", "body"])
+            edit(id: ID!, name: String!, posts: [PostInput!]! @upsert(identifyingColumns: ["title", "body"])): User! @update
+            editByUser(id: ID!, posts: [PostInput!]! @upsert(identifyingColumns: ["user_id", "title"])): User! @update
+        }
+        "#,
+    );
+    let app = common::app_from(common::configure_with(LighthouseServiceProvider::new(schema))).await;
+
+    for mutation in [
+        r#"mutation { save(input: {user_id: 1, title: "Draft", votes: 1}) { id } }"#,
+        r#"mutation { save(input: {id: 1, user_id: 1, title: "Draft", text: null, votes: 1}) { id } }"#,
+        r#"mutation { editByUser(id: 1, posts: [{ title: "Rust tips", votes: 42 }]) { id } }"#,
+        r#"mutation { batch(inputs: [
+            {user_id: 1, title: "Rust tips", text: "Borrow wisely", votes: 42}
+            {user_id: 1, title: "Draft", votes: 1}
+        ]) { id } }"#,
+        r#"mutation { edit(id: 1, name: "Changed", posts: [
+            {title: "Rust tips", text: "Borrow wisely", votes: 42}
+            {title: "Draft", text: null, votes: 1}
+        ]) { id } }"#,
+    ] {
+        app.graphql(mutation).await.assert_graphql_error_message(
+            "All configured identifying columns must be present and non-null for upsert.",
+        );
+        app.assert_database_count("posts", 4).await;
+        app.assert_database_has("posts", json!({"id": 1, "votes": 10})).await;
+        app.assert_database_has("users", json!({"id": 1, "name": "Taylor"}))
+            .await;
+    }
+
+    app.graphql(
+        r#"mutation { save(input: {user_id: 1, title: "Rust tips", text: "Borrow wisely", votes: 0}) { id votes } }"#,
+    )
+    .await
+    .assert_graphql_ok()
+    .assert_json_path("data.save", json!({"id": "1", "votes": 0}));
+}
+
+#[laravel::test]
 async fn delete_by_where_key_and_by_id_list() {
     let app = common::app().await;
 

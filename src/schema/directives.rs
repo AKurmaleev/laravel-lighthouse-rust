@@ -435,6 +435,30 @@ fn check_with_location(
         return Ok(());
     }
 
+    if matches!(directive.name.as_str(), "upsert" | "upsertMany")
+        && let Some(columns) = directive.args.get("identifyingColumns")
+    {
+        use async_graphql::Value;
+
+        let valid = match columns {
+            Value::Null | Value::String(_) => true,
+            Value::List(items) => {
+                let mut seen = std::collections::HashSet::new();
+                !items.is_empty()
+                    && items
+                        .iter()
+                        .all(|item| matches!(item, Value::String(name) if seen.insert(name)))
+            }
+            _ => false,
+        };
+        if !valid {
+            return Err(SchemaError::definition(format!(
+                "The `identifyingColumns` argument of @{} on {place} must be a non-empty list of distinct strings.",
+                directive.name
+            )));
+        }
+    }
+
     if document.registered_directives.contains(&directive.name) {
         use async_graphql::parser::types::DirectiveLocation as L;
         let declared_location = declared_location.unwrap_or(match location {

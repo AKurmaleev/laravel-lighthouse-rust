@@ -917,6 +917,32 @@ fn rejects_invalid_schemas_with_clear_messages() {
 }
 
 #[test]
+fn upsert_identifying_columns_must_form_a_non_empty_list_of_strings() {
+    for location in [
+        "save: User @upsert(identifyingColumns: [])",
+        "batch: [User!]! @upsertMany(identifyingColumns: [])",
+        "save(user: Input @upsert(identifyingColumns: [])): User @create",
+        "save: User @upsert(identifyingColumns: [\"email\", null])",
+        "save: User @upsert(identifyingColumns: [\"email\", \"email\"])",
+    ] {
+        let sdl = format!(
+            "type Query {{ ok: Int }} type User {{ id: ID }} input Input {{ id: ID }} type Mutation {{ {location} }}"
+        );
+        assert!(build_error(&sdl).contains("identifyingColumns"));
+    }
+
+    let input = "type Query { ok: Int } input Input { post: PostInput @upsert(identifyingColumns: []) } input PostInput { id: ID }";
+    assert!(build_error(input).contains("identifyingColumns"));
+
+    for args in ["", "(identifyingColumns: null)", "(identifyingColumns: \"email\")"] {
+        GraphQL::build(Lighthouse::new().schema_sdl(format!(
+            "type Query {{ ok: Int }} type User {{ id: ID }} type Mutation {{ save(email: String): User @upsert{args} }}"
+        )))
+        .unwrap();
+    }
+}
+
+#[test]
 fn loads_imports_relative_to_the_schema_file() {
     let graphql = GraphQL::build(
         Lighthouse::new()

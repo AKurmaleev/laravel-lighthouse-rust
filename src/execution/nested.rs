@@ -7,7 +7,7 @@ use serde_json::{Map, Value as Json};
 use super::args::finalize;
 use super::loader::KeyValue;
 use super::plan::{RelationKind, model_for_type, morph_value};
-use super::resolve::Shared;
+use super::resolve::{Shared, validate_upsert_columns};
 use crate::datasource::{Context, Mutation, MutationOutput, Row};
 use crate::error::{Error, Result};
 use crate::query::{Condition, QuerySpec, Trashed};
@@ -169,6 +169,10 @@ async fn write(
         )));
     };
     let (mut attributes, ops) = split(shared, type_name, defs, input)?;
+    // The parent link must not fill in a missing part of the caller's identifying key.
+    if let Write::Upsert(identifying) = mode {
+        validate_upsert_columns(identifying, &attributes)?;
+    }
     attributes.extend(link.clone());
     let after = Box::pin(apply_before(shared, context, type_name, ops, &mut attributes)).await?;
     let model = model_for_type(&shared.document, &shared.lighthouse, type_name);

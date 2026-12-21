@@ -488,6 +488,10 @@ Lighthouse: `connect`, `create`, `update`, `upsert`, `disconnect` and `delete` o
 `upsert`, `delete`, `connect` and `disconnect` on `hasOne`, `hasMany` and the morph relations; and `connect`, `sync`,
 `syncWithoutDetaching`, `disconnect`, `create`, `update`, `upsert` and `delete` on the many-to-many relations.
 
+`@upsert` and `@upsertMany` match by primary key by default. To match by other columns, use a non-empty
+list of distinct columns such as `@upsert(identifyingColumns: ["code", "issue"])`. After argument renaming,
+each input row must supply a non-null value for every configured column, even on a nested relation.
+
 ### Paginated morph-many relations
 
 `@morphMany` takes the same `type`, `defaultCount` and `maxCount` arguments as `@hasMany`:
