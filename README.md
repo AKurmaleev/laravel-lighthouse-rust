@@ -340,6 +340,32 @@ rest of your application. Failures look like Lighthouse's:
 }
 ```
 
+## Server-projected injection values
+
+Attach trusted `InjectionValues` once to a fresh `Context` per request, even for the same user;
+`@inject(context: "client.id", name: "scope_id")` overwrites caller input and missing paths inject null
+(`user`/`request` are reserved). For HTTP, trusted middleware/authentication inserts the same type into
+`Request::extensions_mut()`; capture occurs after authentication, clones/batches share frozen values,
+and client JSON extensions are ignored.
+
+```rust
+use laravel_lighthouse::{Context, InjectionValues, Result};
+use serde_json::json;
+
+fn project(context: Context) -> Result<Context> {
+    let values = InjectionValues::try_new(
+        json!({ "client": { "id": "server-a" } }).as_object().unwrap().clone(),
+    )?;
+    context.with_injection_values(values)
+}
+```
+
+When a context has injection values, every `@cache` key of that request includes all of them, whether or
+not the field reads them. Requests with different values never share a cached result, even when the injected
+argument is dropped or only a child field injects it. Requests with equal values share entries as before.
+
+`@rules` and `@validator` run before injection. They validate the value the client sent, not the injected one.
+
 ## Executable directives and field middleware
 
 Register a directive with its SDL definition and a callback. A `directive @name` declaration in the schema alone

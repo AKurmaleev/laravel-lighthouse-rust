@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::source::LaravelSource;
-use crate::datasource::{AuthUser, Context, DataSource};
+use crate::datasource::{AuthUser, Context, DataSource, InjectionValues};
 use crate::execution::GraphQL;
 
 /// Reads the signed-in user of a request.
@@ -44,7 +44,11 @@ impl LighthouseServer {
         &self.graphql
     }
 
-    /// The request context for a request: the data source, the signed-in user and the client IP address.
+    /// The request context: the data source, signed-in user, IP and frozen injection values.
+    ///
+    /// Trusted middleware or authentication may insert [`InjectionValues`] into the request extensions.
+    /// They are captured after authentication, once for the HTTP request, including every operation in a batch.
+    /// Client JSON extensions are not a source of trusted values.
     ///
     /// # Errors
     ///
@@ -64,12 +68,15 @@ impl LighthouseServer {
             None => None,
         };
 
-        Ok(Context::new(Arc::clone(&self.source))
+        let mut context = Context::new(Arc::clone(&self.source))
             .with_spawner(Arc::new(|future| {
                 ::laravel::task::spawn(future);
             }))
             .with_user(user)
-            .with_ip(request.ip().to_string()))
+            .with_ip(request.ip().to_string());
+        // The context is new, so nothing is attached yet and `with_injection_values` could not fail here.
+        context.injection_values = request.extension::<InjectionValues>().cloned();
+        Ok(context)
     }
 
     /// Run a GraphQL request in the application's context, outside HTTP, such as from a job or a command.
