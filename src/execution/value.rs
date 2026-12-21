@@ -15,6 +15,11 @@ use crate::schema::{Document, HasDirectives, Kind, Ty};
 #[derive(Debug, Clone)]
 pub struct Record(pub Row);
 
+/// Only treat an ID as an integer if writing it back would preserve the entire key.
+pub(super) fn integer_id(text: &str) -> Option<i64> {
+    text.parse::<i64>().ok().filter(|id| id.to_string() == text)
+}
+
 /// Enum name and internal value mappings, from `@enum(value: ...)`.
 #[derive(Debug, Default)]
 pub(crate) struct Enums {

@@ -10,7 +10,7 @@ use serde_json::{Map, Value as Json, json};
 use super::args::{BuilderArgs, builder_args, collect_rules, finalize, inject, prepare, transform};
 use super::loader::{AggregateBatch, AggregateKey, Batch, BatchLoader, KeyValue, PivotRows, RelationKey, load_related};
 use super::plan::{FieldPlan, ModelRef, MorphTo, Relation, Resolver};
-use super::value::Enums;
+use super::value::{Enums, integer_id};
 use crate::datasource::{Context, Mutation, MutationOutput, Row};
 use crate::error::{Error, Result};
 use crate::query::{Aggregate, Condition, QuerySpec, Trashed};
@@ -1397,11 +1397,12 @@ async fn morph_to_field(
 }
 
 /// Decode a Relay global ID (`base64("Type:id")`).
-pub(crate) fn decode_global_id(id: &str) -> Option<(String, String)> {
+pub(crate) fn decode_global_id(id: &str) -> Option<(String, Json)> {
     let bytes = base64::engine::general_purpose::STANDARD.decode(id).ok()?;
     let text = String::from_utf8(bytes).ok()?;
     let (type_name, key) = text.split_once(':')?;
-    Some((type_name.to_owned(), key.to_owned()))
+    let key = integer_id(key).map_or_else(|| Json::String(key.to_owned()), Json::from);
+    Some((type_name.to_owned(), key))
 }
 
 /// Encode a Relay global ID.
@@ -1418,7 +1419,7 @@ async fn node(shared: &Shared, context: &Context, final_args: &Row) -> Result<Js
     let Some(id) = final_args.get("id").and_then(Json::as_str) else {
         return Ok(Json::Null);
     };
-    let Some((type_name, key)) = decode_global_id(id) else {
+    let Some((type_name, key_value)) = decode_global_id(id) else {
         return Err(Error::client(format!("The ID {id} is not a valid global ID.")));
     };
     let Some(ty) = shared.document.get(&type_name).filter(|ty| ty.has_directive("node")) else {
@@ -1426,10 +1427,6 @@ async fn node(shared: &Shared, context: &Context, final_args: &Row) -> Result<Js
             "[{type_name}] is not a type that implements Node."
         )));
     };
-
-    let key_value = key
-        .parse::<i64>()
-        .map_or_else(|_| Json::String(key.clone()), Json::from);
 
     let row = if let Some(resolver_name) = ty.directive("node").and_then(|directive| directive.string("resolver")) {
         let resolver = shared

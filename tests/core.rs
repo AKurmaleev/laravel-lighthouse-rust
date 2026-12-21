@@ -215,6 +215,49 @@ async fn run(graphql: &GraphQL, source: Arc<Memory>, query: &str) -> Value {
 }
 
 #[tokio::test]
+async fn relay_ids_preserve_text_keys_and_canonical_integer_keys() {
+    let graphql = GraphQL::build(
+        Lighthouse::new()
+            .schema_sdl(
+                r#"
+                type Query {
+                    products: [Product!]! @all
+                    product(id: ID! @globalId(decode: ID) @eq): Product @find
+                    parts(ids: [ID!]! @globalId): String! @field(resolver: "Parts")
+                }
+                type Product @node { id: ID! @globalId, name: String! }
+                "#,
+            )
+            .resolver("Parts", |info| async move { Ok(json!(info.args["ids"].to_string())) }),
+    )
+    .unwrap();
+    let source = Memory::with(
+        "products",
+        json!([
+            { "id": "007", "name": "Notebook" },
+            { "id": 7, "name": "Pencil" },
+            { "id": "+7", "name": "Ruler" }
+        ]),
+    );
+    let list = run(&graphql, Arc::clone(&source), "{ products { id name } }").await;
+    let products = list["data"]["products"].as_array().unwrap();
+    assert_eq!(products.len(), 3);
+    for product in products {
+        let id = &product["id"];
+        let query = format!("{{ product(id: {id}) {{ id name }} node(id: {id}) {{ id ... on Product {{ name }} }} }}");
+        let response = run(&graphql, Arc::clone(&source), &query).await;
+        assert_eq!(response, json!({ "data": { "product": product, "node": product } }));
+    }
+
+    let ids: Vec<_> = products.iter().map(|product| &product["id"]).collect();
+    let response = run(&graphql, source, &format!("{{ parts(ids: {}) }}", json!(ids))).await;
+    assert_eq!(
+        response["data"]["parts"],
+        json!([["Product", "007"], ["Product", 7], ["Product", "+7"]]).to_string()
+    );
+}
+
+#[tokio::test]
 async fn validator_callback_parse_errors_fail_closed_before_resolver() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 

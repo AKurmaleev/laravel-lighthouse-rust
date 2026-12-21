@@ -8,6 +8,7 @@ use async_graphql::dataloader::Loader;
 use serde_json::Value as Json;
 
 use super::plan::{Pivot, Relation};
+use super::value::integer_id;
 use crate::datasource::{DataSource, Row};
 use crate::error::Error;
 use crate::query::{Aggregate, Condition, QuerySpec};
@@ -27,10 +28,7 @@ impl KeyValue {
                     .as_i64()
                     .map_or_else(|| Self::Text(number.to_string()), Self::Int),
             ),
-            Json::String(text) => Some(match text.parse::<i64>() {
-                Ok(int) if int.to_string() == *text => Self::Int(int),
-                _ => Self::Text(text.clone()),
-            }),
+            Json::String(text) => Some(integer_id(text).map_or_else(|| Self::Text(text.clone()), Self::Int)),
             Json::Bool(flag) => Some(Self::Int(i64::from(*flag))),
             _ => None,
         }
