@@ -585,6 +585,10 @@ On `@delete`, `@forceDelete` and `@restore` fields that declare `@whereKey`, sup
 filter or give it a default. Without one, the operation returns an error even if the field has other filters.
 Use `ids: [ID!]! @whereKey` to require the argument in the schema.
 
+Deletes and restores also support a plain ID argument or a filtered selection without `@whereKey`.
+An order, a limit or an empty condition group alone cannot identify the rows to change. If a limit
+is supplied, it caps the write itself. Row-level authorization and the write use the same selection.
+
 A soft-deleting table is one with a `deleted_at` column (or a registered model with a `deleted_at` field). Morph
 type columns hold each model's morph value: `Model::META.morph` for registered models (`post`), the snake case model
 name otherwise, or what `Lighthouse::morph_map` sets. The morph name defaults to the singular field name plus `able`

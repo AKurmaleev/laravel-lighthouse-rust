@@ -269,9 +269,12 @@ pub(crate) struct FieldPlan {
 }
 
 impl FieldPlan {
-    /// Delete, force-delete or restore through a primary key filter.
-    pub(crate) fn is_keyed_mutation(&self) -> bool {
-        self.has_where_key && self.is_mutation()
+    /// Delete, force-delete or restore existing models.
+    pub(crate) fn is_delete_or_restore(&self) -> bool {
+        matches!(
+            self.resolver,
+            Resolver::Delete | Resolver::ForceDelete | Resolver::Restore
+        )
     }
 
     /// Whether the field writes models (and runs in a transaction).

@@ -16,6 +16,8 @@ All notable changes to this project are documented here. The format follows
 - Intersect `@whereKey` filters on the model's primary key. Explicit `null` and empty lists match no rows.
   `@delete`, `@forceDelete` and `@restore` with `@whereKey` require a key after defaults are applied and
   restrict the write to the authorized selection, including any limit.
+- Apply the same selection and limit checks to deletes and restores without `@whereKey`.
+  Ordering, a limit or an empty condition group alone cannot select rows to change.
 
 ## [0.10.0] - 2026-12-21
 

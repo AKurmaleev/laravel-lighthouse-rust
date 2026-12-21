@@ -600,6 +600,58 @@ async fn where_key_does_not_add_omitted_attributes_to_updates() {
 }
 
 #[laravel::test]
+async fn deletes_and_restores_without_where_key_require_a_filter_and_honor_limits() {
+    for resolver in ["delete", "forceDelete", "restore"] {
+        let lighthouse = common::lighthouse().schema_sdl(format!(
+            r#"
+            type Query {{ posts: [Post!]! @all @orderBy(column: "id") }}
+            type Post {{ id: ID! }}
+            type Mutation {{
+                archive(ids: [ID!]!): [Post!]! @delete
+                change(
+                    status: String @eq, take: Int @limit,
+                    orderBy: _ @orderBy(columns: ["id"]), where: _ @whereConditions(columns: ["id"])
+                ): [Post!] @{resolver}
+            }}
+            "#,
+        ));
+        let provider = LighthouseServiceProvider::new(lighthouse).model::<common::Post>();
+        let app = common::app_from(common::configure_with(provider)).await;
+
+        if resolver == "restore" {
+            app.graphql("mutation { archive(ids: [2, 4]) { id } }")
+                .await
+                .assert_graphql_ok()
+                .assert_json_path("data.archive", json!([{"id":"2"}, {"id":"4"}]));
+        }
+
+        for args in ["orderBy: [{column: ID, order: ASC}]", "where: {}", "take: 1"] {
+            app.graphql(&format!("mutation {{ change({args}) {{ id }} }}"))
+                .await
+                .assert_graphql_error_message("Would modify all models, use an argument to filter.")
+                .assert_json_path("data.change", Value::Null);
+        }
+
+        app.graphql(r#"mutation { change(status: "draft", orderBy: [{column: ID, order: ASC}], take: 1) { id } }"#)
+            .await
+            .assert_graphql_ok()
+            .assert_json_path("data.change", json!([{"id":"2"}]));
+
+        let visible = if resolver == "restore" {
+            json!([{"id":"1"}, {"id":"2"}, {"id":"3"}])
+        } else {
+            json!([{"id":"1"}, {"id":"3"}, {"id":"4"}])
+        };
+        app.graphql("{ posts { id } }")
+            .await
+            .assert_graphql_ok()
+            .assert_json_path("data.posts", visible);
+        app.assert_database_count("posts", if resolver == "forceDelete" { 3 } else { 4 })
+            .await;
+    }
+}
+
+#[laravel::test]
 async fn guarded_create_injects_the_user_and_drops_arguments() {
     let app = common::app().await;
 

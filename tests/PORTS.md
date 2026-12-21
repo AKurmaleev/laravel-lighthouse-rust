@@ -243,6 +243,9 @@ For reads, an omitted optional key leaves other predicates in effect. NuWave 6.7
 Rust rejects a missing key on keyed deletes and restores to avoid widening the selection.
 Rust still restores only deleted rows. The PHP comparison covered arguments and input fields, excluding the
 PHP field-level `@whereKey(value:)` form.
+The same selection controls also cover filtered deletes and restores without `@whereKey`. Their SQLite
+tests check both the returned IDs and persisted rows. NuWave's `@limit` limits the response by default
+and applies to the builder with `builder: true`. Rust limits the write itself.
 
 ## Native handler characterization (not PHP ports)
 

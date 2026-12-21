@@ -119,7 +119,7 @@ pub(crate) async fn run(shared: &Shared, plan: &FieldPlan, call: Call<'_>) -> Re
     let document = &shared.document;
     let mut args = call.args;
     if plan.has_where_key {
-        let parent = plan.is_keyed_mutation().then_some(plan.model_type.as_str());
+        let parent = plan.is_delete_or_restore().then_some(plan.model_type.as_str());
         super::args::coerce_filters(document, &plan.field.args, &mut args, parent, &mut Vec::new())?;
     }
     prepare(
@@ -191,6 +191,11 @@ pub(crate) async fn run(shared: &Shared, plan: &FieldPlan, call: Call<'_>) -> Re
     } else {
         (finalize(document, &plan.field.args, args), Vec::new())
     };
+
+    // Preserve the existing implicit-key path, including an omitted optional argument.
+    if plan.is_delete_or_restore() && !plan.has_where_key && builder.is_empty() {
+        builder.where_key(final_args.values().next().unwrap_or(&Json::Null));
+    }
 
     let prepared = Prepared::new(shared, plan, builder, final_args);
     let builder = prepared.builder();
@@ -321,7 +326,7 @@ async fn finish(
 
     let mut result = if plan.is_mutation() {
         let work = async {
-            let target = if plan.is_keyed_mutation() {
+            let target = if plan.is_delete_or_restore() {
                 let Some(query) = keyed_target(shared, plan, call, builder, !nested.is_empty()).await? else {
                     return Ok(empty_selection(plan));
                 };
@@ -553,12 +558,13 @@ async fn model_query(
     }
 
     // Ordering, limits and global scopes alone must not select rows to modify.
-    if plan.is_keyed_mutation() && spec.conditions.iter().all(unrestricted) {
-        return Err(Error::client("Would modify all models, use an argument to filter."));
-    }
-
-    if plan.is_keyed_mutation() && builder.key_sets.is_empty() {
-        return Err(Error::client("Provide a key for this mutation."));
+    if plan.is_delete_or_restore() {
+        if spec.conditions.iter().all(unrestricted) {
+            return Err(Error::client("Would modify all models, use an argument to filter."));
+        }
+        if plan.has_where_key && builder.key_sets.is_empty() {
+            return Err(Error::client("Provide a key for this mutation."));
+        }
     }
 
     apply_global_scopes(lighthouse, model, &mut spec, builder.trashed, &builder.without_scopes);
@@ -906,21 +912,7 @@ async fn resolve(
             Ok(output.map_or(Json::Null, Json::Object))
         }
         Resolver::Delete | Resolver::ForceDelete | Resolver::Restore => {
-            let query = if let Some(target) = target {
-                target
-            } else if builder.is_empty() {
-                // Only plain ID mutations can use the first argument as an implicit key.
-                let mut keyed = BuilderArgs::default();
-                keyed.where_key(final_args.values().next().unwrap_or(&Json::Null));
-                if keyed.selects_nothing() {
-                    return Ok(empty_selection(plan));
-                }
-                keyed.trashed = builder.trashed;
-                model_query(shared, plan, context, model, &keyed, final_args, true).await?
-            } else {
-                model_query(shared, plan, context, model, builder, final_args, true).await?
-            };
-
+            let query = target.ok_or_else(|| Error::internal("Missing write selection."))?;
             let mutation = match plan.resolver {
                 Resolver::Restore => Mutation::Restore { query },
                 _ => Mutation::Delete {
@@ -1447,7 +1439,7 @@ async fn authorize(
                 apply(&mut spec, &Json::Null);
             }
         }
-        if plan.is_keyed_mutation() && model.table == plan.model.table {
+        if plan.is_delete_or_restore() && model.table == plan.model.table {
             apply_global_scopes(
                 &shared.lighthouse,
                 &model,
@@ -1469,9 +1461,8 @@ async fn authorize(
         {
             return Err(not_found(&model, missing));
         }
-        // An omitted key leaves other predicates active. Never authorize such
-        // a write by iterating an empty list of subjects.
-        if plan.is_keyed_mutation()
+        // An empty subject list cannot authorize a non-empty write.
+        if plan.is_delete_or_restore()
             && rows.is_empty()
             && !builder.selects_nothing()
             && (ids.is_empty() || model.table != plan.model.table)
@@ -1511,7 +1502,7 @@ async fn authorize(
     }
 
     let by_query = can.bool("query").unwrap_or(false);
-    if plan.is_keyed_mutation() && model.table == plan.model.table && (by_query || can.string("find").is_some()) {
+    if plan.is_delete_or_restore() && model.table == plan.model.table && (by_query || can.string("find").is_some()) {
         let ids = selected_keys(subjects.iter().flatten(), &model.key)?;
         return Ok(Some(AuthorizedKeys { ids, by_query }));
     }

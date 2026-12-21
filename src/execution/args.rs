@@ -836,7 +836,7 @@ fn collect_builder_args(
     let controls = flat || has_where_key(document, defs, None);
     for def in defs {
         let Some(value) = args.get(&def.name) else { continue };
-        if flat && plan.is_keyed_mutation() && super::nested::is_write(document, &plan.model_type, def) {
+        if flat && plan.is_delete_or_restore() && super::nested::is_write(document, &plan.model_type, def) {
             continue;
         }
 
