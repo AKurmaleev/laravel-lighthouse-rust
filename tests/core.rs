@@ -1989,6 +1989,45 @@ async fn nullable_field_failure_preserves_original_success_fixture() {
     assert_eq!(response["errors"][0]["path"], json!(["fail"]));
 }
 
+#[tokio::test]
+async fn failed_nullable_fields_return_null_with_only_the_original_error() {
+    let lighthouse = Lighthouse::new()
+        .schema_sdl(
+            r#"
+            scalar DateTimeTz
+            enum Status { READY }
+            type Query { records: [Record!]! @field(resolver: "Records") }
+            type Profile { name: String! @field(resolver: "Name") }
+            type Record {
+                id: ID!
+                date: DateTimeTz @field(resolver: "Fail")
+                status: Status @field(resolver: "Fail")
+                profile: Profile @field(resolver: "Fail")
+                dates: [DateTimeTz!] @field(resolver: "Fail")
+            }
+            "#,
+        )
+        .resolver("Records", |_| async { Ok(json!([{"id": 1}])) })
+        .resolver("Name", |_| async {
+            panic!("a failed profile must not resolve its name")
+        })
+        .resolver("Fail", |_| async { Err(laravel_lighthouse::Error::client("denied")) });
+    let graphql = GraphQL::build(lighthouse).unwrap();
+
+    for field in ["date", "status", "profile { name }", "dates"] {
+        let query = format!("{{ records {{ id result: {field} }} }}");
+        let response = run(&graphql, Arc::new(Memory::default()), &query).await;
+        assert_eq!(
+            response["data"],
+            json!({"records":[{"id":"1","result":null}]}),
+            "{query}"
+        );
+        assert_eq!(response["errors"].as_array().unwrap().len(), 1, "{response}");
+        assert_eq!(response["errors"][0]["message"], "denied");
+        assert_eq!(response["errors"][0]["path"], json!(["records", 0, "result"]));
+    }
+}
+
 const S5A_USERS_SCHEMA: &str = r#"
     type User { id: ID! }
     type Query { users(where: _ @whereConditions(columns: ["id"])): [User!]! @all }

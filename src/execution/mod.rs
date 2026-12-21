@@ -18,8 +18,8 @@ use std::sync::Arc;
 
 use async_graphql::dataloader::DataLoader;
 use async_graphql::dynamic::{
-    Enum, EnumItem, Field, FieldFuture, FieldValue, InputObject, InputValue, Interface, InterfaceField, Object, Scalar,
-    Schema, Union,
+    Enum, EnumItem, Field, FieldFuture, InputObject, InputValue, Interface, InterfaceField, Object, Scalar, Schema,
+    Union,
 };
 use async_graphql::{Request, Response, SDLExportOptions};
 
@@ -160,12 +160,11 @@ fn object_field(shared: &Arc<Shared>, plan: FieldPlan) -> Field {
 
             match result {
                 Ok(value) => Ok(value),
-                // A nullable field becomes null with an error that names its path, as in Lighthouse.
                 Err(error) if !plan.field.ty.is_non_null() => {
                     let error = graphql_error(&shared, error, path).into_server_error(ctx.item.pos);
                     ctx.add_error(ctx.set_error_path(error));
-                    // Dynamic lists require None for null. A scalar NULL adds a second type error.
-                    Ok((!plan.field.ty.is_list()).then_some(FieldValue::NULL))
+                    // FieldValue::NULL would still trigger type checks or run child resolvers.
+                    Ok(None)
                 }
                 Err(error) => Err(graphql_error(&shared, error, path)),
             }
