@@ -126,7 +126,8 @@ fn object_field(shared: &Arc<Shared>, plan: FieldPlan) -> Field {
                 Err(error) if !plan.field.ty.is_non_null() => {
                     let error = graphql_error(&shared, error, path).into_server_error(ctx.item.pos);
                     ctx.add_error(ctx.set_error_path(error));
-                    Ok(Some(FieldValue::NULL))
+                    // Dynamic lists require None for null. A scalar NULL adds a second type error.
+                    Ok((!plan.field.ty.is_list()).then_some(FieldValue::NULL))
                 }
                 Err(error) => Err(graphql_error(&shared, error, path)),
             }

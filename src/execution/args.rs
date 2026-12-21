@@ -531,6 +531,7 @@ pub(crate) enum WhereConditions {
 /// What the query builder directives on arguments ask for.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct BuilderArgs {
+    pub(crate) custom_values: Row,
     pub(crate) conditions: Vec<Condition>,
     pub(crate) orders: Vec<Order>,
     pub(crate) limit: Option<u64>,
@@ -547,7 +548,8 @@ pub(crate) struct BuilderArgs {
 
 impl BuilderArgs {
     pub(crate) fn is_empty(&self) -> bool {
-        self.conditions.is_empty()
+        self.custom_values.is_empty()
+            && self.conditions.is_empty()
             && self.orders.is_empty()
             && self.limit.is_none()
             && self.scopes.is_empty()

@@ -360,17 +360,42 @@ let graphql = GraphQL::build(Lighthouse::new()
 # Ok::<(), laravel_lighthouse::SchemaError>(())
 ```
 
-There are three kinds of registration:
+There are four kinds of registration:
 
 - `DirectiveExtension::resolver` resolves the field. Only `@field` can replace a built-in directive, with
   `.override_builtin()`.
 - `DirectiveExtension::middleware` wraps field resolution. `Lighthouse::field_middleware` wraps every field.
+- `DirectiveExtension::argument_builder` applies a fallible async callback to a native model read query.
 - `DirectiveExtension::metadata` accepts a purely declarative annotation, for example for a tool that reads
   `GraphQL::document()`. Client SDL does not include server annotations.
 
 Resolver and middleware callbacks work on object `FIELD_DEFINITION` locations. On interface fields they fail
 schema construction instead of doing nothing; metadata is allowed there. Callbacks receive the annotation as an
 `Arc<Directive>` with declared defaults filled in, built once per field.
+
+### Argument builders
+
+Register a directive on `ARGUMENT_DEFINITION` to filter or order native model reads, including relations,
+pagination and aggregates. The builder receives the prepared value before renaming or spreading, the final
+resolver arguments, field coordinates, directive defaults and the current request context. Omitted arguments
+without a default skip the callback. Explicit null is a value. Interface fields, writes and custom resolvers
+are rejected at build time.
+
+```rust
+use laravel_lighthouse::{DirectiveExtension, Lighthouse, query::Condition};
+
+let lighthouse = Lighthouse::new().directive(DirectiveExtension::argument_builder(
+    "directive @byName on ARGUMENT_DEFINITION",
+    |info, query| Box::pin(async move {
+        query.filter(Condition::eq("name", info.value.clone()));
+        Ok(())
+    }),
+));
+```
+
+Callbacks run in schema argument and directive order after native builder methods and before
+`@whereConditions`. Each query construction can invoke them, including a separate `@can(query: true)`
+check. Avoid side effects. Returning an error stops the query before it reaches the data source.
 
 ### Middleware order
 

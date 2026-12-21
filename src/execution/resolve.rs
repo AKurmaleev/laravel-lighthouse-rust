@@ -149,6 +149,11 @@ pub(crate) async fn run(shared: &Shared, plan: &FieldPlan, call: Call<'_>) -> Re
     inject(&mut args, &plan.injects, context);
 
     let mut builder = BuilderArgs::default();
+    for binding in &plan.argument_builders {
+        if let Some(value) = args.get(&binding.name) {
+            builder.custom_values.insert(binding.name.clone(), value.clone());
+        }
+    }
     builder_args(document, &plan.field.args, &args, &mut builder)?;
     if let Some(relation) = &plan.where_auth
         && let Some(found) = shared.relation(&plan.model_type, relation)
@@ -386,6 +391,7 @@ async fn check_throttle(plan: &FieldPlan, throttle: &Directive, context: &Contex
 async fn model_query(
     shared: &Shared,
     plan: &FieldPlan,
+    context: &Context,
     model: &ModelRef,
     builder: &BuilderArgs,
     final_args: &Row,
@@ -447,6 +453,21 @@ async fn model_query(
             .get(method)
             .ok_or_else(|| Error::internal(format!("no builder method [{method}] is registered")))?;
         apply(&mut spec, value);
+    }
+
+    for binding in &plan.argument_builders {
+        if let Some(value) = builder.custom_values.get(&binding.name) {
+            let info = crate::ArgumentBuilderInfo {
+                directive: &binding.directive,
+                parent: &plan.parent,
+                field: &plan.field.name,
+                argument: &binding.name,
+                value,
+                args: final_args,
+                context,
+            };
+            (binding.apply)(info, &mut spec).await?;
+        }
     }
 
     let model_type = if model.name == plan.model.name {
@@ -583,16 +604,16 @@ async fn resolve(
             .user()
             .map_or(Json::Null, |user| Json::Object(user.attributes().clone()))),
         Resolver::All => {
-            let spec = model_query(shared, plan, model, builder, final_args, true).await?;
+            let spec = model_query(shared, plan, context, model, builder, final_args, true).await?;
             Ok(rows_json(source.select(spec).await?))
         }
         Resolver::First => {
-            let mut spec = model_query(shared, plan, model, builder, final_args, true).await?;
+            let mut spec = model_query(shared, plan, context, model, builder, final_args, true).await?;
             spec.limit(1);
             Ok(single(source.select(spec).await?))
         }
         Resolver::Find => {
-            let mut spec = model_query(shared, plan, model, builder, final_args, true).await?;
+            let mut spec = model_query(shared, plan, context, model, builder, final_args, true).await?;
             spec.limit(2);
             let rows = source.select(spec).await?;
             if rows.len() > 1 {
@@ -601,7 +622,7 @@ async fn resolve(
             Ok(single(rows))
         }
         Resolver::Paginate(pagination) => {
-            let spec = model_query(shared, plan, model, builder, final_args, true).await?;
+            let spec = model_query(shared, plan, context, model, builder, final_args, true).await?;
             paginate(context, spec, pagination, final_args).await
         }
         Resolver::Count {
@@ -759,7 +780,7 @@ async fn resolve(
                 builder
             };
 
-            let mut spec = model_query(shared, plan, model, builder, final_args, true).await?;
+            let mut spec = model_query(shared, plan, context, model, builder, final_args, true).await?;
             let mutation = match &plan.resolver {
                 Resolver::ForceDelete => {
                     if builder.trashed.is_none() {
@@ -880,7 +901,7 @@ async fn relation_field(
     {
         return Ok(loaded.clone());
     }
-    let mut spec = model_query(shared, plan, &relation.related, builder, final_args, true).await?;
+    let mut spec = model_query(shared, plan, context, &relation.related, builder, final_args, true).await?;
     let limit = spec.limit.take();
 
     let Some(value) = parent_value(root, relation) else {
@@ -982,7 +1003,7 @@ async fn aggregate(
     column: &str,
 ) -> Result<Json> {
     let model = relation.map_or(&plan.model, |relation| &relation.related);
-    let mut spec = model_query(shared, plan, model, builder, final_args, true).await?;
+    let mut spec = model_query(shared, plan, context, model, builder, final_args, true).await?;
     spec.orders.clear();
     spec.limit = None;
 
@@ -1297,7 +1318,7 @@ async fn authorize(
 
         rows.into_iter().map(Some).collect()
     } else if can.bool("query").unwrap_or(false) {
-        let spec = model_query(shared, plan, &model, builder, final_args, true).await?;
+        let spec = model_query(shared, plan, context, &model, builder, final_args, true).await?;
         context.source().select(spec).await?.into_iter().map(Some).collect()
     } else {
         vec![None]
@@ -1368,7 +1389,7 @@ async fn morph_to_field(
         return Ok(Json::Null);
     };
 
-    let spec = model_query(shared, plan, &target.model, builder, final_args, false).await?;
+    let spec = model_query(shared, plan, context, &target.model, builder, final_args, false).await?;
     let rows = match loader.filter(|_| shared.lighthouse.settings.batchload_relations) {
         Some(loader) => {
             let batch = Arc::new(Batch {
