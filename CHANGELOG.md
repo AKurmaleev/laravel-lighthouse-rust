@@ -8,6 +8,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `Lighthouse::before_transform` registers a schema hook that runs after parsing and before directive
+  registration, admission and built-in transforms, while fields still have their original return types.
+  ([#41](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/41))
 - `@paginate(resolver:)` calls a registered resolver returning ready pagination JSON. The callback owns scoped
   data and metadata; native limits and zero-size normalization apply without automatic query enhancement.
 - `@whereNull` and `@whereNotNull` accept a fixed `value` on model query fields.

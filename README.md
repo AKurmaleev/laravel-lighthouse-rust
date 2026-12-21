@@ -56,6 +56,9 @@ translate application annotations while fields still have their original return 
 Hooks run synchronously once per build in registration order. A hook error stops the build. Reserved
 resolver markers are checked on the original source and the resulting document follows the normal build path.
 
+A hook is trusted code. It can remove or rewrite any directive, including `@guard`, `@can`, `@rules` and
+`@validator`, and a directive it removes is never planned or enforced. The same holds for `manipulate_ast`.
+
 `Lighthouse::manipulate_ast` receives a mutable `schema::Document` once per build, after built-in transforms
 and before final reference/directive/type-hook checks and field planning. Hooks run in registration order,
 can repair missing references, and must not block or perform I/O. Syntax and built-in transform errors still
