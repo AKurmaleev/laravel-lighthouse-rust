@@ -52,7 +52,7 @@ impl LighthouseServer {
     ///
     /// # Errors
     ///
-    /// When reading the user fails or injection values cannot be attached.
+    /// When reading the user fails.
     pub async fn context(&self, request: &mut Request) -> ::laravel::Result<Context> {
         // Learn the tables (timestamps, soft deletes) once, before any mutation opens a transaction.
         if !self.prepared.load(std::sync::atomic::Ordering::Acquire) {
@@ -74,11 +74,8 @@ impl LighthouseServer {
             }))
             .with_user(user)
             .with_ip(request.ip().to_string());
-        if let Some(values) = request.extension::<InjectionValues>() {
-            context = context
-                .with_injection_values(values.clone())
-                .map_err(|_| ::laravel::Error::msg("Invalid request injection values."))?;
-        }
+        // The context is new, so nothing is attached yet and `with_injection_values` could not fail here.
+        context.injection_values = request.extension::<InjectionValues>().cloned();
         Ok(context)
     }
 

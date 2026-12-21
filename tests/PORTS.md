@@ -265,8 +265,9 @@ The immutable JSON projection is native Rust, not PHP live-context or wildcard/l
   preserves unrelated input; null, missing, scalar, array-index and wildcard paths resolve to null.
 - `core.rs::injection_values_isolate_overlapping_same_user_contexts_and_subsequent_missing_values`:
   overlapping same-user contexts, retained clones and subsequent missing projections/roots/leaves stay independent.
-- `core.rs::injection_values_partition_cache_only_when_retained_in_effective_arguments`: retained/renamed
-  arguments partition leaf entries; dropped arguments and child-only injection retain existing cache collisions.
+- `core.rs::injection_values_partition_every_cache_entry_even_when_dropped_or_child_only`: retained, renamed
+  and dropped injected arguments and a parent whose child alone injects all get separate cache entries per
+  injected value; equal values reuse them.
 - `auth.rs::request_injection_values_are_captured_after_authentication_and_outlive_request_changes`:
   post-auth capture remains unchanged after request-extension replacement and Request drop.
 - `auth.rs::request_injection_values_are_shared_only_within_one_authenticated_http_batch`: same-user

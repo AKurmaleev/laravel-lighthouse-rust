@@ -360,9 +360,11 @@ fn project(context: Context) -> Result<Context> {
 }
 ```
 
-Cache keys still use effective arguments: retained/renamed injected arguments can partition entries, but
-dropped arguments do not partition their field's cache and child-only injection does not partition its
-parent's; partition or disable affected caches, including private caches.
+When a context has injection values, every `@cache` key of that request includes all of them, whether or
+not the field reads them. Requests with different values never share a cached result, even when the injected
+argument is dropped or only a child field injects it. Requests with equal values share entries as before.
+
+`@rules` and `@validator` run before injection. They validate the value the client sent, not the injected one.
 
 ## Executable directives and field middleware
 

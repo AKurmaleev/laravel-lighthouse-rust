@@ -717,7 +717,7 @@ async fn injection_values_isolate_overlapping_same_user_contexts_and_subsequent_
 }
 
 #[tokio::test]
-async fn injection_values_partition_cache_only_when_retained_in_effective_arguments() {
+async fn injection_values_partition_every_cache_entry_even_when_dropped_or_child_only() {
     use laravel_lighthouse::{AuthUser, InjectionValues};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
@@ -835,12 +835,12 @@ async fn injection_values_partition_cache_only_when_retained_in_effective_argume
     } })
     );
     for _ in 0..2 {
-        // Child completion still injects the current value, but cannot repair its cached parent's data/key.
+        // The second pass with the same values must hit every entry the first pass stored.
         assert_eq!(
             graphql.execute_json(query, context("server-b")).await,
             json!({ "data": {
             "leaf": "server-b", "renamed": "server-b",
-            "parent": { "source": "server-a", "child": "server-b" }, "dropped": "server-a"
+            "parent": { "source": "server-b", "child": "server-b" }, "dropped": "server-b"
         } })
         );
     }
@@ -856,13 +856,13 @@ async fn injection_values_partition_cache_only_when_retained_in_effective_argume
     );
     assert_eq!(
         parent_calls.load(Ordering::SeqCst),
-        1,
-        "child-only injection does not partition the parent cache"
+        2,
+        "child-only injection partitions the parent cache"
     );
     assert_eq!(
         dropped_calls.load(Ordering::SeqCst),
-        1,
-        "dropped arguments do not partition a private cache"
+        2,
+        "dropped injected arguments partition a private cache"
     );
 }
 

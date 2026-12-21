@@ -20,6 +20,8 @@ All notable changes to this project are documented here. The format follows
   exclusion to canonical caller-owned model queries without executing or replacing them.
 - `InjectionValues` supplies immutable server-owned `@inject` roots, attached once per request through
   `Context` or trusted HTTP request extensions.
+  Every `@cache` key of a request with injection values includes all of them, so requests with different
+  values never share a cached result.
 
 ### Changed
 

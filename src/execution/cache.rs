@@ -68,6 +68,11 @@ pub(crate) async fn key(
             .unwrap_or_else(|| "guest".to_owned());
         key.push_str(&format!(":auth:{user}"));
     }
+    // Injected values can be dropped or reach only a child field, so the effective arguments do not cover them.
+    if let Some(values) = context.injection_values() {
+        key.push_str(":inject:");
+        key.push_str(&serde_json::to_string(values).map_err(Error::internal)?);
+    }
 
     let tags = [
         parent.clone(),

@@ -225,10 +225,10 @@ pub type Spawner = Arc<dyn Fn(BoxFuture<'static, ()>) + Send + Sync>;
 
 /// Immutable server-projected roots for `@inject`, shared only within one logical request.
 ///
-/// The trusted producer owns the size and contents of the projection. This value does not authenticate it
-/// or automatically partition caches; create a fresh projection for each logical request. Root names are
-/// case-sensitive, and Debug output omits projected keys and values. Injected arguments remain ordinary
-/// resolver input and can appear in existing cache keys.
+/// The trusted producer owns the size and contents of the projection. This value does not authenticate it;
+/// create a fresh projection for each logical request. Root names are case-sensitive, and Debug output omits
+/// projected keys and values. Every `@cache` key of a request includes all of its injection values, so
+/// requests with different values never share a cached result.
 ///
 /// ```
 /// use laravel_lighthouse::{Context, InjectionValues, Result};
@@ -278,7 +278,7 @@ pub struct Context {
     pub(crate) ip: Option<String>,
     pub(crate) spawner: Option<Spawner>,
     pub(crate) uploads: Vec<Arc<dyn Any + Send + Sync>>,
-    injection_values: Option<InjectionValues>,
+    pub(crate) injection_values: Option<InjectionValues>,
 }
 
 impl Context {
@@ -347,6 +347,11 @@ impl Context {
 
     pub(crate) fn injection_value(&self, root: &str) -> Option<&Json> {
         self.injection_values.as_ref()?.values.get(root)
+    }
+
+    /// Every attached injection value, which `@cache` adds to its keys.
+    pub(crate) fn injection_values(&self) -> Option<&Row> {
+        self.injection_values.as_ref().map(|values| values.values.as_ref())
     }
 
     /// The data source.
