@@ -223,6 +223,7 @@ pub struct Lighthouse {
     pub(crate) where_operators: Vec<(String, WhereOperatorFn)>,
     pub(crate) validators: HashMap<String, ValidatorFn>,
     pub(crate) complexities: HashMap<String, ComplexityFn>,
+    pub(crate) before_transform_hooks: Vec<crate::lifecycle::AstHook>,
     pub(crate) ast_hooks: Vec<crate::lifecycle::AstHook>,
     pub(crate) lifecycle: Vec<crate::lifecycle::LifecycleFactory>,
 }
@@ -256,6 +257,22 @@ impl Lighthouse {
     #[must_use]
     pub fn schema_sdl(mut self, sdl: impl Into<String>) -> Self {
         self.source = Some(SchemaSource::Sdl(sdl.into()));
+        self
+    }
+
+    /// Manipulate the schema after parsing and merging extensions, before directive registration and built-in transforms.
+    ///
+    /// Hooks run once in registration order. A returned error rejects the build; completed external
+    /// effects are not rolled back. Synchronous hooks must not block or perform I/O.
+    #[must_use]
+    pub fn before_transform<F>(mut self, hook: F) -> Self
+    where
+        F: Fn(crate::lifecycle::ManipulateAST<'_>) -> std::result::Result<(), crate::SchemaError>
+            + Send
+            + Sync
+            + 'static,
+    {
+        self.before_transform_hooks.push(Arc::new(hook));
         self
     }
 

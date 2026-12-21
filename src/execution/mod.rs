@@ -165,6 +165,14 @@ impl GraphQL {
         } else {
             Document::parse_for_extensions(&sdl)?
         };
+        if !lighthouse.before_transform_hooks.is_empty() {
+            directives::validate_reserved_source(&document)?;
+            for hook in &lighthouse.before_transform_hooks {
+                hook(crate::lifecycle::ManipulateAST {
+                    document: &mut document,
+                })?;
+            }
+        }
         crate::schema::extensions::prepare(&mut document, &mut lighthouse)?;
         if lighthouse.ast_hooks.is_empty() {
             directives::validate_admission(&document)?;
