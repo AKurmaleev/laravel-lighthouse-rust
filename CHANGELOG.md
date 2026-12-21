@@ -15,13 +15,14 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Breaking: `@upsert` and `@upsertMany` now reject empty or duplicate `identifyingColumns` at schema build time.
+  Omit `identifyingColumns` instead of passing `[]` to match by primary key.
 - Share prepared enhancement inputs with eligible resolver callbacks instead of cloning an additional snapshot.
 
 ### Fixed
 
 - Nested `@upsert` uses `identifyingColumns` declared on an argument or input field when matching related rows.
-- `@upsert` and `@upsertMany` reject empty or duplicate `identifyingColumns` at schema build time and
-  require a non-null value for each configured column at execution time.
+- `@upsert` and `@upsertMany` require a non-null value for each configured identifying column.
 - Laravel upserts try the supplied primary key when no row matches the configured identifying columns.
 - `@with` and `@withCount` validate and apply each declaration's scopes to the related model before field
   resolution, including methods that return scalars.

@@ -192,3 +192,13 @@ PHP sources and tests were consulted, not executed or copied; no PHP error-equiv
   field/input rules, validation paths and valid inputs.
 
 Rule-parse failures are internal errors, not user validation errors. The accepted rule set is unchanged.
+
+## Native upserts and text IDs
+
+Local fixtures ran against nuwave/lighthouse v6.72.5 (`574cdcfe20331cb8bb8c3a82288a3d78f9656561`).
+The Rust tests were written independently.
+
+- [advanced.rs](advanced.rs) covers nested upserts and distinct text keys such as `7` and `007`.
+- [core.rs](core.rs) covers Relay IDs and schema validation. Rust rejects duplicate `identifyingColumns`
+  when building the schema, while PHP rejects them during execution.
+- [mutations.rs](mutations.rs) covers required values, primary key fallback and conflicting relation keys.

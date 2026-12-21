@@ -494,6 +494,17 @@ each input row must supply a non-null value for every configured column, even on
 If a relation would change a supplied identifying value, the mutation returns an error.
 If those columns match no row, the Laravel integration tries the supplied primary key before inserting.
 
+If post titles are unique, a nested upsert can update a post's body by title without its ID.
+
+```graphql
+type Mutation { editUser(input: UserInput! @spread): User! @update }
+input UserInput {
+    id: ID!
+    posts: [PostInput!]! @upsert(identifyingColumns: ["title"])
+}
+input PostInput { title: String!, body: String! }
+```
+
 ### Paginated morph-many relations
 
 `@morphMany` takes the same `type`, `defaultCount` and `maxCount` arguments as `@hasMany`:
