@@ -30,7 +30,8 @@ All notable changes to this project are documented here. The format follows
   error without a second type error caused by a scalar `NULL`.
 - Invalid pagination types such as `type: true` now fail at schema build time instead of being ignored.
 - Paginated `@belongsToMany` relations now preserve pivot attributes and count duplicate links correctly. Pivot loading also avoids repeated scans of pivot rows. ([#26](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/26))
-- Run registered field `@validator` callbacks on attribute-resolved fields before returning their values.
+- Run registered field `@validator` callbacks on attribute-resolved fields before returning their values. A
+  validator on such a field was skipped before, so requests that used to pass can now be rejected.
 - Reject malformed `scopes` literals on `@with` and `@withCount` at schema build instead of silently dropping them.
 - `@with` and `@withCount` validate and apply each declaration's scopes to the related model before field
   resolution, including methods that return scalars.
