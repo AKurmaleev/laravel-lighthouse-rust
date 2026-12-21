@@ -1035,7 +1035,7 @@ pub(crate) fn plan_field(
             })??;
         if let Some(value) = directive.args.get("scopes")
             && !match value {
-                Value::Null | Value::String(_) | Value::Enum(_) => true,
+                Value::Null | Value::String(_) => true,
                 Value::List(values) => values
                     .iter()
                     .all(|value| matches!(value, Value::String(_) | Value::Enum(_))),
