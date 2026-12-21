@@ -39,6 +39,7 @@ use crate::schema::{Document, HasDirectives, InputValueDef, Kind, TypeDef, direc
 pub struct GraphQL {
     schema: Schema,
     shared: Arc<Shared>,
+    has_key_filters: bool,
 }
 
 impl std::fmt::Debug for GraphQL {
@@ -75,6 +76,39 @@ fn row_from_args(args: &async_graphql::dynamic::ObjectAccessor<'_>) -> Row {
         .collect()
 }
 
+// async-graphql resolves an omitted nullable variable to null. For a key filter that
+// would turn a missing constraint into an empty selection and suppress any default.
+fn omit_undefined(ctx: &async_graphql::Context<'_>, args: &mut Row) {
+    use std::collections::HashSet;
+
+    use async_graphql::Name;
+    use async_graphql_value::Value;
+    use serde_json::Value as Json;
+
+    fn supplied(literal: Option<&Value>, value: &mut Json, missing: &HashSet<Name>) -> bool {
+        match (literal, value) {
+            (Some(Value::Variable(name)), Json::Null) => return !missing.contains(name),
+            (Some(Value::Object(fields)), Json::Object(row)) => {
+                row.retain(|name, value| supplied(fields.get(name.as_str()), value, missing));
+            }
+            (Some(Value::List(items)), Json::Array(values)) => {
+                // Only omit fields within list items. Never remove an item.
+                for (item, value) in items.iter().zip(values) {
+                    supplied(Some(item), value, missing);
+                }
+            }
+            _ => {}
+        }
+        true
+    }
+
+    if let Some(missing) = ctx.data_opt::<analysis::MissingVariables>() {
+        // SelectionField::arguments() already resolves variables. Only the raw
+        // field still identifies which nulls came from omitted variables.
+        args.retain(|name, value| supplied(ctx.item.node.get_argument(name).map(|arg| &arg.node), value, &missing.0));
+    }
+}
+
 fn graphql_error(shared: &Shared, error: Error, path: Option<String>) -> async_graphql::Error {
     let error = match error {
         Error::Validation { field, messages } if field.is_empty() => Error::Validation {
@@ -106,11 +140,15 @@ fn object_field(shared: &Arc<Shared>, plan: FieldPlan) -> Field {
                 .map_err(|_| async_graphql::Error::new("Internal server error"))?;
             let loader = ctx.data::<DataLoader<BatchLoader>>().ok();
             let root = ctx.parent_value.downcast_ref::<Record>().map(|record| &record.0);
+            let mut args = row_from_args(&ctx.args);
+            if plan.has_where_key {
+                omit_undefined(ctx.ctx, &mut args);
+            }
             let call = Call {
                 context,
                 loader,
                 root,
-                args: row_from_args(&ctx.args),
+                args,
             };
 
             let path = ctx.path_node.map(|node| node.to_string_vec().join("."));
@@ -246,6 +284,7 @@ impl GraphQL {
         let document = &shared.document;
         let mutation = document.types.contains_key("Mutation").then_some("Mutation");
         let mut builder = Schema::build("Query", mutation, None);
+        let has_key_filters = plans.iter().any(|plan| plan.has_where_key);
         let mut plans = plans.into_iter().peekable();
 
         for ty in document.types.values() {
@@ -338,7 +377,11 @@ impl GraphQL {
             .finish()
             .map_err(|error| SchemaError::definition(format!("The schema is invalid: {error}")))?;
 
-        Ok(Self { schema, shared })
+        Ok(Self {
+            schema,
+            shared,
+            has_key_filters,
+        })
     }
 
     /// Run a request with a per-request [`Context`].
@@ -387,6 +430,11 @@ impl GraphQL {
         }
 
         let loader = loader_for(&context);
+        if self.has_key_filters
+            && let Some(missing) = analysis::missing_variables(&mut request)
+        {
+            request = request.data(missing);
+        }
         self.schema.execute(request.data(context).data(loader)).await
     }
 

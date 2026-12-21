@@ -8,6 +8,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Reject `@canResolved` and `@can(resolved: true)` on root mutation fields at schema build time.
+  Check permissions before writing, for example with `@canFind` or `@canQuery` for existing models.
 - Nested many-to-many mutations now avoid repeated scans of pivot IDs when checking which links to keep, add or remove.
 - `@count` and `@aggregate` on many-to-many and through relations now compute results without copying
   the related row and its pivot data for every match.
@@ -16,6 +18,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Intersect `@whereKey` filters on the model's primary key. Explicit `null` and empty lists match no rows.
+  `@delete`, `@forceDelete` and `@restore` with `@whereKey` require a key after defaults are applied and
+  restrict the write to the authorized selection, including any limit.
+- Apply the same selection and limit checks to deletes and restores without `@whereKey`.
+  Ordering, a limit or an empty condition group alone cannot select rows to change.
 - Reject bare enum `scopes` on `@with` and `@withCount` at schema build instead of silently ignoring them.
   Use a quoted string or a list; enum members inside lists remain accepted.
 

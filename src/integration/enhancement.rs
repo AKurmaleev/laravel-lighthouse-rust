@@ -102,7 +102,7 @@ impl ResolveInfo {
         if args.limit.is_some()
             || !args.scopes.is_empty()
             || !args.searches.is_empty()
-            || !args.keys.is_empty()
+            || !args.key_sets.is_empty()
             || !args.builder_methods.is_empty()
             || args.trashed.is_some()
             || !args.without_scopes.is_empty()

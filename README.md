@@ -174,6 +174,10 @@ type Post {
 }
 ```
 
+The schema rejects `@canResolved` and `@can(resolved: true)` on root mutation fields, including custom resolvers.
+These checks run after the resolver, when a write may already be committed. Use `@canFind` for a known ID as in
+`updatePost` above, `@canQuery` for a filtered selection or `@canModel` for a check without a model instance.
+
 Models follow Eloquent's conventions: the type `BlogPost` lives in `blog_posts` with the key `id`; `@belongsTo` on
 `author` reads `author_id`; `@hasMany` on `User.posts` matches `posts.user_id`; `@belongsToMany` on `User.roles` uses
 the pivot `role_user`. Register a model with `.model::<M>()` to use its table and key, or name a table with
@@ -572,6 +576,18 @@ union Commentable = Post | Video
 
 type Country { posts: [Post!]! @hasManyThrough(through: "User") }
 ```
+
+Each `@whereKey` argument or input field limits the model's primary key. For example, `[1, 2]` and `[2, 3]`
+together select only `2`. An empty list or explicit `null` selects nothing. On reads, omitting an optional
+key leaves the other filters in effect.
+
+On `@delete`, `@forceDelete` and `@restore` fields that declare `@whereKey`, supply at least one key
+filter or give it a default. Without one, the operation returns an error even if the field has other filters.
+Use `ids: [ID!]! @whereKey` to require the argument in the schema.
+
+Deletes and restores also support a plain ID argument or a filtered selection without `@whereKey`.
+An order, a limit or an empty condition group alone cannot identify the rows to change. If a limit
+is supplied, it caps the write itself. Row-level authorization and the write use the same selection.
 
 A soft-deleting table is one with a `deleted_at` column (or a registered model with a `deleted_at` field). Morph
 type columns hold each model's morph value: `Model::META.morph` for registered models (`post`), the snake case model

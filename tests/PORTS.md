@@ -235,6 +235,26 @@ PHP grouping/list/null examples informed review, not copied test ports. Addition
 
 SQLite controls do not establish PostgreSQL LIKE/null parity, generic callback support or end-to-end resource bounds.
 
+## Native primary key filters
+
+The `@whereKey` cases were compared locally through GraphQL and SQLite with nuwave/lighthouse v6.72.5
+and v6.79.0 (`0f93c06315d3f3fc264c2076721ef194e270b572`). `ResolveInfo::applyArgBuilderDirectives` visits
+each input and `WhereKeyDirective::handleBuilder` applies each key to the Eloquent builder separately.
+
+- `core.rs` covers a custom primary key, omitted variables, explicit null, defaults, input lists and intersecting keys.
+- `queries.rs` checks pagination, counts, preloaded relations, cache keys and rejection by `@paginate(resolver:)`.
+- `mutations.rs` checks the returned IDs and persisted rows for deletes and restores, including limited selections,
+  authorization, validation and nested writes.
+
+Scope overrides, cache keys, nested lists and the additional write safeguards are native Rust controls.
+For reads, an omitted optional key leaves other predicates in effect. NuWave 6.79.0 also does this on writes.
+Rust rejects a missing key on keyed deletes and restores to avoid widening the selection.
+Rust still restores only deleted rows. The PHP comparison covered arguments and input fields, excluding the
+PHP field-level `@whereKey(value:)` form.
+The same selection controls also cover filtered deletes and restores without `@whereKey`. Their SQLite
+tests check both the returned IDs and persisted rows. NuWave's `@limit` limits the response by default
+and applies to the builder with `builder: true`. Rust limits the write itself.
+
 ## Native handler characterization (not PHP ports)
 
 - `core.rs::where_conditions_rejects_unknown_handler_at_schema_build`,
@@ -245,6 +265,16 @@ SQLite controls do not establish PostgreSQL LIKE/null parity, generic callback s
 - `advanced.rs::where_conditions_handler_preserves_scopes_order_and_filtered_pagination` characterizes the Laravel
   integration: existing argument/field constraints, named/global scopes, ordering and filtered pagination totals/pages.
   It is separate from the v6.77.1 handler adaptation above, not additional PHP-suite parity.
+
+## Native mutation authorization
+
+The schema tests in `core.rs` follow `CanResolvedDirective::manipulateFieldDefinition` and
+`CanDirective::manipulateFieldDefinition` in nuwave/lighthouse v6.79.0 (`0f93c06315d3f3fc264c2076721ef194e270b572`).
+
+- `rejects_resolved_authorization_on_mutation_fields` covers built-in and custom resolvers and combined checks.
+- `allows_resolved_reads_and_pre_authorized_mutations` keeps query and nested fields valid. PHP rejects the
+  presence of the legacy `resolved` argument on mutations. Rust allows `resolved: false` because it checks
+  permissions before resolution.
 
 ## Native validator callback rules (not PHP ports)
 
