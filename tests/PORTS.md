@@ -192,9 +192,17 @@ Admission controls use the same public `GraphQL::build` seam:
 - `core.rs::with_rejects_mixed_scope_literals_at_schema_build` and
   `with_count_rejects_mixed_scope_literals_at_schema_build` require a contextual definition error for mixed scopes.
 - `core.rs::eager_scopes_preserve_nullable_and_legacy_string_forms` preserves omission, explicit null, empty lists,
-  singleton strings and legacy enum names for both directives.
+  singleton strings and enum members inside lists for both directives.
+- `core.rs::with_rejects_bare_enum_scopes_at_schema_build` and
+  `with_count_rejects_bare_enum_scopes_at_schema_build` reject a registered name supplied as a bare enum.
+- `core.rs::eager_scopes_reject_unknown_names_in_bare_and_list_forms` rejects unknown names in scalar and list forms.
 
-The pinned directive definitions declare nullable `scopes: [String!]`. Native build-time rejection and legacy enum
+Following [the #39 review](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/39#issuecomment-7906825760),
+only the former bare-enum acceptance case was removed: it previously built but never applied or checked the scope.
+The first `@with` rejection has a witnessed public RED/GREEN pair; the count and unknown-name cases are controls
+for the same admission rule. These tests do not claim runtime scope invocation.
+
+The pinned directive definitions declare nullable `scopes: [String!]`. Native build-time rejection and enum-list
 acceptance are Rust compatibility decisions, not executed PHP validation/error-timing parity. The shared directive
 string parser and eager-loading execution are unchanged by these admission controls.
 

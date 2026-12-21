@@ -4,6 +4,13 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project follows
 [Semantic Versioning](https://semver.org/) (0.x releases may change the API between minor versions).
 
+## [Unreleased]
+
+### Fixed
+
+- Reject bare enum `scopes` on `@with` and `@withCount` at schema build instead of silently ignoring them.
+  Use a quoted string or a list; enum members inside lists remain accepted.
+
 ## [0.10.0] - 2026-12-21
 
 ### Added
