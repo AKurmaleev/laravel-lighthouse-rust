@@ -97,6 +97,67 @@ async fn paginated_relations_and_relation_counts() {
 }
 
 #[laravel::test]
+async fn pivot_aggregates_preserve_duplicate_links_and_ignore_missing_numbers() {
+    let lighthouse = common::lighthouse().schema_sdl(
+        r#"
+        type Query { allUsers: [User!]! @all @orderBy(column: "id") }
+        type User {
+            id: ID!
+            membershipCount: Int! @count(relation: "roles")
+            scoreCount: Int! @count(relation: "roles", columns: ["score"])
+            distinctScoreCount: Int! @count(relation: "roles", columns: ["score"], distinct: true)
+            distinctLinkCount: Int! @count(relation: "roles", columns: ["pivot"], distinct: true)
+            scoreSum: Float @aggregate(relation: "roles", column: "score", function: SUM)
+            scoreAvg: Float @aggregate(relation: "roles", column: "score", function: AVG)
+            scoreMin: Float @aggregate(relation: "roles", column: "score", function: MIN)
+            scoreMax: Float @aggregate(relation: "roles", column: "score", function: MAX)
+            roles: [Role!]! @belongsToMany
+        }
+        type Role { id: ID! }
+        "#,
+    );
+    let app = common::app_from(common::configure_with(
+        laravel_lighthouse::LighthouseServiceProvider::new(lighthouse).model::<common::User>(),
+    ))
+    .await;
+
+    app.scope(async || {
+        let db = db::default_connection()?;
+        db.query("ALTER TABLE roles ADD COLUMN score TEXT").statement().await?;
+        db.query("UPDATE roles SET score = '1' WHERE id = 1").statement().await?;
+        db.query("INSERT INTO roles (name, score) VALUES ('number', '3'), ('text', 'not-a-number')")
+            .statement()
+            .await?;
+
+        // Role 2 is shared and has a null score. Role 3 has two identical links and one with a different label.
+        db.query("ALTER TABLE role_user ADD COLUMN label TEXT").statement().await?;
+        db.query("INSERT INTO role_user (user_id, role_id, label) VALUES (1, 3, 'a'), (1, 3, 'a'), (1, 3, 'b'), (1, 4, NULL)")
+            .statement()
+            .await?;
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+    .unwrap();
+
+    app.graphql(
+        "{ allUsers { id membershipCount scoreCount distinctScoreCount distinctLinkCount scoreSum scoreAvg scoreMin scoreMax } }",
+    )
+    .await
+    .assert_graphql_ok()
+    .assert_json_path(
+        "data.allUsers",
+        json!([
+            { "id": "1", "membershipCount": 6, "scoreCount": 5, "distinctScoreCount": 3, "distinctLinkCount": 5,
+              "scoreSum": 10, "scoreAvg": 2.5, "scoreMin": 1, "scoreMax": 3 },
+            { "id": "2", "membershipCount": 1, "scoreCount": 0, "distinctScoreCount": 0, "distinctLinkCount": 1,
+              "scoreSum": null, "scoreAvg": null, "scoreMin": null, "scoreMax": null },
+            { "id": "3", "membershipCount": 0, "scoreCount": 0, "distinctScoreCount": 0, "distinctLinkCount": 0,
+              "scoreSum": null, "scoreAvg": null, "scoreMin": null, "scoreMax": null }
+        ]),
+    );
+}
+
+#[laravel::test]
 async fn paginated_belongs_to_many_keeps_each_parents_pivot() {
     let lighthouse = common::lighthouse().schema_sdl(
         r#"

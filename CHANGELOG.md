@@ -4,6 +4,13 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project follows
 [Semantic Versioning](https://semver.org/) (0.x releases may change the API between minor versions).
 
+## [Unreleased]
+
+### Changed
+
+- `@count` and `@aggregate` on many-to-many and through relations now compute results without copying
+  the related row and its pivot data for every match.
+
 ## [0.10.0] - 2026-12-21
 
 ### Added
