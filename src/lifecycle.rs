@@ -55,7 +55,7 @@ use crate::schema::Document;
 use crate::{Context, Request, Response, Result, SchemaError};
 use futures_util::future::BoxFuture;
 
-/// Mutable schema after built-in manipulation, before field planning and schema freeze.
+/// Mutable schema before or after built-in manipulation, depending on the registration phase.
 /// Changes are validated before the schema becomes executable.
 #[derive(Debug)]
 pub struct ManipulateAST<'a> {

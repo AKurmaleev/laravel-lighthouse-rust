@@ -50,6 +50,12 @@ Lighthouse's default schema in [`graphql/schema.graphql`](graphql/schema.graphql
 
 ## Schema and operation lifecycle hooks
 
+`Lighthouse::before_transform` receives the merged `schema::Document` after parsing and before directive
+registration, admission and built-in transforms. Use it to generate input types, replace placeholders or
+translate application annotations while fields still have their original return types (before `@paginate`).
+Hooks run synchronously once per build in registration order. A hook error stops the build. Reserved
+resolver markers are checked on the original source and the resulting document follows the normal build path.
+
 `Lighthouse::manipulate_ast` receives a mutable `schema::Document` once per build, after built-in transforms
 and before final reference/directive/type-hook checks and field planning. Hooks run in registration order,
 can repair missing references, and must not block or perform I/O. Syntax and built-in transform errors still
