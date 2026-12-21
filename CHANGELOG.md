@@ -10,6 +10,7 @@ All notable changes to this project are documented here. The format follows
 
 - `@paginate(resolver:)` calls a registered resolver returning ready pagination JSON. The callback owns scoped
   data and metadata; native limits and zero-size normalization apply without automatic query enhancement.
+- `@whereNull` and `@whereNotNull` accept a fixed `value` on model query fields.
 - Laravel-feature `ResolveInfo::enhance_builder` adds supported `@eq` filters, registered scopes and soft-delete
   exclusion to canonical caller-owned model queries without executing or replacing them.
 
@@ -24,6 +25,7 @@ All notable changes to this project are documented here. The format follows
 - Paginated `@belongsToMany` relations now preserve pivot attributes and count duplicate links correctly. Pivot loading also avoids repeated scans of pivot rows. ([#26](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/26))
 - `@with` and `@withCount` validate and apply each declaration's scopes to the related model before field
   resolution, including methods that return scalars.
+- Preloaded relations and `@morphTo` now respect field filters such as `@eq`, `@where` and `@like`.
 - Fail the GraphQL field on unsupported `@validator` callback rules or missing required rule parameters instead
   of silently dropping validation.
 

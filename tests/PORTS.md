@@ -73,6 +73,22 @@ No PHP code was copied. These native GraphQL HTTP tests are not upstream test po
 
 Traversal is JSON object-only; array indexing and PHP special path tokens are outside this contract.
 
+## Native field null filters (not PHP ports)
+
+The oracle is nuwave/lighthouse v6.79.0 at commit `0f93c06315d3f3fc264c2076721ef194e270b572`. The
+[`WhereNullDirective`](https://github.com/nuwave/lighthouse/blob/0f93c06315d3f3fc264c2076721ef194e270b572/src/Schema/Directives/WhereNullDirective.php)
+and [`WhereNotNullDirective`](https://github.com/nuwave/lighthouse/blob/0f93c06315d3f3fc264c2076721ef194e270b572/src/Schema/Directives/WhereNotNullDirective.php)
+`handleBuilder` and `handleFieldBuilder` implementations were run with SQLite.
+Native tests in [core.rs](core.rs) (`field_null_filters_require_a_non_null_boolean_value`,
+`field_null_filters_reject_invalid_keys`) and [queries.rs](queries.rs)
+(`field_null_filters_apply_to_queries_counts_and_relations`, `field_null_filters_apply_to_morph_to_targets`,
+`paginate_resolver_rejects_ignored_query_constraints`)
+are independent tests, not copied from PHP.
+
+PHP applies no filter when a field directive's `value` is missing or null. Rust requires a Boolean field value at
+schema build and requires any supplied field `key` to be a non-empty string. For nullable arguments and input
+fields without a default, omission and explicit null both leave the query unfiltered.
+
 ## Native custom where operators (not PHP ports)
 
 Native design informed by nuwave/lighthouse v6.77.1, commit **`66fcd2d85abd64891ffed227ab884c2ce174ed7f`**,

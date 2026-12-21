@@ -2,7 +2,7 @@
 
 use serde_json::Value as Json;
 
-use super::args::{has_builder_args, like_condition, parse_rules, where_condition};
+use super::args::{has_builder_args, like_condition, parse_rules, where_condition, where_null_condition};
 use super::value::to_json;
 use crate::error::SchemaError;
 use crate::naming::{plural, singular, snake, table_for};
@@ -896,6 +896,12 @@ pub(crate) fn plan_field(
                     _ => Some(where_condition(column.to_owned(), directive, value).map_err(|e| error(ty, field, e))?),
                 };
                 field_conditions.extend(condition);
+            }
+            "whereNull" | "whereNotNull" => {
+                if let Some(value) = directive.bool("value") {
+                    let column = directive.string("key").unwrap_or(&field.name).to_owned();
+                    field_conditions.push(where_null_condition(&directive.name, column, value));
+                }
             }
             "orderBy" => {
                 let Some(column) = directive.string("column") else {
