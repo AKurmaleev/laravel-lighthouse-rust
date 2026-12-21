@@ -268,6 +268,11 @@ async fn upsert_many_updates_and_creates_in_one_transaction() {
 
 #[laravel::test]
 async fn upsert_only_falls_back_to_the_primary_key_when_identifying_columns_miss() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
     let app = post_upsert_app().await;
 
     app.graphql(
@@ -277,10 +282,23 @@ async fn upsert_only_falls_back_to_the_primary_key_when_identifying_columns_miss
     .assert_graphql_ok()
     .assert_json_path("data.save", json!({ "id": "3", "votes": 42 }));
 
+    let reads = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&reads);
+    app.scope(async || {
+        db::listen(move |query| {
+            if query.read {
+                counter.fetch_add(1, Ordering::Relaxed);
+            }
+        });
+    })
+    .await;
+
     app.graphql(r#"mutation { save(input: { id: 1, title: "Retitled", text: "Root", votes: 11 }) { id title } }"#)
         .await
         .assert_graphql_ok()
         .assert_json_path("data.save", json!({ "id": "1", "title": "Retitled" }));
+    // One identifying lookup, one primary-key lookup and one read of the saved row.
+    assert_eq!(reads.load(Ordering::Relaxed), 3);
 
     app.graphql(
         r#"mutation { batch(inputs: [

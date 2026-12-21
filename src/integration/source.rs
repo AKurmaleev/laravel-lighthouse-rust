@@ -480,18 +480,32 @@ async fn create(table: &str, key: &str, mut row: Row, info: &TableInfo) -> ::lar
     }
 }
 
-async fn update(table: &str, key: &str, id: &Json, mut row: Row, info: &TableInfo) -> ::laravel::Result<Option<Row>> {
+async fn update(
+    table: &str,
+    key: &str,
+    id: &Json,
+    mut row: Row,
+    info: &TableInfo,
+    existing: Option<Row>,
+) -> ::laravel::Result<Option<Row>> {
     if let Some(writes) = info.writes {
         return (writes.save)(key, Some(id.clone()), row).await;
     }
 
-    let existing = find(table, key, id).await?;
-    let trashed = existing.as_ref().is_some_and(|existing| {
-        info.deleted_at
-            .as_ref()
-            .is_some_and(|column| existing.get(column).is_some_and(|value| !value.is_null()))
-    });
-    if existing.is_none() || trashed {
+    let existing = match existing {
+        Some(row) => row,
+        None => {
+            let Some(row) = find(table, key, id).await? else {
+                return Ok(None);
+            };
+            row
+        }
+    };
+    if info
+        .deleted_at
+        .as_ref()
+        .is_some_and(|column| existing.get(column).is_some_and(|value| !value.is_null()))
+    {
         return Ok(None);
     }
 
@@ -536,7 +550,7 @@ async fn run(mutation: &Mutation, tables: &Tables) -> ::laravel::Result<Mutation
             create(table, key, values.clone(), &info(table)).await?,
         )),
         Mutation::Update { table, key, id, values } => Ok(MutationOutput::One(
-            update(table, key, id, values.clone(), &info(table)).await?,
+            update(table, key, id, values.clone(), &info(table), None).await?,
         )),
         Mutation::Upsert {
             table,
@@ -564,9 +578,9 @@ async fn run(mutation: &Mutation, tables: &Tables) -> ::laravel::Result<Mutation
                 existing = find(table, key, id).await?;
             }
 
-            match existing.and_then(|row| row.get(key).cloned()) {
+            match existing.as_ref().and_then(|row| row.get(key).cloned()) {
                 Some(id) => Ok(MutationOutput::One(
-                    update(table, key, &id, values.clone(), &table_info).await?,
+                    update(table, key, &id, values.clone(), &table_info, existing).await?,
                 )),
                 None => Ok(MutationOutput::One(
                     create(table, key, values.clone(), &table_info).await?,
