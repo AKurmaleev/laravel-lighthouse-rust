@@ -4,11 +4,18 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project follows
 [Semantic Versioning](https://semver.org/) (0.x releases may change the API between minor versions).
 
-## [Unreleased]
+## [0.11.0] - 2026-12-21
+
+### Security
+
+- `@delete`, `@forceDelete` and `@restore` could change rows outside the selected or authorized set, and
+  `@canResolved` on a root mutation ran after the write was committed. Both are fixed in this release; see
+  [GHSA-5vx7-q3q8-p939](https://github.com/ozkanozcan/laravel-lighthouse-rust/security/advisories/GHSA-5vx7-q3q8-p939).
+  The entries below marked as breaking come from that fix.
 
 ### Changed
 
-- Reject `@canResolved` and `@can(resolved: true)` on root mutation fields at schema build time.
+- **Breaking:** reject `@canResolved` and `@can(resolved: true)` on root mutation fields at schema build time.
   Check permissions before writing, for example with `@canFind` or `@canQuery` for existing models.
 - Nested many-to-many mutations now avoid repeated scans of pivot IDs when checking which links to keep, add or remove.
 - `@count` and `@aggregate` on many-to-many and through relations now compute results without copying
@@ -19,12 +26,21 @@ All notable changes to this project are documented here. The format follows
 ### Fixed
 
 - Intersect `@whereKey` filters on the model's primary key. Explicit `null` and empty lists match no rows.
-  `@delete`, `@forceDelete` and `@restore` with `@whereKey` require a key after defaults are applied and
+  **Breaking:** `@delete`, `@forceDelete` and `@restore` with `@whereKey` require a key after defaults are applied and
   restrict the write to the authorized selection, including any limit.
 - Apply the same selection and limit checks to deletes and restores without `@whereKey`.
   Ordering, a limit or an empty condition group alone cannot select rows to change.
 - Reject bare enum `scopes` on `@with` and `@withCount` at schema build instead of silently ignoring them.
   Use a quoted string or a list; enum members inside lists remain accepted.
+
+### Thanks
+
+- [@paulfbusch](https://github.com/paulfbusch) for reporting the mutation issues privately and writing the fix, and
+  for the pivot and batch loader work ([#44](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/44),
+  [#46](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/46),
+  [#47](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/47)).
+- [@AKurmaleev](https://github.com/AKurmaleev) for rejecting bare enum eager scopes
+  ([#43](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/43)).
 
 ## [0.10.0] - 2026-12-21
 
