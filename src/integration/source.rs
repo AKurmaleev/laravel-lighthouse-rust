@@ -326,18 +326,55 @@ fn builder(spec: &QuerySpec, tables: &Tables, with_order: bool) -> Builder {
     query
 }
 
-/// Append already-validated flat predicates without replacing caller query state.
-pub(super) fn append_filters<M: Model>(mut query: Builder<M>, spec: &QuerySpec) -> Builder<M> {
+/// Lower validated helper groups iteratively; native query lowering remains unchanged.
+fn enhancement_condition(condition: &Condition, table: &str, text_keys: &[String]) -> Result<db::Condition> {
+    enum Task<'a> {
+        Node(&'a Condition),
+        Finish(usize, bool),
+    }
+    let mut tasks = vec![Task::Node(condition)];
+    let mut results = Vec::new();
     let tables = Tables::new();
+    while let Some(task) = tasks.pop() {
+        match task {
+            Task::Node(Condition::All(children)) | Task::Node(Condition::Any(children)) => {
+                let any = matches!(task, Task::Node(Condition::Any(_)));
+                tasks.push(Task::Finish(children.len(), any));
+                tasks.extend(children.iter().rev().map(Task::Node));
+            }
+            Task::Node(leaf) => {
+                let mut qualified = leaf.clone();
+                match &mut qualified {
+                    Condition::Compare { column, .. }
+                    | Condition::In { column, .. }
+                    | Condition::Between { column, .. }
+                    | Condition::Null { column, .. } => *column = format!("{table}.{column}"),
+                    _ => return Err(Error::internal("Query enhancement produced an unsupported condition.")),
+                }
+                results.push(to_condition(&qualified, &tables, table, text_keys));
+            }
+            Task::Finish(count, any) => {
+                let children: Vec<_> = results.drain(results.len() - count..).collect();
+                results.push(if any { db::any(children) } else { db::all(children) });
+            }
+        }
+    }
+    results
+        .pop()
+        .ok_or_else(|| Error::internal("Query enhancement produced no condition."))
+}
+
+/// Append already-validated predicates without replacing caller query state.
+pub(super) fn append_filters<M: Model>(mut query: Builder<M>, spec: &QuerySpec) -> Result<Builder<M>> {
     let text_key = model_text_key::<M>().map(str::to_owned);
     for condition in &spec.conditions {
-        let mut qualified = condition.clone();
-        if let Condition::Compare { column, .. } = &mut qualified {
-            *column = format!("{}.{}", spec.table, column);
-        }
-        query = query.filter(to_condition(&qualified, &tables, &spec.table, text_key.as_slice()));
+        query = query.filter(enhancement_condition(condition, &spec.table, text_key.as_slice())?);
     }
-    query
+    for order in &spec.orders {
+        let column = col(format!("{}.{}", spec.table, order.column));
+        query = query.order_by(if order.descending { column.desc() } else { column.asc() });
+    }
+    Ok(query)
 }
 
 /// The tables a query and its `has` conditions touch.
@@ -1075,4 +1112,22 @@ fn to_rules(spec: &RuleSpec, kind: ValueKind, path: &str) -> Result<Vec<Rule>> {
             )));
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enhancement_lowering_rejects_unsupported_leaves() {
+        let text = Condition::Text {
+            column: "title".into(),
+            position: TextPosition::Contains,
+            value: "rust".into(),
+        };
+        for condition in [text.clone(), Condition::All(vec![text])] {
+            let result = enhancement_condition(&condition, "posts", &[]);
+            assert!(matches!(result, Err(Error::Internal(_))));
+        }
+    }
 }

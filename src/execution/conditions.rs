@@ -29,6 +29,53 @@ fn operator_of(value: Option<&Json>, default: Operator) -> Result<Operator> {
     }
 }
 
+/// Shared built-in leaf translation. Unknown/JSON operators remain with the caller's dispatch policy.
+fn builtin_condition(column: String, operator: &str, given: Option<&Json>) -> Result<Option<Condition>> {
+    let missing = || {
+        Error::client(format!(
+            "Did not receive a value to match the WhereConditions for column {column}."
+        ))
+    };
+    Ok(Some(match operator {
+        "Null" | "NotNull" => Condition::Null {
+            column,
+            negate: operator == "NotNull",
+        },
+        "In" | "NotIn" => {
+            let values = given.and_then(Json::as_array).cloned().ok_or_else(missing)?;
+            Condition::In {
+                column,
+                values,
+                negate: operator == "NotIn",
+            }
+        }
+        "Between" | "NotBetween" => {
+            let bounds = given
+                .and_then(Json::as_array)
+                .filter(|bounds| bounds.len() == 2)
+                .ok_or_else(missing)?;
+            Condition::Between {
+                column,
+                low: bounds[0].clone(),
+                high: bounds[1].clone(),
+                negate: operator == "NotBetween",
+            }
+        }
+        other => {
+            let Some(operator) = Operator::parse(other) else {
+                return Ok(None);
+            };
+            let value = given.cloned().ok_or_else(missing)?;
+            Condition::Compare {
+                column,
+                operator,
+                value,
+                part: None,
+            }
+        }
+    }))
+}
+
 /// One level of a condition tree: its own comparison, then `AND`, `OR` and `HAS`, all combined with `and`.
 fn build(shared: &Shared, model_type: &str, value: &Json) -> Result<Condition> {
     let Json::Object(input) = value else {
@@ -48,27 +95,13 @@ fn build(shared: &Shared, model_type: &str, value: &Json) -> Result<Condition> {
         let column = column.to_owned();
 
         parts.push(match operator {
-            "Null" => Condition::Null { column, negate: false },
-            "NotNull" => Condition::Null { column, negate: true },
+            "Null" | "NotNull" | "In" | "NotIn" | "Between" | "NotBetween" => {
+                builtin_condition(column, operator, given)?
+                    .ok_or_else(|| Error::client(format!("The operator {operator} is not supported.")))?
+            }
             "JsonContainsKey" => Condition::JsonHasKey { column },
             "JsonDoesntContainKey" => Condition::Not(Box::new(Condition::JsonHasKey { column })),
-            "In" | "NotIn" => Condition::In {
-                column,
-                values: given.and_then(Json::as_array).cloned().ok_or_else(missing)?,
-                negate: operator == "NotIn",
-            },
-            "Between" | "NotBetween" => {
-                let bounds = given
-                    .and_then(Json::as_array)
-                    .filter(|bounds| bounds.len() == 2)
-                    .ok_or_else(missing)?;
-                Condition::Between {
-                    column,
-                    low: bounds[0].clone(),
-                    high: bounds[1].clone(),
-                    negate: operator == "NotBetween",
-                }
-            }
+
             "JsonContains" | "JsonDoesntContain" => {
                 let contains = Condition::JsonContains {
                     column,
@@ -99,13 +132,8 @@ fn build(shared: &Shared, model_type: &str, value: &Json) -> Result<Condition> {
                 if let Some(condition) = crate::schema::operators::apply(&shared.lighthouse, other, &column, given) {
                     condition?
                 } else {
-                    Condition::Compare {
-                        column,
-                        operator: Operator::parse(other)
-                            .ok_or_else(|| Error::client(format!("The operator {other} is not supported.")))?,
-                        value: given.cloned().ok_or_else(missing)?,
-                        part: None,
-                    }
+                    builtin_condition(column, other, given)?
+                        .ok_or_else(|| Error::client(format!("The operator {other} is not supported.")))?
                 }
             }
         });
@@ -147,6 +175,97 @@ fn build(shared: &Shared, model_type: &str, value: &Json) -> Result<Condition> {
     }
 
     Ok(Condition::All(parts))
+}
+
+/// Normalize only the built-in, non-relation subset used by caller-owned builders.
+/// Unlike native empty groups, non-emitting helper children contribute no predicate.
+#[cfg(feature = "laravel")]
+pub(super) fn enhancement_conditions(value: &Json, columns: &[String]) -> Result<Option<Condition>> {
+    enum Task<'a> {
+        Node(&'a Json),
+        Group(&'a [Json], bool),
+        Finish(usize, bool),
+    }
+    let invalid = || Error::internal("Query enhancement requires supported built-in conditions on registered columns.");
+    let scalar = |value: &Json| !value.is_array() && !value.is_object();
+    let mut tasks = vec![Task::Node(value)];
+    let mut results = Vec::new();
+    while let Some(task) = tasks.pop() {
+        match task {
+            Task::Node(Json::Null) => results.push(None),
+            Task::Node(Json::Object(input)) => {
+                if input
+                    .keys()
+                    .any(|key| !matches!(key.as_str(), "column" | "operator" | "value" | "AND" | "OR"))
+                {
+                    return Err(invalid());
+                }
+                let mut count = 1;
+                for key in ["AND", "OR"] {
+                    if input.get(key).is_some_and(|value| !value.is_null()) {
+                        count += 1;
+                    }
+                }
+                tasks.push(Task::Finish(count, false));
+                for (key, any) in [("OR", true), ("AND", false)] {
+                    if let Some(value) = input.get(key).filter(|value| !value.is_null()) {
+                        tasks.push(Task::Group(value.as_array().ok_or_else(invalid)?, any));
+                    }
+                }
+                let leaf = match input.get("column").filter(|value| !value.is_null()) {
+                    None => {
+                        if input.contains_key("operator") || input.contains_key("value") {
+                            return Err(invalid());
+                        }
+                        None
+                    }
+                    Some(column) => {
+                        let column = column
+                            .as_str()
+                            .filter(|column| columns.iter().any(|known| known == *column))
+                            .ok_or_else(invalid)?
+                            .to_owned();
+                        let operator = input.get("operator").and_then(Json::as_str).unwrap_or("=");
+                        let given = input.get("value");
+                        let scalar_values = match operator {
+                            "Null" | "NotNull" => true,
+                            "In" | "NotIn" | "Between" | "NotBetween" => given
+                                .and_then(Json::as_array)
+                                .is_some_and(|items| items.iter().all(scalar)),
+                            _ => given.is_none_or(scalar),
+                        };
+                        if !scalar_values {
+                            return Err(invalid());
+                        }
+                        // Only the shared built-ins are admitted; never invoke custom dispatch here.
+                        Some(
+                            builtin_condition(column, operator, given)
+                                .map_err(|_| invalid())?
+                                .ok_or_else(invalid)?,
+                        )
+                    }
+                };
+                results.push(leaf);
+            }
+            Task::Node(_) => return Err(invalid()),
+            Task::Group(items, any) => {
+                tasks.push(Task::Finish(items.len(), any));
+                tasks.extend(items.iter().rev().map(Task::Node));
+            }
+            Task::Finish(count, any) => {
+                let start = results.len().checked_sub(count).ok_or_else(invalid)?;
+                let children: Vec<_> = results.drain(start..).flatten().collect();
+                results.push(if children.is_empty() {
+                    None
+                } else if any {
+                    Some(Condition::Any(children))
+                } else {
+                    Some(Condition::All(children))
+                });
+            }
+        }
+    }
+    results.pop().ok_or_else(invalid)
 }
 
 /// A `has` condition on the relation field `relation` of `model_type`.
