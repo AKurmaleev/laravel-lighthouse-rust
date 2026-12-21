@@ -5,6 +5,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use async_graphql::dataloader::Loader;
+use indexmap::IndexMap;
 use serde_json::Value as Json;
 
 use super::plan::{Pivot, Relation};
@@ -112,18 +113,38 @@ pub(crate) struct BatchLoader {
     pub(crate) source: Arc<dyn DataSource>,
 }
 
-fn group_by_batch<K: Clone, B: ?Sized>(keys: &[K], batch_id: impl Fn(&K) -> (&str, Arc<B>)) -> Vec<(Arc<B>, Vec<K>)> {
-    let mut groups: Vec<(String, Arc<B>, Vec<K>)> = Vec::new();
+fn group_by_batch<'a, K: Clone, B: 'a>(
+    mut keys: &'a [K],
+    batch_of: impl Fn(&K) -> (&str, &B),
+) -> impl Iterator<Item = (&'a B, Vec<K>)> {
+    // Comparing a few query IDs is cheaper than hashing each long ID.
+    const LINEAR_LIMIT: usize = 32;
+    let mut linear: Vec<(&str, (&B, Vec<K>))> = Vec::new();
+    let mut indexed = IndexMap::new();
 
-    for key in keys {
-        let (id, batch) = batch_id(key);
-        match groups.iter_mut().find(|(existing, _, _)| existing == id) {
-            Some((_, _, members)) => members.push(key.clone()),
-            None => groups.push((id.to_owned(), batch, vec![key.clone()])),
+    while let Some((key, rest)) = keys.split_first() {
+        let (id, batch) = batch_of(key);
+        if let Some((_, (_, members))) = linear.iter_mut().find(|(existing, _)| *existing == id) {
+            members.push(key.clone());
+        } else if linear.len() < LINEAR_LIMIT {
+            linear.push((id, (batch, vec![key.clone()])));
+        } else {
+            indexed.extend(std::mem::take(&mut linear));
+            break;
         }
+        keys = rest;
     }
 
-    groups.into_iter().map(|(_, batch, members)| (batch, members)).collect()
+    // Hash each run once, even when a single query dominates a large batch.
+    for run in keys.chunk_by(|a, b| batch_of(a).0 == batch_of(b).0) {
+        let (id, batch) = batch_of(&run[0]);
+        let (_, members) = indexed
+            .entry(id)
+            .or_insert_with(|| (batch, Vec::with_capacity(run.len())));
+        members.extend_from_slice(run);
+    }
+
+    linear.into_iter().chain(indexed).map(|(_, group)| group)
 }
 
 /// Index links by the related key. A row may belong to several parents, or to one parent more than once.
@@ -238,7 +259,7 @@ impl Loader<RelationKey> for BatchLoader {
     async fn load(&self, keys: &[RelationKey]) -> Result<HashMap<RelationKey, Vec<Row>>, Error> {
         let mut out = HashMap::new();
 
-        for (batch, members) in group_by_batch(keys, |key| (key.batch.id.as_str(), Arc::clone(&key.batch))) {
+        for (batch, members) in group_by_batch(keys, |key| (key.batch.id.as_str(), key.batch.as_ref())) {
             let values: Vec<KeyValue> = members.iter().map(|key| key.value.clone()).collect();
             let mut rows = load_related(self.source.as_ref(), &batch.relation, &batch.query, &values).await?;
 
@@ -307,7 +328,7 @@ impl Loader<AggregateKey> for BatchLoader {
     async fn load(&self, keys: &[AggregateKey]) -> Result<HashMap<AggregateKey, Json>, Error> {
         let mut out = HashMap::new();
 
-        for (batch, members) in group_by_batch(keys, |key| (key.batch.id.as_str(), Arc::clone(&key.batch))) {
+        for (batch, members) in group_by_batch(keys, |key| (key.batch.id.as_str(), key.batch.as_ref())) {
             let values: Vec<Json> = members.iter().map(|key| key.value.to_json()).collect();
 
             if batch.relation.pivot.is_some() {
@@ -349,5 +370,46 @@ impl Loader<AggregateKey> for BatchLoader {
         }
 
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::group_by_batch;
+
+    #[test]
+    fn groups_interleaved_keys_in_first_seen_order_with_first_representatives() {
+        let keys = [("b", 0), ("a", 1), ("b", 2), ("c", 3), ("a", 4)];
+
+        let groups = group_by_batch(&keys, |key| (key.0, &key.1)).collect::<Vec<_>>();
+
+        assert_eq!(
+            groups,
+            vec![
+                (&0, vec![("b", 0), ("b", 2)]),
+                (&1, vec![("a", 1), ("a", 4)]),
+                (&3, vec![("c", 3)]),
+            ]
+        );
+
+        let empty: [(&str, usize); 0] = [];
+        assert!(group_by_batch(&empty, |key| (key.0, &key.1)).next().is_none());
+    }
+
+    #[test]
+    fn keeps_runs_and_later_matches_together_across_the_index_transition() {
+        let ids = (0..64).flat_map(|id| [id, id]).chain(0..64);
+        let keys: Vec<_> = ids.enumerate().map(|(i, id)| (id.to_string(), i)).collect();
+
+        let groups = group_by_batch(&keys, |key| (key.0.as_str(), &key.1)).collect::<Vec<_>>();
+
+        assert_eq!(groups.len(), 64);
+        for (i, (&first, members)) in groups.into_iter().enumerate() {
+            assert_eq!(first, 2 * i);
+            assert_eq!(
+                members,
+                [keys[first].clone(), keys[first + 1].clone(), keys[128 + i].clone()]
+            );
+        }
     }
 }

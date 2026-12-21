@@ -4,6 +4,13 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project follows
 [Semantic Versioning](https://semver.org/) (0.x releases may change the API between minor versions).
 
+## [Unreleased]
+
+### Changed
+
+- Relation and aggregate loaders now index batches with many distinct queries to avoid repeated scans
+  when grouping keys.
+
 ## [0.10.0] - 2026-12-21
 
 ### Added
