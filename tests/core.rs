@@ -1520,3 +1520,158 @@ async fn registered_where_operator_instance_and_handler_controls() {
     let response = run(&handled, s5a_operator_rows(), query).await;
     assert_eq!(response, json!({"data":{"users":[{"id":"2"}]}}));
 }
+
+#[tokio::test]
+async fn argument_builder_filters_native_queries_and_propagates_errors() {
+    let sdl = "
+        type Query {
+            users(term: String @matches): [User!] @all
+            user(term: String! @matches): User @find
+        }
+        type User { name: String! }
+    ";
+    let graphql = GraphQL::build(Lighthouse::new().schema_sdl(sdl).directive(
+        laravel_lighthouse::DirectiveExtension::argument_builder(
+            r#"directive @matches(column: String! = "name") on ARGUMENT_DEFINITION"#,
+            |info, query| {
+                Box::pin(async move {
+                    tokio::task::yield_now().await;
+                    assert_eq!(info.parent, "Query");
+                    assert_eq!(info.argument, "term");
+                    assert_eq!(&info.args["term"], info.value);
+                    assert!(info.context.user().is_none());
+                    if info.value.is_null() {
+                        return Err(laravel_lighthouse::Error::client("expected a name"));
+                    }
+                    query.filter(Condition::eq(
+                        info.directive.string("column").unwrap(),
+                        info.value.clone(),
+                    ));
+                    Ok(())
+                })
+            },
+        ),
+    ))
+    .unwrap();
+    let source = Memory::with("users", json!([{"name":"Ada"},{"name":"Lin"}]));
+    let request = r#"{
+        all: users { name }
+        one: users(term: "Ada") { name }
+        user(term: "Lin") { name }
+        bad: users(term: null) { name }
+    }"#;
+    let result = graphql.execute_json(request, Context::new(source)).await;
+    assert_eq!(
+        result["data"],
+        json!({
+            "all":[{"name":"Ada"},{"name":"Lin"}], "one":[{"name":"Ada"}], "user":{"name":"Lin"}, "bad":null
+        }),
+        "{result}"
+    );
+    assert_eq!(result["errors"].as_array().unwrap().len(), 1);
+    assert_eq!(result["errors"][0]["message"], "expected a name");
+}
+
+#[test]
+fn argument_builder_rejects_wrong_locations_and_non_query_resolvers() {
+    for (location, sdl) in [
+        ("FIELD_DEFINITION", "type Query { value: Int @filter }"),
+        ("ARGUMENT_DEFINITION", "type Query { value(id: ID @filter): Int }"),
+        (
+            "ARGUMENT_DEFINITION",
+            "type Query { value: Int } interface Node { value(id: ID @filter): Int }",
+        ),
+    ] {
+        let config =
+            Lighthouse::new()
+                .schema_sdl(sdl)
+                .directive(laravel_lighthouse::DirectiveExtension::argument_builder(
+                    format!("directive @filter on {location}"),
+                    |_, _| Box::pin(async { Ok(()) }),
+                ));
+        assert!(matches!(GraphQL::build(config), Err(SchemaError::Definition(message)) if message.contains("@filter")));
+    }
+}
+
+#[tokio::test]
+async fn argument_builders_compose_with_native_filters_before_pagination() {
+    let schema = "
+        type Query {
+            users(active: Boolean @eq, desc: Boolean = true @sort): [User!]! @paginate(defaultCount: 1)
+        }
+        type User { name: String! }
+    ";
+    let graph = GraphQL::build(Lighthouse::new().schema_sdl(schema).directive(
+        laravel_lighthouse::DirectiveExtension::argument_builder(
+            "directive @sort on ARGUMENT_DEFINITION",
+            |info, query| {
+                Box::pin(async move {
+                    assert_eq!(query.conditions.len(), 1);
+                    query.order_by("name", info.value.as_bool().unwrap());
+                    Ok(())
+                })
+            },
+        ),
+    ))
+    .unwrap();
+    let source = Memory::with(
+        "users",
+        json!([
+            {"name":"Ada","active":true}, {"name":"Lin","active":true}, {"name":"Zoe","active":false}
+        ]),
+    );
+    let response = graph
+        .execute_json(
+            "{ users(active: true) { data { name } paginatorInfo { total } } }",
+            Context::new(source),
+        )
+        .await;
+    assert_eq!(
+        response["data"]["users"],
+        json!({"data":[{"name":"Lin"}],"paginatorInfo":{"total":2}}),
+        "{response}"
+    );
+}
+
+#[tokio::test]
+async fn argument_builder_runs_after_builder_methods_and_before_where_conditions() {
+    let schema = r#"
+        type User { id: ID! }
+        type Query {
+            users(
+                where: _ @whereConditions(columns: ["name"])
+                team: Int @byTeam
+                active: Boolean @builder(method: "active")
+            ): [User!]! @all
+        }
+    "#;
+    let graph = GraphQL::build(
+        Lighthouse::new()
+            .schema_sdl(schema)
+            .builder_method("active", |query, value| {
+                query.filter(Condition::eq("active", value.clone()));
+            })
+            .directive(laravel_lighthouse::DirectiveExtension::argument_builder(
+                "directive @byTeam on ARGUMENT_DEFINITION",
+                |info, query| {
+                    Box::pin(async move {
+                        assert_eq!(query.conditions, [Condition::eq("active", true)]);
+                        query.filter(Condition::eq("team", info.value.clone()));
+                        Ok(())
+                    })
+                },
+            )),
+    )
+    .unwrap();
+    let source = Memory::with(
+        "users",
+        json!([
+            {"id": 1, "name": "Ada", "active": true, "team": 2},
+            {"id": 2, "name": "Lin", "active": true, "team": 2},
+            {"id": 3, "name": "Ada", "active": true, "team": 3},
+            {"id": 4, "name": "Ada", "active": false, "team": 2}
+        ]),
+    );
+    let query = r#"{ users(where: { column: NAME, value: "Ada" }, team: 2, active: true) { id } }"#;
+    assert_eq!(run(&graph, source, query).await, json!({"data":{"users":[{"id":"1"}]}}));
+}

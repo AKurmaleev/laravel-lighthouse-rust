@@ -212,6 +212,13 @@ pub(crate) struct EagerLoadSpec {
     pub(crate) scopes: Vec<String>,
 }
 
+#[derive(Clone)]
+pub(crate) struct ArgumentBinding {
+    pub(crate) name: String,
+    pub(crate) directive: Directive,
+    pub(crate) apply: crate::schema::extensions::ArgumentBuilder,
+}
+
 /// Everything a field needs at run time.
 #[derive(Clone)]
 pub(crate) struct FieldPlan {
@@ -219,6 +226,7 @@ pub(crate) struct FieldPlan {
     pub(crate) enhancement: bool,
     pub(crate) parent: String,
     pub(crate) field: FieldDef,
+    pub(crate) argument_builders: Vec<ArgumentBinding>,
     pub(crate) resolver: Resolver,
     /// The model that query and mutation resolvers work on.
     pub(crate) model: ModelRef,
@@ -919,7 +927,41 @@ pub(crate) fn plan_field(
         }
     }
 
-    if matches!(resolver, Resolver::Find | Resolver::First)
+    let mut argument_builders = Vec::new();
+    for arg in &field.args {
+        for directive in &arg.directives {
+            let Some(extension) = lighthouse.directive_map.get(&directive.name) else {
+                continue;
+            };
+            if let crate::schema::extensions::Behavior::ArgumentBuilder(apply) = &extension.behavior {
+                if !matches!(
+                    resolver,
+                    Resolver::All
+                        | Resolver::Find
+                        | Resolver::First
+                        | Resolver::Paginate(_)
+                        | Resolver::Count { .. }
+                        | Resolver::Aggregate { .. }
+                        | Resolver::Relation(..)
+                        | Resolver::MorphTo(_)
+                ) {
+                    return Err(error(
+                        ty,
+                        field,
+                        format!("@{} requires a native model read resolver.", directive.name),
+                    ));
+                }
+                argument_builders.push(ArgumentBinding {
+                    name: arg.name.clone(),
+                    directive: crate::schema::extensions::hydrate(document, directive.clone()),
+                    apply: apply.clone(),
+                });
+            }
+        }
+    }
+
+    if argument_builders.is_empty()
+        && matches!(resolver, Resolver::Find | Resolver::First)
         && !has_builder_args(document, &field.args)
         && field_conditions.is_empty()
         && scopes.is_empty()
@@ -1119,6 +1161,7 @@ pub(crate) fn plan_field(
     }
 
     Ok(FieldPlan {
+        argument_builders,
         #[cfg(feature = "laravel")]
         enhancement: false,
         middleware,

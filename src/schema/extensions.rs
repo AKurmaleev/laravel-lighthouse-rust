@@ -79,14 +79,56 @@ pub(crate) type DirectiveMiddleware =
 pub(crate) type DirectiveResolver =
     Arc<dyn Fn(Arc<Directive>, ResolveInfo) -> BoxFuture<'static, Result<Json>> + Send + Sync>;
 
+/// Inputs to a custom argument builder for one native model query.
+#[non_exhaustive]
+pub struct ArgumentBuilderInfo<'a> {
+    /// Annotation with directive defaults applied.
+    pub directive: &'a Directive,
+    /// Parent GraphQL type.
+    pub parent: &'a str,
+    /// Field being resolved.
+    pub field: &'a str,
+    /// Argument name as declared in the schema.
+    pub argument: &'a str,
+    /// Prepared argument value, before renaming or spreading.
+    pub value: &'a Json,
+    /// Final resolver arguments.
+    pub args: &'a crate::Row,
+    /// Request context for this query.
+    pub context: &'a crate::Context,
+}
+
+pub(crate) type ArgumentBuilder = Arc<
+    dyn for<'a> Fn(ArgumentBuilderInfo<'a>, &'a mut crate::query::QuerySpec) -> BoxFuture<'a, Result<()>> + Send + Sync,
+>;
+
 #[derive(Clone)]
 pub(crate) enum Behavior {
+    ArgumentBuilder(ArgumentBuilder),
     Metadata,
     Middleware(DirectiveMiddleware),
     Resolver(DirectiveResolver),
 }
 
 impl DirectiveExtension {
+    /// Modify a native model read query for a supplied argument, including explicit null.
+    ///
+    /// Runs after registered builder methods, once per query construction (including
+    /// query-based authorization). Returning an error aborts that query.
+    pub fn argument_builder<F>(definition: impl Into<String>, builder: F) -> Self
+    where
+        F: for<'a> Fn(ArgumentBuilderInfo<'a>, &'a mut crate::query::QuerySpec) -> BoxFuture<'a, Result<()>>
+            + Send
+            + Sync
+            + 'static,
+    {
+        Self {
+            definition: definition.into(),
+            behavior: Behavior::ArgumentBuilder(Arc::new(builder)),
+            override_builtin: false,
+        }
+    }
+
     /// Explicitly admit declarative-only type-system annotations, without a runtime callback.
     pub fn metadata(definition: impl Into<String>) -> Self {
         Self {
@@ -127,7 +169,7 @@ impl DirectiveExtension {
                     middleware(Arc::clone(&directive), info, next)
                 }))
             }
-            Behavior::Resolver(_) | Behavior::Metadata => None,
+            Behavior::Resolver(_) | Behavior::Metadata | Behavior::ArgumentBuilder(_) => None,
         }
     }
     /// Resolve annotated fields. A field may have only one resolver directive.
@@ -152,7 +194,7 @@ impl DirectiveExtension {
                 let directive = Arc::clone(directive);
                 Some(Arc::new(move |info| resolver(Arc::clone(&directive), info)))
             }
-            Behavior::Middleware(_) | Behavior::Metadata => None,
+            Behavior::Middleware(_) | Behavior::Metadata | Behavior::ArgumentBuilder(_) => None,
         }
     }
 }
@@ -247,6 +289,14 @@ fn validate_locations(
             "Metadata @{name} supports only retained type-system locations."
         )));
     }
+    if matches!(behavior, Behavior::ArgumentBuilder(_)) {
+        if definition.locations.as_slice() != [L::ArgumentDefinition] {
+            return Err(SchemaError::definition(format!(
+                "Argument builder @{name} requires ARGUMENT_DEFINITION."
+            )));
+        }
+        return Ok(());
+    }
     if !matches!(behavior, Behavior::Metadata)
         && definition
             .locations
@@ -271,6 +321,18 @@ pub(crate) fn validate(document: &Document, lighthouse: &Lighthouse) -> std::res
         .filter(|ty| matches!(ty.kind, super::Kind::Interface { .. }))
     {
         for field in ty.fields() {
+            for directive in field.args.iter().flat_map(|arg| &arg.directives) {
+                if lighthouse
+                    .directive_map
+                    .get(&directive.name)
+                    .is_some_and(|ext| matches!(ext.behavior, Behavior::ArgumentBuilder(_)))
+                {
+                    return Err(SchemaError::definition(format!(
+                        "Argument builder @{} is not supported on interface field [{}.{}].",
+                        directive.name, ty.name, field.name
+                    )));
+                }
+            }
             for directive in &field.directives {
                 if lighthouse.directive_map.get(&directive.name).is_some_and(|extension| {
                     matches!(extension.behavior, Behavior::Resolver(_) | Behavior::Middleware(_))
