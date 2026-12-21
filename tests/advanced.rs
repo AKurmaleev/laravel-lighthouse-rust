@@ -865,6 +865,81 @@ async fn relay_nodes_and_global_ids() {
 }
 
 #[laravel::test]
+async fn string_model_keys_stay_text_in_id_lookups() {
+    use laravel::model::model;
+    use laravel_lighthouse::{Lighthouse, LighthouseServiceProvider};
+
+    #[model(table = "products")]
+    struct Product {
+        id: String,
+        name: String,
+    }
+
+    let schema = Lighthouse::new().schema_sdl(
+        r#"
+        type Query {
+            products: [Product!]! @all @orderBy(column: "name")
+            direct(id: ID! @eq): Product @find
+            qualified(id: ID! @eq(key: "products.id")): Product @find
+            decoded(id: ID! @globalId(decode: ID) @eq): Product @find
+            selected(ids: [ID!]! @in(key: "products.id")): [Product!]! @all
+        }
+        type Mutation { rename(id: ID! @globalId(decode: ID), name: String!): Product! @update }
+        type Product @node { id: ID! @globalId, name: String! }
+        "#,
+    );
+    let provider = LighthouseServiceProvider::new(schema).model::<Product>();
+    let app = common::app_from(common::configure_with(provider)).await;
+    app.scope(async || {
+        let connection = laravel::db::default_connection().unwrap();
+        // No SQLite affinity, so a numeric binding cannot silently match a text key.
+        for sql in [
+            "CREATE TABLE products (id PRIMARY KEY, name TEXT NOT NULL)",
+            "INSERT INTO products VALUES ('007', 'Notebook'), ('7', 'Pencil')",
+        ] {
+            connection.query(sql).statement().await.unwrap();
+        }
+    })
+    .await;
+
+    let list = app.graphql("{ products { id name } }").await;
+    list.assert_graphql_ok();
+    let products = &list.json()["data"]["products"];
+    assert_eq!(products[0]["name"], "Notebook");
+    assert_eq!(products[1]["name"], "Pencil");
+    assert_ne!(products[0]["id"], products[1]["id"]);
+    for (index, key) in ["007", "7"].into_iter().enumerate() {
+        let product = &products[index];
+        app.graphql_with(
+            r#"query ($key: ID!, $id: ID!) {
+                direct(id: $key) { id name }
+                qualified(id: $key) { id name }
+                decoded(id: $id) { id name }
+                node(id: $id) { id ... on Product { name } }
+                selected(ids: [$key]) { id name }
+            }"#,
+            json!({ "key": key, "id": product["id"] }),
+        )
+        .await
+        .assert_graphql_ok()
+        .assert_json_path(
+            "data",
+            json!({ "direct": product, "qualified": product, "decoded": product, "node": product, "selected": [product] }),
+        );
+    }
+
+    app.graphql_with(
+        r#"mutation ($id: ID!) { rename(id: $id, name: "Pen") { id name } }"#,
+        json!({ "id": products[1]["id"] }),
+    )
+    .await
+    .assert_graphql_ok()
+    .assert_json_path("data.rename", json!({ "id": products[1]["id"], "name": "Pen" }));
+    app.assert_database_has("products", json!({ "id": "007", "name": "Notebook" }))
+        .await;
+}
+
+#[laravel::test]
 async fn interfaces_and_unions_with_type_resolvers() {
     let app = common::app().await;
 

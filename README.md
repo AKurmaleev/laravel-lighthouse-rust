@@ -605,7 +605,10 @@ fn filtered<M: Model>(info: &ResolveInfo, query: Builder<M>) -> Result<Builder<M
 
 `@cache`, `@cacheKey` and `@clearCache` use the application cache; `@cacheControl` sets the `Cache-Control`
 header. `@node` adds the Relay `Node` interface and `Query.node(id:)`, and `@globalId` encodes and decodes
-`base64("Type:id")` IDs. Uploads follow the GraphQL multipart request specification: declare
+`base64("Type:id")` IDs. Keys such as `007` keep their exact spelling. The Laravel adapter recognizes
+`String` keys on registered models and character or text keys on tables it inspects.
+
+Uploads follow the GraphQL multipart request specification: declare
 `scalar Upload @scalar(class: "...\\Upload")` and store files with `@upload(disk: "local", path: "avatars")`.
 
 ## Differences from Lighthouse

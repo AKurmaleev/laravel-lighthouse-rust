@@ -6,10 +6,11 @@ pub(super) use writes::ModelWrites;
 
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ::laravel::db::{self, Builder, Decode, FromRow, Values, col};
+use ::laravel::model::Model;
 use ::laravel::validation::{DatabaseRules, Rule, Rules, ValidationError};
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value as Json};
@@ -17,6 +18,7 @@ use serde_json::{Map, Value as Json};
 use crate::datasource::{DataSource, Mutation, MutationOutput, Row};
 use crate::error::{Error, Result};
 use crate::query::{Aggregate, Condition, DatePart, Operator, QuerySpec, TextPosition, Trashed};
+use crate::registry::ModelInfo;
 use crate::rules::{FieldRules, RuleSpec, ValueKind};
 
 /// A row decoded without a struct: every column becomes a JSON value.
@@ -99,14 +101,30 @@ fn bind(value: &Json) -> db::Value<'static> {
     }
 }
 
-fn binds(values: &[Json]) -> Vec<db::Value<'static>> {
-    values.iter().map(bind).collect()
+pub(super) fn model_text_key<M: Model>() -> Option<&'static str> {
+    use std::any::TypeId;
+
+    (TypeId::of::<M::Key>() == TypeId::of::<String>()).then(|| M::META.key.name())
+}
+
+fn is_text_column(sql_type: &str) -> bool {
+    let name = sql_type.split('(').next().unwrap_or_default().trim();
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "char" | "character" | "varchar" | "character varying" | "text" | "tinytext" | "mediumtext" | "longtext"
+    )
+}
+
+// MySQL compares a text column numerically when bound to an integer, making `7` match `007` too.
+fn text_key_value(column: &str, value: &Json, text_keys: &[String]) -> Option<String> {
+    ((value.is_i64() || value.is_u64()) && text_keys.iter().any(|key| key == column)).then(|| value.to_string())
 }
 
 /// What the data source knows about a table.
 #[derive(Clone, Default)]
 pub(crate) struct TableInfo {
     pub(super) writes: Option<ModelWrites>,
+    pub(super) text_keys: Arc<[String]>,
     pub(crate) created_at: Option<String>,
     pub(crate) updated_at: Option<String>,
     pub(crate) deleted_at: Option<String>,
@@ -140,7 +158,20 @@ fn zero_satisfies(operator: Operator, amount: i64) -> bool {
     }
 }
 
-fn to_condition(condition: &Condition, tables: &Tables) -> db::Condition {
+fn to_condition(condition: &Condition, tables: &Tables, table: &str, text_keys: &[String]) -> db::Condition {
+    let bind_lookup = |column: &str, value: &Json| {
+        if !text_keys.is_empty() {
+            let key = column
+                .strip_prefix(table)
+                .and_then(|name| name.strip_prefix('.'))
+                .unwrap_or(column);
+            if let Some(text) = text_key_value(key, value, text_keys) {
+                return db::Value::Text(Some(Cow::Owned(text)));
+            }
+        }
+        bind(value)
+    };
+
     match condition {
         Condition::Compare {
             column,
@@ -161,14 +192,21 @@ fn to_condition(condition: &Condition, tables: &Tables) -> db::Condition {
             match (operator, value) {
                 (Operator::Eq, Json::Null) => expr.is_null(),
                 (Operator::Ne, Json::Null) => expr.is_not_null(),
+                (Operator::Eq | Operator::Ne, value) if part.is_none() => {
+                    compare(expr, *operator, bind_lookup(column, value))
+                }
                 (operator, value) => compare(expr, *operator, bind(value)),
             }
         }
         Condition::In { column, values, negate } => {
+            let values = values
+                .iter()
+                .map(|value| bind_lookup(column, value))
+                .collect::<Vec<_>>();
             if *negate {
-                col(column).is_not_in(binds(values))
+                col(column).is_not_in(values)
             } else {
-                col(column).is_in(binds(values))
+                col(column).is_in(values)
             }
         }
         Condition::Between {
@@ -235,16 +273,16 @@ fn to_condition(condition: &Condition, tables: &Tables) -> db::Condition {
         Condition::All(conditions) => db::all(
             conditions
                 .iter()
-                .map(|item| to_condition(item, tables))
+                .map(|item| to_condition(item, tables, table, text_keys))
                 .collect::<Vec<_>>(),
         ),
         Condition::Any(conditions) => db::any(
             conditions
                 .iter()
-                .map(|item| to_condition(item, tables))
+                .map(|item| to_condition(item, tables, table, text_keys))
                 .collect::<Vec<_>>(),
         ),
-        Condition::Not(inner) => !to_condition(inner, tables),
+        Condition::Not(inner) => !to_condition(inner, tables, table, text_keys),
     }
 }
 
@@ -252,7 +290,8 @@ fn to_condition(condition: &Condition, tables: &Tables) -> db::Condition {
 fn builder(spec: &QuerySpec, tables: &Tables, with_order: bool) -> Builder {
     let mut query = db::table(spec.table.as_str());
 
-    if let Some(deleted_at) = tables.get(&spec.table).and_then(|info| info.deleted_at.as_deref()) {
+    let info = tables.get(&spec.table);
+    if let Some(deleted_at) = info.and_then(|info| info.deleted_at.as_deref()) {
         query = match spec.trashed {
             Trashed::Without => query.filter(col(deleted_at).is_null()),
             Trashed::Only => query.filter(col(deleted_at).is_not_null()),
@@ -260,8 +299,9 @@ fn builder(spec: &QuerySpec, tables: &Tables, with_order: bool) -> Builder {
         };
     }
 
+    let text_keys = info.map_or(&[][..], |info| info.text_keys.as_ref());
     for item in &spec.conditions {
-        query = query.filter(to_condition(item, tables));
+        query = query.filter(to_condition(item, tables, &spec.table, text_keys));
     }
 
     if with_order {
@@ -287,14 +327,15 @@ fn builder(spec: &QuerySpec, tables: &Tables, with_order: bool) -> Builder {
 }
 
 /// Append already-validated flat predicates without replacing caller query state.
-pub(super) fn append_filters<M>(mut query: Builder<M>, spec: &QuerySpec) -> Builder<M> {
+pub(super) fn append_filters<M: Model>(mut query: Builder<M>, spec: &QuerySpec) -> Builder<M> {
     let tables = Tables::new();
+    let text_key = model_text_key::<M>().map(str::to_owned);
     for condition in &spec.conditions {
         let mut qualified = condition.clone();
         if let Condition::Compare { column, .. } = &mut qualified {
             *column = format!("{}.{}", spec.table, column);
         }
-        query = query.filter(to_condition(&qualified, &tables));
+        query = query.filter(to_condition(&qualified, &tables, &spec.table, text_key.as_slice()));
     }
     query
 }
@@ -322,14 +363,16 @@ fn tables_of(spec: &QuerySpec, out: &mut Vec<String>) {
 /// The data source behind the `/graphql` route.
 pub(crate) struct LaravelSource {
     known: Tables,
+    custom_keys: Vec<ModelInfo>,
     discovered: Mutex<Tables>,
     transactional: bool,
 }
 
 impl LaravelSource {
-    pub(crate) fn new(known: Tables, transactional: bool) -> Self {
+    pub(crate) fn new(known: Tables, custom_keys: Vec<ModelInfo>, transactional: bool) -> Self {
         Self {
             known,
+            custom_keys,
             discovered: Mutex::new(HashMap::new()),
             transactional,
         }
@@ -360,6 +403,18 @@ impl LaravelSource {
         };
         let found = TableInfo {
             writes: None,
+            text_keys: columns
+                .iter()
+                .filter(|column| {
+                    column.name == "id"
+                        || self
+                            .custom_keys
+                            .iter()
+                            .any(|model| model.table == table && model.key == column.name)
+                })
+                .filter(|column| is_text_column(&column.type_name))
+                .map(|column| column.name.clone())
+                .collect(),
             created_at: has("created_at"),
             updated_at: has("updated_at"),
             deleted_at: has("deleted_at"),
@@ -453,6 +508,23 @@ async fn update(table: &str, key: &str, id: &Json, mut row: Row, info: &TableInf
     }
 
     find(table, key, id).await
+}
+
+// Writes that take a primary key directly skip the QuerySpec condition builder.
+fn prepare_mutation_key(mutation: &mut Mutation, tables: &Tables) {
+    let (table, key, id) = match mutation {
+        Mutation::Update { table, key, id, .. } => (table, key, id),
+        Mutation::Create { table, key, values } | Mutation::Upsert { table, key, values, .. } => {
+            let Some(id) = values.get_mut(key.as_str()) else { return };
+            (table, key, id)
+        }
+        _ => return,
+    };
+    if let Some(info) = tables.get(table.as_str())
+        && let Some(text) = text_key_value(key, id, &info.text_keys)
+    {
+        *id = Json::String(text);
+    }
 }
 
 async fn run(mutation: &Mutation, tables: &Tables) -> ::laravel::Result<MutationOutput> {
@@ -641,18 +713,18 @@ impl DataSource for LaravelSource {
                 });
             }
             let tables = self.tables(&specs.iter().collect::<Vec<_>>()).await;
-
+            let transactional = self.transactional && mutations.len() > 1;
             let tables = &tables;
-            let mutations = &mutations;
             let work = async move || {
                 let mut outputs = Vec::with_capacity(mutations.len());
-                for mutation in mutations {
-                    outputs.push(run(mutation, tables).await?);
+                for mut mutation in mutations {
+                    prepare_mutation_key(&mut mutation, tables);
+                    outputs.push(run(&mutation, tables).await?);
                 }
                 Ok::<_, ::laravel::Error>(outputs)
             };
 
-            if self.transactional && mutations.len() > 1 {
+            if transactional {
                 db::transaction(async |_| work().await).await.map_err(internal)
             } else {
                 work().await.map_err(internal)

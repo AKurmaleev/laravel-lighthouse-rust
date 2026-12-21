@@ -19,11 +19,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
-- `node` and `@globalId` preserve text keys such as `007` when decoding Relay IDs.
 - `@with` and `@withCount` validate and apply each declaration's scopes to the related model before field
   resolution, including methods that return scalars.
 - Fail the GraphQL field on unsupported `@validator` callback rules or missing required rule parameters instead
   of silently dropping validation.
+- `node` and `@globalId` preserve text keys such as `007` when decoding Relay IDs. The Laravel adapter binds
+  integer-looking IDs as text for known string keys so that `7` and `007` select distinct rows on MySQL.
 
 ## [0.9.0] - 2026-12-19
 
