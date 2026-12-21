@@ -820,6 +820,57 @@ async fn nested_has_many_and_belongs_to_many_updates() {
 }
 
 #[laravel::test]
+async fn nested_upsert_uses_identifying_columns_from_arguments_and_spread_fields() {
+    use laravel_lighthouse::{Lighthouse, LighthouseServiceProvider};
+
+    let schema = Lighthouse::new().schema_sdl(
+        r#"
+        type Query { user(id: ID! @eq): User @find }
+        type Mutation {
+            editPost(id: ID!, writer: AuthorInput! @upsert(relation: "author", identifyingColumns: ["email"])): Post! @update
+            editUser(input: UserInput! @spread): User! @update
+        }
+        input AuthorInput { email: String!, name: String! }
+        input PostInput { title: String!, votes: Int!, body: String! }
+        input RoleInput { name: String! }
+        input UserInput {
+            id: ID!
+            posts: [PostInput!]! @upsert(identifyingColumns: ["title", "votes"])
+            roles: [RoleInput!]! @upsert(identifyingColumns: ["name"])
+        }
+        type User { id: ID!, name: String!, posts: [Post!]! @hasMany, roles: [Role!]! @belongsToMany }
+        type Post { id: ID!, author: User! @belongsTo(relation: "user") }
+        type Role { id: ID! }
+        "#,
+    );
+    let app = common::app_from(common::configure_with(LighthouseServiceProvider::new(schema))).await;
+
+    app.graphql(
+        r#"mutation { editPost(id: 1, writer: { email: "taylor@example.com", name: "Updated" }) { author { id name } } }"#,
+    )
+    .await
+    .assert_graphql_ok()
+    .assert_json_path("data.editPost.author", json!({ "id": "1", "name": "Updated" }));
+
+    app.graphql(
+        r#"mutation { editUser(input: {
+            id: 2, posts: [{ title: "GraphQL 101", votes: 20, body: "Revised" }], roles: [{ name: "editor" }]
+        }) { id } }"#,
+    )
+    .await
+    .assert_graphql_ok();
+
+    app.assert_database_count("users", 3).await;
+    app.assert_database_count("posts", 4).await;
+    app.assert_database_has("posts", json!({ "id": 3, "user_id": 2, "body": "Revised" }))
+        .await;
+    app.assert_database_count("roles", 2).await;
+    app.assert_database_count("role_user", 4).await;
+    app.assert_database_has("role_user", json!({ "user_id": 2, "role_id": 1 }))
+        .await;
+}
+
+#[laravel::test]
 async fn nest_groups_arg_resolvers() {
     let app = common::app().await;
 

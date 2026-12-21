@@ -21,6 +21,7 @@ pub(crate) struct NestedOp {
     /// The input type that holds the operations (implicit form), or the type of the single operation's value.
     input_type: String,
     explicit: bool,
+    identifying_columns: Vec<String>,
 }
 
 const ARG_RESOLVERS: [&str; 4] = ["create", "update", "upsert", "delete"];
@@ -86,6 +87,7 @@ pub(crate) fn split(
                 ops: single,
                 input_type: def.ty.base().to_owned(),
                 explicit: true,
+                identifying_columns: directive.strings("identifyingColumns").unwrap_or_default(),
             });
             continue;
         }
@@ -97,6 +99,7 @@ pub(crate) fn split(
                     ops: row,
                     input_type: def.ty.base().to_owned(),
                     explicit: false,
+                    identifying_columns: Vec::new(),
                 });
             }
             continue;
@@ -128,10 +131,10 @@ fn op_fields(shared: &Shared, op: &NestedOp, name: &str) -> Vec<InputValueDef> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Write {
+enum Write<'a> {
     Create,
     Update,
-    Upsert,
+    Upsert(&'a [String]),
 }
 
 fn one(outputs: Vec<MutationOutput>) -> Option<Row> {
@@ -157,7 +160,7 @@ async fn write(
     type_name: &str,
     defs: &[InputValueDef],
     input: Json,
-    mode: Write,
+    mode: Write<'_>,
     link: &Row,
 ) -> Result<Row> {
     let Json::Object(input) = input else {
@@ -176,10 +179,10 @@ async fn write(
             key: model.key.clone(),
             values: attributes,
         },
-        Write::Upsert => Mutation::Upsert {
+        Write::Upsert(identifying) => Mutation::Upsert {
             table: model.table.clone(),
             key: model.key.clone(),
-            identifying: Vec::new(),
+            identifying: identifying.to_vec(),
             values: attributes,
         },
         Write::Update => {
@@ -288,7 +291,7 @@ pub(crate) async fn apply_before(
                     let mode = match operation.as_str() {
                         "create" => Write::Create,
                         "update" => Write::Update,
-                        _ => Write::Upsert,
+                        _ => Write::Upsert(&op.identifying_columns),
                     };
                     let row = write(
                         shared,
@@ -377,7 +380,7 @@ pub(crate) async fn apply_after(
                             let mode = if operation == "create" {
                                 Write::Create
                             } else {
-                                Write::Upsert
+                                Write::Upsert(&op.identifying_columns)
                             };
                             for item in items(value) {
                                 write(shared, context, &relation.related_type, &defs, item, mode, &link).await?;
@@ -462,7 +465,7 @@ pub(crate) async fn apply_after(
                             let mode = if operation == "create" {
                                 Write::Create
                             } else {
-                                Write::Upsert
+                                Write::Upsert(&op.identifying_columns)
                             };
                             for item in items(value) {
                                 let row =
