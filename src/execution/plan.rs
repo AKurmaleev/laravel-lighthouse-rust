@@ -1,5 +1,6 @@
 //! Planning each field once, when the schema is built: which resolver runs, against which model, guarded how.
 
+use async_graphql::Value;
 use serde_json::Value as Json;
 
 use super::args::{has_builder_args, like_condition, parse_rules, where_condition};
@@ -993,6 +994,24 @@ pub(crate) fn plan_field(
                     ),
                 )
             })??;
+        if let Some(value) = directive.args.get("scopes")
+            && !match value {
+                Value::Null | Value::String(_) | Value::Enum(_) => true,
+                Value::List(values) => values
+                    .iter()
+                    .all(|value| matches!(value, Value::String(_) | Value::Enum(_))),
+                _ => false,
+            }
+        {
+            return Err(error(
+                ty,
+                field,
+                format!(
+                    "@{} scopes must be a string or a list of non-null strings.",
+                    directive.name
+                ),
+            ));
+        }
         let scopes = directive.strings("scopes").unwrap_or_default();
         for scope in &scopes {
             if !lighthouse

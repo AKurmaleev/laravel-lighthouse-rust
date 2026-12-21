@@ -19,6 +19,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Reject malformed `scopes` literals on `@with` and `@withCount` at schema build instead of silently dropping them.
 - `@with` and `@withCount` validate and apply each declaration's scopes to the related model before field
   resolution, including methods that return scalars.
 - Fail the GraphQL field on unsupported `@validator` callback rules or missing required rule parameters instead

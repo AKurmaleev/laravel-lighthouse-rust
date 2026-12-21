@@ -658,6 +658,82 @@ async fn where_conditions_validates_handlers_after_ast_changes() {
 }
 
 #[test]
+fn with_rejects_mixed_scope_literals_at_schema_build() {
+    let lighthouse = Lighthouse::new()
+        .schema_sdl(
+            r#"type Query { user: User @first }
+            type User {
+                posts: [Post!]! @hasMany
+                loaded: [Post!]! @with(relation: "posts", scopes: ["visible", 123]) @method(name: "loaded")
+            }
+            type Post { id: ID! }"#,
+        )
+        .scope("Post", "visible", |_, _| {})
+        .method("User", "loaded", |_, _| Ok(Value::Null));
+
+    match GraphQL::build(lighthouse) {
+        Err(SchemaError::Definition(message)) => {
+            assert!(message.contains("[User.loaded]"), "{message}");
+            assert!(message.contains("@with") && message.contains("scopes"), "{message}");
+        }
+        other => panic!("mixed scope literals must fail schema definition, got {other:?}"),
+    }
+}
+
+#[test]
+fn with_count_rejects_mixed_scope_literals_at_schema_build() {
+    let lighthouse = Lighthouse::new()
+        .schema_sdl(
+            r#"type Query { user: User @first }
+            type User {
+                posts: [Post!]! @hasMany
+                loaded: Int! @withCount(relation: "posts", scopes: ["visible", 123]) @method(name: "loaded")
+            }
+            type Post { id: ID! }"#,
+        )
+        .scope("Post", "visible", |_, _| {})
+        .method("User", "loaded", |_, _| Ok(Value::Null));
+
+    match GraphQL::build(lighthouse) {
+        Err(SchemaError::Definition(message)) => {
+            assert!(message.contains("[User.loaded]"), "{message}");
+            assert!(
+                message.contains("@withCount") && message.contains("scopes"),
+                "{message}"
+            );
+        }
+        other => panic!("mixed scope literals must fail schema definition, got {other:?}"),
+    }
+}
+
+#[test]
+fn eager_scopes_preserve_nullable_and_legacy_string_forms() {
+    for directive in ["with", "withCount"] {
+        for argument in [
+            "",
+            ", scopes: null",
+            ", scopes: []",
+            r#", scopes: "visible""#,
+            ", scopes: visible",
+            r#", scopes: ["visible", visible]"#,
+        ] {
+            let lighthouse = Lighthouse::new()
+                .schema_sdl(format!(
+                    r#"type Query {{ user: User @first }}
+                    type User {{
+                        posts: [Post!]! @hasMany
+                        loaded: Int @{directive}(relation: "posts"{argument}) @method(name: "loaded")
+                    }}
+                    type Post {{ id: ID! }}"#,
+                ))
+                .scope("Post", "visible", |_, _| {})
+                .method("User", "loaded", |_, _| Ok(Value::Null));
+            assert!(GraphQL::build(lighthouse).is_ok(), "@{directive}{argument}");
+        }
+    }
+}
+
+#[test]
 fn eager_scopes_reject_registration_on_the_method_return_type() {
     for (directive, result, wrong_model) in [("with", "[ID!]!", "ID"), ("withCount", "Int!", "Int")] {
         let lighthouse = Lighthouse::new()

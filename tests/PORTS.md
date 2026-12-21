@@ -162,6 +162,17 @@ PHP sources/tests were consulted, not executed or copied.
 - `core.rs::eager_missing_keys_skip_reads_and_source_errors_stop_methods`: missing-key read avoidance,
   source-error propagation before the method and unchanged native error completion/debug behavior.
 
+Admission controls use the same public `GraphQL::build` seam:
+
+- `core.rs::with_rejects_mixed_scope_literals_at_schema_build` and
+  `with_count_rejects_mixed_scope_literals_at_schema_build` require a contextual definition error for mixed scopes.
+- `core.rs::eager_scopes_preserve_nullable_and_legacy_string_forms` preserves omission, explicit null, empty lists,
+  singleton strings and legacy enum names for both directives.
+
+The pinned directive definitions declare nullable `scopes: [String!]`. Native build-time rejection and legacy enum
+acceptance are Rust compatibility decisions, not executed PHP validation/error-timing parity. The shared directive
+string parser and eager-loading execution are unchanged by these admission controls.
+
 Rust retains same-parent public relation-field lookup and native `Null` scope payloads, not PHP's full argument
 builder decorator or dotted relation paths. Counts still load related rows; no SQL-count, batching/query-count,
 concurrent-request or full PHP parity claim. See [NOTICE](../NOTICE) for provenance.
