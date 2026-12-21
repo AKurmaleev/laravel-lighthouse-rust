@@ -8,6 +8,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `DirectiveExtension::argument_builder` lets asynchronous argument directives filter and sort native model
+  reads using the prepared value, request context and mutable query.
 - `@paginate(resolver:)` calls a registered resolver returning ready pagination JSON. The callback owns scoped
   data and metadata; native limits and zero-size normalization apply without automatic query enhancement.
 - `@whereNull` and `@whereNotNull` accept a fixed `value` on model query fields.
@@ -21,6 +23,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- When a nullable list field fails, return `None` to the dynamic engine so clients receive the original
+  error without a second type error caused by a scalar `NULL`.
 - Invalid pagination types such as `type: true` now fail at schema build time instead of being ignored.
 - Paginated `@belongsToMany` relations now preserve pivot attributes and count duplicate links correctly. Pivot loading also avoids repeated scans of pivot rows. ([#26](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/26))
 - Run registered field `@validator` callbacks on attribute-resolved fields before returning their values.

@@ -1632,3 +1632,46 @@ async fn argument_builders_compose_with_native_filters_before_pagination() {
         "{response}"
     );
 }
+
+#[tokio::test]
+async fn argument_builder_runs_after_builder_methods_and_before_where_conditions() {
+    let schema = r#"
+        type User { id: ID! }
+        type Query {
+            users(
+                where: _ @whereConditions(columns: ["name"])
+                team: Int @byTeam
+                active: Boolean @builder(method: "active")
+            ): [User!]! @all
+        }
+    "#;
+    let graph = GraphQL::build(
+        Lighthouse::new()
+            .schema_sdl(schema)
+            .builder_method("active", |query, value| {
+                query.filter(Condition::eq("active", value.clone()));
+            })
+            .directive(laravel_lighthouse::DirectiveExtension::argument_builder(
+                "directive @byTeam on ARGUMENT_DEFINITION",
+                |info, query| {
+                    Box::pin(async move {
+                        assert_eq!(query.conditions, [Condition::eq("active", true)]);
+                        query.filter(Condition::eq("team", info.value.clone()));
+                        Ok(())
+                    })
+                },
+            )),
+    )
+    .unwrap();
+    let source = Memory::with(
+        "users",
+        json!([
+            {"id": 1, "name": "Ada", "active": true, "team": 2},
+            {"id": 2, "name": "Lin", "active": true, "team": 2},
+            {"id": 3, "name": "Ada", "active": true, "team": 3},
+            {"id": 4, "name": "Ada", "active": false, "team": 2}
+        ]),
+    );
+    let query = r#"{ users(where: { column: NAME, value: "Ada" }, team: 2, active: true) { id } }"#;
+    assert_eq!(run(&graph, source, query).await, json!({"data":{"users":[{"id":"1"}]}}));
+}

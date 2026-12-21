@@ -393,9 +393,14 @@ let lighthouse = Lighthouse::new().directive(DirectiveExtension::argument_builde
 ));
 ```
 
-Callbacks run in schema argument and directive order after native builder methods and before
-`@whereConditions`. Each query construction can invoke them, including a separate `@can(query: true)`
-check. Avoid side effects. Returning an error stops the query before it reaches the data source.
+Callbacks run in schema argument and directive order each time Lighthouse constructs a query. On a
+relation field this means once per parent row, even when the data source batches relation loads.
+A separate `@can(query: true)` check can also invoke the callback. Avoid per-row I/O and side effects.
+Returning an error stops the query before it reaches the data source.
+
+Argument builders are trusted code. They receive `&mut QuerySpec` and can remove filters already applied
+by `@eq`, `@whereKey` or `@whereAuth`. Preserve existing conditions when adding filters to avoid exposing
+rows that earlier directives excluded.
 
 ### Middleware order
 
@@ -404,6 +409,9 @@ global middleware runs in registration order, followed by directive middleware i
 in reverse. `next` holds the rest of the work: built-in resolution, the `@cache` lookup, mutation transactions,
 `@can(resolved: true)`, result transforms and events. A middleware calls `next.run(info)` once, or returns
 without calling it to short-circuit the field.
+
+During query construction, argument builders run after `@builder` methods and before `@whereConditions`,
+global scopes and the soft-delete scope.
 
 `info.args` holds the processed arguments and must not change: passing changed arguments to `next` returns the
 error `Field middleware cannot change processed arguments.` `info.parent_type()` and `info.field_name()` are

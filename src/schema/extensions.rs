@@ -80,6 +80,7 @@ pub(crate) type DirectiveResolver =
     Arc<dyn Fn(Arc<Directive>, ResolveInfo) -> BoxFuture<'static, Result<Json>> + Send + Sync>;
 
 /// Inputs to a custom argument builder for one native model query.
+#[non_exhaustive]
 pub struct ArgumentBuilderInfo<'a> {
     /// Annotation with directive defaults applied.
     pub directive: &'a Directive,
