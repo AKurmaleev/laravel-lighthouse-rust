@@ -15,11 +15,14 @@ use std::sync::{
 async fn enhancement_escaped_and_cloned_info_keeps_original_inputs_after_callback() {
     let saved = Arc::new(std::sync::Mutex::new(Vec::new()));
     let captured = Arc::clone(&saved);
+    let scope_calls = Arc::new(AtomicUsize::new(0));
+    let applied = Arc::clone(&scope_calls);
     let lighthouse = laravel_lighthouse::Lighthouse::new()
         .schema_sdl(
             r#"type Query { keep(title: String! @eq): Boolean! @field(resolver: "Keep") } type Post { id: ID! }"#,
         )
-        .scope("Post", "original", |query, args| {
+        .scope("Post", "original", move |query, args| {
+            applied.fetch_add(1, Ordering::SeqCst);
             assert_eq!(args["title"], "Rust tips");
             query.where_eq("published", true);
         })
@@ -37,25 +40,38 @@ async fn enhancement_escaped_and_cloned_info_keeps_original_inputs_after_callbac
         .assert_graphql_ok()
         .assert_json_path("data.keep", json!(true));
     assert_eq!(reads.load(Ordering::SeqCst), 0, "unused helper must not read");
+    assert_eq!(
+        scope_calls.load(Ordering::SeqCst),
+        0,
+        "unused helper must not invoke scopes"
+    );
     let infos = std::mem::take(&mut *saved.lock().unwrap());
     assert_eq!(infos.len(), 2);
-    for mut info in infos {
+    for (index, mut info) in infos.into_iter().enumerate() {
         info.args.clear();
-        let ids = app
-            .scope(async move || {
-                let query = common::Post::query()
-                    .filter(common::Post::user_id.eq(1))
-                    .order_by(common::Post::id);
-                let query = info
-                    .enhance_builder(query, &["original"])
-                    .expect("escaped private inputs remain usable");
-                Ok::<_, laravel::Error>(query.get().await?.into_iter().map(|post| post.id).collect::<Vec<_>>())
-            })
-            .await
-            .unwrap();
-        assert_eq!(ids, [1]);
+        for invocation in 1..=2 {
+            let info = &info;
+            let ids = app
+                .scope(async move || {
+                    let query = common::Post::query()
+                        .filter(common::Post::user_id.eq(1))
+                        .order_by(common::Post::id);
+                    let query = info
+                        .enhance_builder(query, &["original"])
+                        .expect("escaped private inputs remain usable");
+                    Ok::<_, laravel::Error>(query.get().await?.into_iter().map(|post| post.id).collect::<Vec<_>>())
+                })
+                .await
+                .unwrap();
+            assert_eq!(ids, [1]);
+            assert_eq!(
+                scope_calls.load(Ordering::SeqCst),
+                index * 2 + invocation,
+                "each helper call must invoke its scope, even when reusing escaped info",
+            );
+        }
     }
-    assert_eq!(reads.load(Ordering::SeqCst), 2);
+    assert_eq!(reads.load(Ordering::SeqCst), 4);
 }
 
 #[laravel::test]
