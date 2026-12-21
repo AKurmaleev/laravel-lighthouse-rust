@@ -577,6 +577,14 @@ union Commentable = Post | Video
 type Country { posts: [Post!]! @hasManyThrough(through: "User") }
 ```
 
+Each `@whereKey` argument or input field limits the model's primary key. For example, `[1, 2]` and `[2, 3]`
+together select only `2`. An empty list or explicit `null` selects nothing. On reads, omitting an optional
+key leaves the other filters in effect.
+
+On `@delete`, `@forceDelete` and `@restore` fields that declare `@whereKey`, supply at least one key
+filter or give it a default. Without one, the operation returns an error even if the field has other filters.
+Use `ids: [ID!]! @whereKey` to require the argument in the schema.
+
 A soft-deleting table is one with a `deleted_at` column (or a registered model with a `deleted_at` field). Morph
 type columns hold each model's morph value: `Model::META.morph` for registered models (`post`), the snake case model
 name otherwise, or what `Lighthouse::morph_map` sets. The morph name defaults to the singular field name plus `able`

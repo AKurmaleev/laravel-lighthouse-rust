@@ -29,6 +29,22 @@ fn operation<'a>(document: &'a ExecutableDocument, name: Option<&str>) -> Option
     }
 }
 
+/// Variables with neither an explicit value nor a default in the selected operation.
+pub(super) struct MissingVariables(pub(super) HashSet<Name>);
+
+pub(super) fn missing_variables(request: &mut async_graphql::Request) -> Option<MissingVariables> {
+    let name = request.operation_name.clone();
+    let op = operation(request.parsed_query().ok()?, name.as_deref())?;
+    let mut missing: HashSet<_> = op
+        .variable_definitions
+        .iter()
+        .filter(|def| def.node.default_value.is_none())
+        .map(|def| def.node.name.node.clone())
+        .collect();
+    missing.retain(|name| !request.variables.contains_key(name));
+    (!missing.is_empty()).then_some(MissingVariables(missing))
+}
+
 fn root_type(kind: OperationType) -> &'static str {
     match kind {
         OperationType::Query => "Query",

@@ -910,6 +910,198 @@ async fn injection_values_partition_every_cache_entry_even_when_dropped_or_child
 }
 
 #[tokio::test]
+async fn where_key_keeps_each_constraint_on_the_model_key() {
+    let graphql = GraphQL::build(Lighthouse::new().model_table("Role", "roles", "name").schema_sdl(
+        r#"
+        type Query {
+            roles(keys: [ID!] @whereKey, other: [ID!] @whereKey, key: ID @whereKey): [Role!]! @all
+        }
+        type Role { name: ID! }
+        "#,
+    ))
+    .unwrap();
+    let source = Memory::with("roles", json!([{"name":"a"}, {"name":"b"}, {"name":"c"}]));
+    let response = run(
+        &graphql,
+        source,
+        r#"query ($missing: [ID!], $empty: [ID!] = [], $nothing: [ID!] = null) {
+            omitted: roles { name }
+            empty: roles(keys: []) { name }
+            explicitNull: roles(key: null) { name }
+            overlap: roles(keys: ["a", "b"], other: ["b", "c"]) { name }
+            disjoint: roles(keys: ["a"], key: "b") { name }
+            missing: roles(keys: ["a"], other: $missing) { name }
+            defaulted: roles(keys: ["a"], other: $empty) { name }
+            nullDefault: roles(keys: ["a"], other: $nothing) { name }
+        }"#,
+    )
+    .await;
+
+    assert_eq!(
+        response,
+        json!({"data": {
+            "omitted": [{"name":"a"}, {"name":"b"}, {"name":"c"}],
+            "empty": [], "explicitNull": [], "overlap": [{"name":"b"}],
+            "disjoint": [], "missing": [{"name":"a"}], "defaulted": [], "nullDefault": []
+        }})
+    );
+}
+
+#[tokio::test]
+async fn where_key_uses_defaults_from_the_selected_operation() {
+    use async_graphql::{Request, Variables};
+
+    let graphql = GraphQL::build(Lighthouse::new().schema_sdl(
+        r#"
+        input Filter { ids: [ID!] = [2] @whereKey }
+        type Query {
+            rows(ids: [ID!] = [2] @whereKey): [Post!]! @all
+            nested(input: Filter): [Post!]! @all
+        }
+        type Post { id: ID! }
+        "#,
+    ))
+    .unwrap();
+
+    let doc = r#"
+        query First($k: [ID!] = [1]) { ...Rows }
+        query Second($k: [ID!]) { ...Rows }
+        query Third($k: [ID!] = null) { ...Rows }
+        fragment Rows on Query {
+            aliased: rows(ids: $k) { id }
+            inside: nested(input: {ids: $k}) { id }
+            omitted: rows { id }
+            sibling: rows(ids: [3]) { id }
+        }
+    "#;
+    let runs = [
+        ("First", json!({}), json!([{"id":"1"}])),
+        ("Second", json!({}), json!([{"id":"2"}])),
+        ("Third", json!({}), json!([])),
+        ("Second", json!({"k":null}), json!([])),
+        ("First", json!({"k":null}), json!([])),
+        ("Second", json!({"k":["3"]}), json!([{"id":"3"}])),
+    ];
+
+    // The pre-parsed document takes precedence over the request text.
+    let check = |(name, vars, expected): (&'static str, Value, Value)| {
+        let graphql = &graphql;
+        async move {
+            let mut req = Request::new("query { rows { id } }")
+                .operation_name(name)
+                .variables(Variables::from_json(vars));
+            req.set_parsed_query(async_graphql::parser::parse_query(doc).unwrap());
+            let result = graphql.execute_json(req, Context::new(source())).await;
+            assert_eq!(
+                result,
+                json!({"data": {
+                    "aliased": expected, "inside": expected,
+                    "omitted": [{"id":"2"}], "sibling": [{"id":"3"}]
+                }}),
+                "{name}"
+            );
+        }
+    };
+    futures_util::future::join_all(runs.into_iter().map(check)).await;
+}
+
+#[tokio::test]
+async fn where_key_filters_nested_inputs_and_each_list_item() {
+    let graphql = GraphQL::build(Lighthouse::new().schema_sdl(
+        r#"
+        input Filter { ids: [ID!] = [] @whereKey, other: [ID!] @whereKey }
+        input Wrapper { filter: Filter = {ids: [3]}, next: Wrapper }
+        type Query {
+            posts(filter: Filter @spread): [Post!]! @all
+            post(filters: [[Wrapper!]!]!): Post @find
+        }
+        type Post { id: ID! }
+        "#,
+    ))
+    .unwrap();
+    let response = run(
+        &graphql,
+        source(),
+        r#"query ($missing: [ID!]) {
+            omitted: posts { id }
+            defaulted: posts(filter: {}) { id }
+            singleton: posts(filter: {ids: "2"}) { id }
+            nested: post(filters: [[{}]]) { id }
+            selected: post(filters: [[{filter: {ids: [1, 2], other: $missing}}], [{filter: {ids: [2, 3]}}]]) { id }
+            empty: post(filters: [[{next: {filter: {ids: []}}}]]) { id }
+        }"#,
+    )
+    .await;
+
+    assert_eq!(
+        response,
+        json!({"data": {
+            "omitted": [{"id":"1"}, {"id":"2"}, {"id":"3"}],
+            "defaulted": [], "singleton": [{"id":"2"}],
+            "nested": {"id":"3"}, "selected": {"id":"2"}, "empty": null
+        }})
+    );
+}
+
+#[tokio::test]
+async fn nested_where_key_does_not_enable_scope_removal() {
+    let graphql = GraphQL::build(
+        Lighthouse::new()
+            .global_scope("Post", "visible", |query| {
+                query.where_eq("user_id", json!(1));
+            })
+            .schema_sdl(
+                r#"
+                input Settings { all: Boolean @withoutGlobalScopes(names: ["visible"]) }
+                input Filter { ids: [ID!] @whereKey, settings: Settings = {all: true} @spread }
+                type Query {
+                    nested(filter: Filter): [Post!]! @all
+                    spread(filter: Filter @spread): [Post!]! @all
+                }
+                type Post { id: ID! }
+                "#,
+            ),
+    )
+    .unwrap();
+    let response = run(
+        &graphql,
+        source(),
+        "{
+            nested(filter: {ids: [2, 3], settings: {all: true}}) { id }
+            defaulted: spread(filter: {ids: [2, 3]}) { id }
+            spread(filter: {ids: [2, 3], settings: {all: true}}) { id }
+        }",
+    )
+    .await;
+
+    assert_eq!(
+        response,
+        json!({"data": {"nested": [{"id":"2"}], "defaulted": [{"id":"2"}], "spread": [{"id":"2"}, {"id":"3"}]}})
+    );
+}
+
+#[test]
+fn where_key_rejects_authorizing_deletes_and_restores_after_the_write() {
+    for resolver in ["delete", "forceDelete", "restore"] {
+        for gate in [
+            r#"@canResolved(ability: "write")"#,
+            r#"@can(ability: "write", resolved: true)"#,
+        ] {
+            let schema = format!(
+                "type Query {{ post: Post }} type Post {{ id: ID! }}
+                 type Mutation {{ change(id: ID @whereKey): Post @{resolver} {gate} }}"
+            );
+            let result = GraphQL::build(
+                Lighthouse::new()
+                    .gate("write", |_| async { Ok(false) })
+                    .schema_sdl(schema),
+            );
+            assert!(matches!(result, Err(error) if error.to_string().contains("Use @canFind or @canQuery")));
+        }
+    }
+}
+
+#[tokio::test]
 async fn executes_directives_over_a_custom_data_source() {
     let graphql = GraphQL::build(lighthouse()).unwrap();
     let source = source();
