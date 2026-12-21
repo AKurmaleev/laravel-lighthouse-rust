@@ -2,6 +2,8 @@
 //! named like Lighthouse's nested arg resolvers, plus `@nest` and the arg resolver forms of `@create`, `@update`,
 //! `@upsert` and `@delete`.
 
+use std::collections::HashSet;
+
 use serde_json::{Map, Value as Json};
 
 use super::args::finalize;
@@ -541,14 +543,13 @@ pub(crate) async fn apply_after(
                     query
                 };
 
-                let attached: Vec<KeyValue> = context
-                    .source()
-                    .select(pivot_query())
-                    .await?
-                    .iter()
-                    .filter_map(|row| row.get(&pivot.related_pivot_key).and_then(KeyValue::from_json))
-                    .collect();
-                let mut attached = attached;
+                let links = context.source().select(pivot_query()).await?;
+                let mut attached = HashSet::with_capacity(links.len());
+                attached.extend(
+                    links
+                        .into_iter()
+                        .filter_map(|row| row.get(&pivot.related_pivot_key).and_then(KeyValue::from_json)),
+                );
 
                 for (operation, value) in &op.ops {
                     let defs = op_fields(shared, &op, operation);
@@ -595,19 +596,27 @@ pub(crate) async fn apply_after(
                             }
 
                             if operation == "sync" {
-                                let keep: Vec<Json> = attach_ids.iter().map(|(id, _)| id.clone()).collect();
+                                let mut keep = Vec::with_capacity(attach_ids.len());
+                                let mut keep_keys = HashSet::with_capacity(attach_ids.len());
+
+                                for (id, _) in &attach_ids {
+                                    keep.push(id.clone());
+                                    if let Some(key) = KeyValue::from_json(id) {
+                                        keep_keys.insert(key);
+                                    }
+                                }
+
                                 let mut query = pivot_query();
                                 query.filter(Condition::In {
                                     column: pivot.related_pivot_key.clone(),
-                                    values: keep.clone(),
+                                    values: keep,
                                     negate: true,
                                 });
                                 context
                                     .source()
                                     .mutate(vec![Mutation::Delete { query, force: true }])
                                     .await?;
-                                attached
-                                    .retain(|key| keep.iter().any(|id| KeyValue::from_json(id).as_ref() == Some(key)));
+                                attached.retain(|key| keep_keys.contains(key));
                             }
                         }
                         "disconnect" | "delete" => {
@@ -618,7 +627,9 @@ pub(crate) async fn apply_after(
                                 .source()
                                 .mutate(vec![Mutation::Delete { query, force: true }])
                                 .await?;
-                            attached.retain(|key| !ids.iter().any(|id| KeyValue::from_json(id).as_ref() == Some(key)));
+                            for key in ids.iter().filter_map(KeyValue::from_json) {
+                                attached.remove(&key);
+                            }
 
                             if operation == "delete" {
                                 let mut query = QuerySpec::table(related.table.clone());
@@ -639,7 +650,7 @@ pub(crate) async fn apply_after(
 
                     for (id, extra) in attach_ids {
                         let Some(key) = KeyValue::from_json(&id) else { continue };
-                        if attached.contains(&key) {
+                        if !attached.insert(key) {
                             continue;
                         }
                         let mut values = base.clone();
@@ -652,7 +663,6 @@ pub(crate) async fn apply_after(
                                 values,
                             }])
                             .await?;
-                        attached.push(key);
                     }
                 }
             }

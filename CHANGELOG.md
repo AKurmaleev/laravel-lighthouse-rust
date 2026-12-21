@@ -4,6 +4,12 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project follows
 [Semantic Versioning](https://semver.org/) (0.x releases may change the API between minor versions).
 
+## [Unreleased]
+
+### Changed
+
+- Nested many-to-many mutations now avoid repeated scans of pivot IDs when checking which links to keep, add or remove.
+
 ## [0.10.0] - 2026-12-21
 
 ### Added

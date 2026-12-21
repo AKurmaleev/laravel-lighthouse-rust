@@ -781,6 +781,68 @@ async fn nested_belongs_to_morph_to_many_and_morph_many_creates() {
 }
 
 #[laravel::test]
+async fn nested_pivot_mutations_preserve_existing_links_and_skip_duplicate_inserts() {
+    use laravel_lighthouse::{Lighthouse, LighthouseServiceProvider};
+
+    let schema = Lighthouse::new().schema_sdl(
+        r#"
+        type Query { user(id: ID! @eq): User @find }
+        type Mutation { updateUser(id: ID!, roles: UserRolesInput): User @update }
+        type User { id: ID!, roles: [Role!]! @belongsToMany }
+        type Role { id: ID! }
+        input UserRolesInput {
+            disconnect: [ID!]
+            sync: [RoleMembershipInput!]
+            syncWithoutDetaching: [RoleMembershipInput!]
+        }
+        input RoleMembershipInput { id: ID!, label: String! }
+        "#,
+    );
+    let app = common::app_from(common::configure_with(LighthouseServiceProvider::new(schema))).await;
+
+    app.scope(async || {
+        let db = laravel::db::default_connection().unwrap();
+        for sql in [
+            "ALTER TABLE role_user ADD COLUMN label TEXT DEFAULT 'original'",
+            "INSERT INTO roles (name) VALUES ('moderator')",
+            "INSERT INTO role_user (user_id, role_id, label) VALUES (1, 3, 'first'), (1, 3, 'second')",
+        ] {
+            db.query(sql).statement().await.unwrap();
+        }
+    })
+    .await;
+
+    // Disconnect removes role 2 and sync removes role 1. Both can be linked again in the same mutation.
+    app.graphql(
+        r#"mutation {
+            updateUser(id: 1, roles: {
+                disconnect: [2]
+                sync: [
+                    { id: 2, label: "synced" }
+                    { id: "2", label: "duplicate" }
+                    { id: 3, label: "ignored" }
+                ]
+                syncWithoutDetaching: [{ id: 1, label: "reconnected" }]
+            }) { id }
+        }"#,
+    )
+    .await
+    .assert_graphql_ok();
+
+    app.assert_database_count("role_user", 5).await;
+    for (user, role, label) in [
+        (1, 1, "reconnected"),
+        (1, 2, "synced"),
+        (1, 3, "first"),
+        (1, 3, "second"),
+        (2, 2, "original"),
+    ] {
+        app.assert_database_has("role_user", json!({ "user_id": user, "role_id": role, "label": label }))
+            .await;
+    }
+}
+
+#[laravel::test]
 async fn nested_has_many_and_belongs_to_many_updates() {
     let app = common::app().await;
 
