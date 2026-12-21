@@ -4,6 +4,13 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project follows
 [Semantic Versioning](https://semver.org/) (0.x releases may change the API between minor versions).
 
+## [Unreleased]
+
+### Changed
+
+- Reject `@canResolved` and `@can(resolved: true)` on root mutation fields at schema build time.
+  Check permissions before writing, for example with `@canFind` or `@canQuery` for existing models.
+
 ## [0.10.0] - 2026-12-21
 
 ### Added

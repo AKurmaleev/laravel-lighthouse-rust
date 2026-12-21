@@ -238,6 +238,16 @@ SQLite controls do not establish PostgreSQL LIKE/null parity, generic callback s
   integration: existing argument/field constraints, named/global scopes, ordering and filtered pagination totals/pages.
   It is separate from the v6.77.1 handler adaptation above, not additional PHP-suite parity.
 
+## Native mutation authorization
+
+The schema tests in `core.rs` follow `CanResolvedDirective::manipulateFieldDefinition` and
+`CanDirective::manipulateFieldDefinition` in nuwave/lighthouse v6.79.0 (`0f93c06315d3f3fc264c2076721ef194e270b572`).
+
+- `rejects_resolved_authorization_on_mutation_fields` covers built-in and custom resolvers and combined checks.
+- `allows_resolved_reads_and_pre_authorized_mutations` keeps query and nested fields valid. PHP rejects the
+  presence of the legacy `resolved` argument on mutations. Rust allows `resolved: false` because it checks
+  permissions before resolution.
+
 ## Native validator callback rules (not PHP ports)
 
 Reference: nuwave/lighthouse v6.79.0, commit **`0f93c06315d3f3fc264c2076721ef194e270b572`**,

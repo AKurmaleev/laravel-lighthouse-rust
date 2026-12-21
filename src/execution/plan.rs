@@ -864,6 +864,14 @@ pub(crate) fn plan_field(
         .collect();
 
     for can in &cans {
+        if ty.name == "Mutation" && can.bool("resolved").unwrap_or(false) {
+            return Err(error(
+                ty,
+                field,
+                "@canResolved and @can(resolved: true) check permissions after the mutation. \
+                 Use @canFind or @canQuery for existing models, or @canModel for a check without an instance.",
+            ));
+        }
         let can_model = match can.string("model") {
             Some(class) => class_basename(class).to_owned(),
             None if can.bool("root").unwrap_or(false) => model_for_type(document, lighthouse, &ty.name).name,

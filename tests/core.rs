@@ -1614,6 +1614,51 @@ fn upsert_identifying_columns_must_form_a_non_empty_list_of_strings() {
 }
 
 #[test]
+fn rejects_resolved_authorization_on_mutation_fields() {
+    for directives in [
+        r#"@update @canResolved(ability: "edit")"#,
+        r#"@field(resolver: "Save") @can(ability: "edit", resolved: true)"#,
+        r#"@canFind(ability: "edit", find: "id") @canResolved(ability: "edit") @update"#,
+    ] {
+        let error = GraphQL::build(
+            Lighthouse::new()
+                .gate("edit", |_| async { Ok(true) })
+                .resolver("Save", |_| async { Ok(Value::Null) })
+                .schema_sdl(format!(
+                    "type Query {{ post: Post }} type Post {{ id: ID! }}
+                     type Mutation {{ save(id: ID!): Post {directives} }}"
+                )),
+        )
+        .expect_err("mutations must authorize before resolution");
+        let message = error.to_string();
+        assert!(message.contains("[Mutation.save]"), "{message}");
+        assert!(message.contains("@canResolved"), "{message}");
+        assert!(message.contains("@can(resolved: true)"), "{message}");
+    }
+}
+
+#[test]
+fn allows_resolved_reads_and_pre_authorized_mutations() {
+    let schema = r#"
+        type Query { post: Post @canResolved(ability: "access") }
+        type Post { id: ID!, author: User @can(ability: "access", resolved: true) }
+        type User { id: ID! }
+        type Mutation {
+            edit(id: ID!): Post @update @canFind(ability: "access", find: "id")
+            remove(id: ID! @eq): Post @delete @canQuery(ability: "access")
+            create: Post @create @canModel(ability: "access")
+            legacy: Post @create @can(ability: "access", resolved: false)
+        }
+    "#;
+    GraphQL::build(
+        Lighthouse::new()
+            .schema_sdl(schema)
+            .gate("access", |_| async { Ok(true) }),
+    )
+    .unwrap();
+}
+
+#[test]
 fn loads_imports_relative_to_the_schema_file() {
     let graphql = GraphQL::build(
         Lighthouse::new()

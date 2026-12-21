@@ -46,6 +46,10 @@ Native scoped eager loading was informed by nuwave/lighthouse v6.79.0
 WithRelationDirective::handleField and RelationDirectiveHelpers::makeBuilderDecorator.
 PHP sources and tests were consulted, not executed or copied; see tests/PORTS.md for native coverage and limits.
 
+Mutation authorization checks follow nuwave/lighthouse v6.79.0
+(0f93c06315d3f3fc264c2076721ef194e270b572), src/Auth/CanResolvedDirective.php and src/Auth/CanDirective.php.
+See tests/PORTS.md for the native tests and the difference for resolved: false.
+
 Native validator rule-parse handling and attribute-field validator dispatch were informed by nuwave/lighthouse v6.79.0
 (0f93c06315d3f3fc264c2076721ef194e270b572), src/Validation/ValidatorDirective.php::rules and
 ::manipulateFieldDefinition, and ValidatorDirectiveTest.php::testExplicitValidatorOnField.

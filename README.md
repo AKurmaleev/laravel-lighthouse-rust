@@ -174,6 +174,10 @@ type Post {
 }
 ```
 
+The schema rejects `@canResolved` and `@can(resolved: true)` on root mutation fields, including custom resolvers.
+These checks run after the resolver, when a write may already be committed. Use `@canFind` for a known ID as in
+`updatePost` above, `@canQuery` for a filtered selection or `@canModel` for a check without a model instance.
+
 Models follow Eloquent's conventions: the type `BlogPost` lives in `blog_posts` with the key `id`; `@belongsTo` on
 `author` reads `author_id`; `@hasMany` on `User.posts` matches `posts.user_id`; `@belongsToMany` on `User.roles` uses
 the pivot `role_user`. Register a model with `.model::<M>()` to use its table and key, or name a table with
