@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Nested many-to-many mutations now avoid repeated scans of pivot IDs when checking which links to keep, add or remove.
+- `@count` and `@aggregate` on many-to-many and through relations now compute results without copying
+  the related row and its pivot data for every match.
+- Relation and aggregate loaders now index batches with many distinct queries to avoid repeated scans
+  when grouping keys.
+
 ### Fixed
 
 - Reject bare enum `scopes` on `@with` and `@withCount` at schema build instead of silently ignoring them.
