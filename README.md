@@ -640,6 +640,9 @@ header. `@node` adds the Relay `Node` interface and `Query.node(id:)`, and `@glo
 - Records are JSON rows from the query builder (see [model hooks](#model-hooks-for-mutations) for opt-in writes); relations follow Eloquent's key conventions (or directive arguments)
   instead of model relation methods. `@count(relation:)`, `@aggregate(relation:)`, `@with`, `@withCount`,
   `@lazyLoad`, `@whereAuth`, `HAS` conditions and nested mutations name a relation field of the type.
+- `@with` and `@withCount` reject malformed `scopes` at schema build. Omission, `null` and `[]` add no scopes;
+  a single string and legacy enum names remain accepted, as do lists of string/enum names. Non-string list
+  elements are errors, not silently ignored. This native admission behavior is not PHP error-timing parity.
 - `@create`, `@update`, `@upsert`, `@delete` and the nested mutations write through the query builder by default, so
   they do not run the hooks of a registered model (`creating`, `deleting` and the others). `.model::<M>()` takes only
   the table, key and timestamp columns from the model. `.model_with_hooks::<M, I>()` sends the writes of that table
