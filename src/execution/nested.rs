@@ -6,7 +6,7 @@ use serde_json::{Map, Value as Json};
 
 use super::args::finalize;
 use super::loader::KeyValue;
-use super::plan::{RelationKind, model_for_type, morph_value};
+use super::plan::{ModelRef, RelationKind, model_for_type, morph_value};
 use super::resolve::{Shared, upsert_mutation, validate_upsert_columns};
 use crate::datasource::{Context, Mutation, MutationOutput, Row};
 use crate::error::{Error, Result};
@@ -191,7 +191,8 @@ async fn write(
             key: model.key.clone(),
             values: attributes,
         },
-        Write::Upsert(identifying) => upsert_mutation(&model, identifying, attributes),
+        Write::Upsert(identifying) if link.is_empty() => upsert_mutation(&model, identifying, attributes),
+        Write::Upsert(identifying) => parent_upsert(context, &model, identifying, attributes, link).await?,
         Write::Update => {
             let id = attributes
                 .remove(&model.key)
@@ -227,6 +228,63 @@ async fn find(context: &Context, table: &str, key: &str, id: &Json) -> Result<Op
     Ok(context.source().select(spec).await?.into_iter().next())
 }
 
+/// The first row, soft-deleted or not, whose columns equal the given values.
+async fn first_where(context: &Context, table: &str, columns: &Row) -> Result<Option<Row>> {
+    let mut spec = QuerySpec::table(table);
+    for (column, value) in columns {
+        spec.filter(Condition::eq(column.clone(), value.clone()));
+    }
+    spec.trashed = Trashed::With;
+    spec.limit(1);
+    Ok(context.source().select(spec).await?.into_iter().next())
+}
+
+/// An upsert below a `hasOne`, `hasMany`, `morphOne` or `morphMany` relation. It only matches rows that already
+/// belong to the parent, so it can neither take over nor overwrite another parent's row.
+async fn parent_upsert(
+    context: &Context,
+    model: &ModelRef,
+    identifying: &[String],
+    mut values: Row,
+    link: &Row,
+) -> Result<Mutation> {
+    if !identifying.is_empty() {
+        let mut columns = link.clone();
+        for column in identifying {
+            columns.insert(column.clone(), values.get(column).cloned().unwrap_or(Json::Null));
+        }
+        if let Some(row) = first_where(context, &model.table, &columns).await? {
+            // Update the parent's matching row, as the data source would after a match on these columns.
+            values.insert(model.key.clone(), row.get(&model.key).cloned().unwrap_or(Json::Null));
+            return Ok(upsert_mutation(model, &[], values));
+        }
+    }
+
+    if let Some(id) = values.get(&model.key).filter(|id| !id.is_null()) {
+        let mut columns = Row::new();
+        columns.insert(model.key.clone(), id.clone());
+        if let Some(row) = first_where(context, &model.table, &columns).await?
+            && !link.iter().all(|(column, value)| {
+                row.get(column).is_some_and(|current| {
+                    current == value
+                        || matches!(
+                            (KeyValue::from_json(current), KeyValue::from_json(value)),
+                            (Some(a), Some(b)) if a == b
+                        )
+                })
+            })
+        {
+            return Err(Error::client(format!(
+                "The {} {} belongs to another parent and cannot be upserted through this relation.",
+                model.name,
+                KeyValue::from_json(id).map_or_else(|| id.to_string(), |key| key.to_json().to_string())
+            )));
+        }
+    }
+
+    Ok(upsert_mutation(model, &[], values))
+}
+
 /// Run the operations that set columns of the model being written (`belongsTo`, `morphTo`) and return the rest.
 pub(crate) async fn apply_before(
     shared: &Shared,
@@ -237,8 +295,6 @@ pub(crate) async fn apply_before(
     identifying: &[String],
     parent_link: Option<&Row>,
 ) -> Result<Vec<NestedOp>> {
-    // Relation assignments must neither supply a missing upsert key nor silently change its value.
-    validate_upsert_columns(identifying, attributes)?;
     let set_link = |attributes: &mut Row, column: &str, value: Json| -> Result<()> {
         if identifying.iter().any(|key| key == column)
             && let Some(input) = attributes.get(column)
@@ -257,6 +313,9 @@ pub(crate) async fn apply_before(
             set_link(attributes, column, value.clone())?;
         }
     }
+    // The parent's link may supply an upsert key, since the lookup is limited to the parent's rows. Other
+    // relation assignments must neither supply a missing upsert key nor silently change its value.
+    validate_upsert_columns(identifying, attributes)?;
 
     let mut after = Vec::new();
     let model = model_for_type(&shared.document, &shared.lighthouse, type_name);

@@ -23,6 +23,8 @@ All notable changes to this project are documented here. The format follows
 
 - Breaking: `@upsert` and `@upsertMany` now reject empty or duplicate `identifyingColumns` at schema build time.
   Omit `identifyingColumns` instead of passing `[]` to match by primary key.
+- Breaking: `identifyingColumns` must list column names as strings. A bare enum list such as
+  `identifyingColumns: [email]` now fails at schema build time; write `["email"]` instead.
 - Share prepared enhancement inputs with eligible resolver callbacks instead of cloning an additional snapshot.
 - `@morphToMany`, `@morphedByMany` and `@hasManyThrough` now respect the `PAGINATOR`, `SIMPLE` and `CONNECTION` pagination types.
 
@@ -36,8 +38,15 @@ All notable changes to this project are documented here. The format follows
   validator on such a field was skipped before, so requests that used to pass can now be rejected.
 - Reject malformed `scopes` literals on `@with` and `@withCount` at schema build instead of silently dropping them.
 - Nested `@upsert` uses `identifyingColumns` declared on an argument or input field when matching related rows.
-- `@upsert` and `@upsertMany` require a non-null value for each configured identifying column.
+- `@upsert` and `@upsertMany` return an error when an input row lacks a configured identifying column or
+  sets it to null. Such a row used to be inserted as a new row.
 - Laravel upserts try the supplied primary key when no row matches the configured identifying columns.
+- An upsert returns an error when a nested relation would change the value of a supplied identifying column.
+- A nested `@upsert` below `@hasOne`, `@hasMany`, `@morphOne` or `@morphMany` only matches rows of that parent:
+  the parent's foreign key, and for the morph relations its morph type, are part of the lookup. A row of another
+  parent with the same identifying values stays unchanged and a new row is created for the current parent.
+  An `id` that belongs to another parent returns an error instead of moving that row. The parent's foreign key
+  counts as supplied, so `identifyingColumns: ["user_id", "title"]` works without sending `user_id`.
 - `@with` and `@withCount` validate and apply each declaration's scopes to the related model before field
   resolution, including methods that return scalars.
 - Preloaded relations and `@morphTo` now respect field filters such as `@eq`, `@where` and `@like`.

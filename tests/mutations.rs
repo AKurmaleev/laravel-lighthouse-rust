@@ -172,7 +172,6 @@ async fn upsert_requires_every_configured_column_after_argument_preparation() {
     for mutation in [
         r#"mutation { save(input: {user_id: 1, title: "Draft", votes: 1}) { id } }"#,
         r#"mutation { save(input: {id: 1, user_id: 1, title: "Draft", text: null, votes: 1}) { id } }"#,
-        r#"mutation { editByUser(id: 1, posts: [{ title: "Rust tips", votes: 42 }]) { id } }"#,
         r#"mutation { saveByUser(user: {connect: 1}, title: "Rust tips", votes: 42) { id } }"#,
         r#"mutation { batch(inputs: [
             {user_id: 1, title: "Rust tips", text: "Borrow wisely", votes: 42}
@@ -220,6 +219,133 @@ async fn relation_links_cannot_change_an_explicit_upsert_key() {
         .assert_graphql_ok();
     app.assert_database_has("posts", json!({"id": 1, "user_id": 1, "votes": 42}))
         .await;
+}
+
+#[laravel::test]
+async fn nested_upsert_takes_identifying_parent_key_from_the_parent() {
+    let app = post_upsert_app().await;
+
+    app.graphql(r#"mutation { editByUser(id: 1, posts: [{ title: "Rust tips", votes: 42 }]) { id } }"#)
+        .await
+        .assert_graphql_ok();
+    app.graphql(r#"mutation { editByUser(id: 2, posts: [{ title: "Rust tips", votes: 7 }]) { id } }"#)
+        .await
+        .assert_graphql_ok();
+
+    app.assert_database_count("posts", 5).await;
+    app.assert_database_has(
+        "posts",
+        json!({ "id": 1, "user_id": 1, "title": "Rust tips", "votes": 42 }),
+    )
+    .await;
+    app.assert_database_has(
+        "posts",
+        json!({ "id": 5, "user_id": 2, "title": "Rust tips", "votes": 7 }),
+    )
+    .await;
+}
+
+async fn parent_upsert_app() -> Application {
+    let schema = Lighthouse::new().schema_sdl(
+        r#"
+        type Query { users: [User!]! @all }
+        type Mutation { editUser(input: UserInput! @spread): User! @update }
+        input UserInput {
+            id: ID!
+            posts: [PostInput!] @upsert(identifyingColumns: ["title"])
+            comments: [CommentInput!] @upsert(identifyingColumns: ["body"])
+        }
+        input PostInput { id: ID, title: String!, body: String! }
+        input CommentInput { body: String! }
+        type User {
+            id: ID!
+            posts: [Post!]! @hasMany
+            comments: [Comment!]! @morphMany(morphName: "commentable")
+        }
+        type Post { id: ID! }
+        type Comment { id: ID! }
+        "#,
+    );
+    common::app_from(common::configure_with(LighthouseServiceProvider::new(schema))).await
+}
+
+#[laravel::test]
+async fn nested_upsert_only_matches_the_parents_rows() {
+    let app = parent_upsert_app().await;
+
+    app.graphql(r#"mutation { editUser(input: { id: 2, posts: [{ title: "Rust tips", body: "Hijacked" }] }) { id } }"#)
+        .await
+        .assert_graphql_ok();
+    app.assert_database_count("posts", 5).await;
+    app.assert_database_has(
+        "posts",
+        json!({ "id": 1, "user_id": 1, "title": "Rust tips", "body": "Borrow wisely" }),
+    )
+    .await;
+    app.assert_database_has(
+        "posts",
+        json!({ "id": 5, "user_id": 2, "title": "Rust tips", "body": "Hijacked" }),
+    )
+    .await;
+
+    app.graphql(r#"mutation { editUser(input: { id: 1, posts: [{ title: "Rust tips", body: "Updated" }] }) { id } }"#)
+        .await
+        .assert_graphql_ok();
+    app.assert_database_count("posts", 5).await;
+    app.assert_database_has("posts", json!({ "id": 1, "user_id": 1, "body": "Updated" }))
+        .await;
+    app.assert_database_has("posts", json!({ "id": 5, "user_id": 2, "body": "Hijacked" }))
+        .await;
+}
+
+#[laravel::test]
+async fn nested_upsert_rejects_another_parents_primary_key() {
+    let app = parent_upsert_app().await;
+
+    app.graphql(
+        r#"mutation { editUser(input: { id: 2, posts: [{ id: 1, title: "Taken", body: "Hijacked" }] }) { id } }"#,
+    )
+    .await
+    .assert_graphql_error_message("The Post 1 belongs to another parent and cannot be upserted through this relation.");
+    app.assert_database_count("posts", 4).await;
+    app.assert_database_has(
+        "posts",
+        json!({ "id": 1, "user_id": 1, "title": "Rust tips", "body": "Borrow wisely" }),
+    )
+    .await;
+
+    app.graphql(
+        r#"mutation { editUser(input: { id: 2, posts: [{ id: 3, title: "Retitled", body: "Own" }] }) { id } }"#,
+    )
+    .await
+    .assert_graphql_ok();
+    app.assert_database_count("posts", 4).await;
+    app.assert_database_has(
+        "posts",
+        json!({ "id": 3, "user_id": 2, "title": "Retitled", "body": "Own" }),
+    )
+    .await;
+}
+
+#[laravel::test]
+async fn nested_morph_many_upsert_matches_the_morph_type() {
+    let app = parent_upsert_app().await;
+
+    // Comment 1 belongs to post 1, which shares its key with user 1.
+    app.graphql(r#"mutation { editUser(input: { id: 1, comments: [{ body: "Nice post" }] }) { id } }"#)
+        .await
+        .assert_graphql_ok();
+    app.assert_database_count("comments", 3).await;
+    app.assert_database_has(
+        "comments",
+        json!({ "id": 1, "body": "Nice post", "commentable_id": 1, "commentable_type": "post" }),
+    )
+    .await;
+    app.assert_database_has(
+        "comments",
+        json!({ "id": 3, "body": "Nice post", "commentable_id": 1, "commentable_type": "user" }),
+    )
+    .await;
 }
 
 #[laravel::test]

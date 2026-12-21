@@ -557,11 +557,15 @@ Lighthouse: `connect`, `create`, `update`, `upsert`, `disconnect` and `delete` o
 
 `@upsert` and `@upsertMany` match by primary key by default. To match by other columns, use a non-empty
 list of distinct columns such as `@upsert(identifyingColumns: ["code", "issue"])`. After argument renaming,
-each input row must supply a non-null value for every configured column, even on a nested relation.
+each input row must supply a non-null value for every configured column. On a nested `@hasOne`, `@hasMany`,
+`@morphOne` or `@morphMany` relation the columns that link the row to its parent count as supplied.
 If a relation would change a supplied identifying value, the mutation returns an error.
 If those columns match no row, the Laravel integration tries the supplied primary key before inserting.
 
-If post titles are unique, a nested upsert can update a post's body by title without its ID.
+A nested upsert below `@hasOne`, `@hasMany`, `@morphOne` or `@morphMany` only matches the parent's own rows.
+In the example below, a user can update the body of one of their posts by its title without its ID. A post
+with the same title that belongs to another user is not changed; the user gets a new post instead. An `id`
+that belongs to another user's post returns an error.
 
 ```graphql
 type Mutation { editUser(input: UserInput! @spread): User! @update }
