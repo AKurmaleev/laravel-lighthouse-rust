@@ -735,6 +735,11 @@ return a client error before helper scopes or reads; the field's arguments stay 
 and the resolver. Unrelated opaque scope arguments and existing flat `@eq` values are not walked
 or restricted by this guard. Flat width, callback output, total work and earlier engine processing are not bounded.
 
+Blank columns in explicit unrestricted order-list entries are rejected before helper scopes or reads,
+including values converted to null by input preparation. Omitting ordering, passing null or an empty list,
+and valid order lists remain supported. This fix does not coerce singleton order objects into lists;
+standalone blank singleton objects remain omitted.
+
 ## More hooks
 
 | Directive | Register with |

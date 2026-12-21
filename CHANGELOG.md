@@ -4,6 +4,15 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project follows
 [Semantic Versioning](https://semver.org/) (0.x releases may change the API between minor versions).
 
+## [Unreleased]
+
+### Fixed
+
+- Reject blank columns in explicit unrestricted order-list entries in `ResolveInfo::enhance_builder`
+  before named/global scopes or reads, even when input preparation converts the column to null.
+  Omitted/null ordering, empty lists and valid order lists retain their behavior. Singleton coercion
+  is outside this fix; standalone blank singleton objects remain omitted. Native query handling is unchanged.
+
 ## [0.11.0] - 2026-12-21
 
 ### Security

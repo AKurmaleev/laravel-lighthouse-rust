@@ -90,6 +90,10 @@ impl ResolveInfo {
     /// # Errors
     ///
     /// Returns a fixed client-safe nesting error when the structural input guard is exceeded.
+    /// Rejects blank columns in explicit unrestricted order-list entries before named/global
+    /// scopes or database reads, including columns converted to null during input preparation.
+    /// This validation does not coerce singleton order objects into lists; standalone blank
+    /// singleton objects remain omitted.
     /// Returns an internal error for unsupported operations, missing/conflicting canonical
     /// registration, unknown columns/scopes, malformed built-in conditions or non-additive
     /// scope output. Custom operator callbacks are not dispatched. All helper
@@ -99,7 +103,8 @@ impl ResolveInfo {
         let snapshot = self.enhancement.as_ref().ok_or_else(invalid)?;
         snapshot.check_depth()?;
         let args = &snapshot.builder;
-        if args.limit.is_some()
+        if args.invalid_orders
+            || args.limit.is_some()
             || !args.scopes.is_empty()
             || !args.searches.is_empty()
             || !args.key_sets.is_empty()
