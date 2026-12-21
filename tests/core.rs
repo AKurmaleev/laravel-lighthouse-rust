@@ -368,6 +368,38 @@ async fn valid_and_empty_validator_callbacks_preserve_input_and_order() {
 }
 
 #[tokio::test]
+async fn attribute_field_invokes_its_registered_validator() {
+    let visits = Arc::new(Mutex::new(Vec::new()));
+    let validator_visits = Arc::clone(&visits);
+    let graphql = GraphQL::build(
+        Lighthouse::new()
+            .schema_sdl(
+                r#"type Query {
+                    item: Item! @field(resolver: "Item")
+                }
+                type Item {
+                    value(email: String!): String @validator(class: "ValueRules")
+                }"#,
+            )
+            .validator("ValueRules", move |input| {
+                validator_visits.lock().unwrap().push(input["email"].clone());
+                Vec::new()
+            })
+            .resolver("Item", |_| async { Ok(json!({"value": "stored"})) }),
+    )
+    .unwrap();
+
+    let response = run(&graphql, source(), r#"{ item { value(email: "valid@example.com") } }"#).await;
+
+    assert_eq!(response, json!({"data": {"item": {"value": "stored"}}}));
+    assert_eq!(
+        *visits.lock().unwrap(),
+        vec![json!("valid@example.com")],
+        "an attribute field must invoke its validator exactly once with its arguments"
+    );
+}
+
+#[tokio::test]
 async fn executes_directives_over_a_custom_data_source() {
     let graphql = GraphQL::build(lighthouse()).unwrap();
     let source = source();
