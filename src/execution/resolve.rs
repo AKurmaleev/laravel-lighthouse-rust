@@ -278,7 +278,20 @@ async fn finish(
     let mut result = if plan.is_mutation() {
         let work = async {
             let mut attributes = final_args.clone();
-            let after = super::nested::apply_before(shared, context, &plan.model_type, nested, &mut attributes).await?;
+            let identifying = match &plan.resolver {
+                Resolver::Upsert(columns) => columns.as_slice(),
+                _ => &[],
+            };
+            let after = super::nested::apply_before(
+                shared,
+                context,
+                &plan.model_type,
+                nested,
+                &mut attributes,
+                identifying,
+                None,
+            )
+            .await?;
             let result = resolve(
                 shared,
                 plan,
@@ -690,7 +703,10 @@ async fn resolve(
                         values: item,
                     },
                     Resolver::UpdateMany => update_mutation(model, item)?,
-                    Resolver::UpsertMany(identifying) => upsert_mutation(model, identifying, item)?,
+                    Resolver::UpsertMany(identifying) => {
+                        validate_upsert_columns(identifying, &item)?;
+                        upsert_mutation(model, identifying, item)
+                    }
                     _ => unreachable_mutation()?,
                 });
             }
@@ -725,7 +741,7 @@ async fn resolve(
             }
         }
         Resolver::Upsert(identifying) => {
-            let output = mutate_one(context, upsert_mutation(model, identifying, final_args.clone())?).await?;
+            let output = mutate_one(context, upsert_mutation(model, identifying, final_args.clone())).await?;
             Ok(output.map_or(Json::Null, Json::Object))
         }
         Resolver::Delete | Resolver::ForceDelete | Resolver::Restore => {
@@ -832,14 +848,13 @@ pub(super) fn validate_upsert_columns(identifying: &[String], values: &Row) -> R
     Ok(())
 }
 
-fn upsert_mutation(model: &ModelRef, identifying: &[String], values: Row) -> Result<Mutation> {
-    validate_upsert_columns(identifying, &values)?;
-    Ok(Mutation::Upsert {
+pub(super) fn upsert_mutation(model: &ModelRef, identifying: &[String], values: Row) -> Mutation {
+    Mutation::Upsert {
         table: model.table.clone(),
         key: model.key.clone(),
         identifying: identifying.to_vec(),
         values,
-    })
+    }
 }
 
 fn list_argument(final_args: &Row, reference: &str) -> Result<Vec<Row>> {

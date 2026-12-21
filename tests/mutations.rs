@@ -150,13 +150,15 @@ async fn post_upsert_app() -> Application {
         r#"
         type Query { posts: [Post!]! @all }
         type User { id: ID!, posts: [Post!]! @hasMany }
-        type Post { id: ID!, title: String!, votes: Int! }
+        type Post { id: ID!, title: String!, votes: Int!, user: User! @belongsTo }
+        input UserLink { connect: ID! }
         input PostInput { id: ID, user_id: ID, title: String!, text: String @rename(attribute: "body"), votes: Int! }
         type Mutation {
             save(input: PostInput! @spread): Post! @upsert(identifyingColumns: ["title", "body"])
             batch(inputs: [PostInput!]!): [Post!]! @upsertMany(identifyingColumns: ["title", "body"])
             edit(id: ID!, name: String!, posts: [PostInput!]! @upsert(identifyingColumns: ["title", "body"])): User! @update
             editByUser(id: ID!, posts: [PostInput!]! @upsert(identifyingColumns: ["user_id", "title"])): User! @update
+            saveByUser(user_id: ID, title: String!, votes: Int!, user: UserLink!): Post! @upsert(identifyingColumns: ["user_id", "title"])
         }
         "#,
     );
@@ -171,6 +173,7 @@ async fn upsert_requires_every_configured_column_after_argument_preparation() {
         r#"mutation { save(input: {user_id: 1, title: "Draft", votes: 1}) { id } }"#,
         r#"mutation { save(input: {id: 1, user_id: 1, title: "Draft", text: null, votes: 1}) { id } }"#,
         r#"mutation { editByUser(id: 1, posts: [{ title: "Rust tips", votes: 42 }]) { id } }"#,
+        r#"mutation { saveByUser(user: {connect: 1}, title: "Rust tips", votes: 42) { id } }"#,
         r#"mutation { batch(inputs: [
             {user_id: 1, title: "Rust tips", text: "Borrow wisely", votes: 42}
             {user_id: 1, title: "Draft", votes: 1}
@@ -195,6 +198,28 @@ async fn upsert_requires_every_configured_column_after_argument_preparation() {
     .await
     .assert_graphql_ok()
     .assert_json_path("data.save", json!({"id": "1", "votes": 0}));
+}
+
+#[laravel::test]
+async fn relation_links_cannot_change_an_explicit_upsert_key() {
+    let app = post_upsert_app().await;
+    for mutation in [
+        r#"mutation { editByUser(id: 1, posts: [{user_id: 2, title: "Rust tips", votes: 42}]) { id } }"#,
+        r#"mutation { saveByUser(user_id: 2, user: {connect: 1}, title: "Rust tips", votes: 42) { id } }"#,
+    ] {
+        app.graphql(mutation)
+            .await
+            .assert_graphql_error_message("The relation conflicts with upsert identifying column user_id.");
+        app.assert_database_count("posts", 4).await;
+        app.assert_database_has("posts", json!({"id": 1, "user_id": 1, "votes": 10}))
+            .await;
+    }
+
+    app.graphql(r#"mutation { editByUser(id: 1, posts: [{user_id: 1, title: "Rust tips", votes: 42}]) { id } }"#)
+        .await
+        .assert_graphql_ok();
+    app.assert_database_has("posts", json!({"id": 1, "user_id": 1, "votes": 42}))
+        .await;
 }
 
 #[laravel::test]
