@@ -400,6 +400,473 @@ async fn attribute_field_invokes_its_registered_validator() {
 }
 
 #[tokio::test]
+async fn inject_preserves_builtin_roots_and_overwrites_missing_context_with_null() {
+    use laravel_lighthouse::AuthUser;
+
+    let graphql = GraphQL::build(
+        Lighthouse::new()
+            .schema_sdl(
+                r#"
+                type Query {
+                    userValue(value: String): String
+                        @field(resolver: "EchoInjected") @inject(context: "user.id", name: "value")
+                    userNested(value: String): String
+                        @field(resolver: "EchoInjected") @inject(context: "user.client.id", name: "value")
+                    requestValue(value: String): String
+                        @field(resolver: "EchoInjected") @inject(context: "request.ip", name: "value")
+                    clientValue(value: String): String
+                        @field(resolver: "EchoInjected") @inject(context: "client.id", name: "value")
+                    nullValue(value: String): String
+                        @field(resolver: "EchoInjected") @inject(context: "user.nullable", name: "value")
+                    missingValue(value: String): String
+                        @field(resolver: "EchoInjected") @inject(context: "user.absent", name: "value")
+                    scalarValue(value: String): String
+                        @field(resolver: "EchoInjected") @inject(context: "user.scalar.id", name: "value")
+                    orderedValue(value: String): String @field(resolver: "EchoInjected")
+                        @inject(context: "user.id", name: "value")
+                        @inject(context: "request.ip", name: "value")
+                }
+                "#,
+            )
+            .resolver("EchoInjected", |info| async move {
+                Ok(info
+                    .args
+                    .get("value")
+                    .expect("injection must insert the destination key")
+                    .clone())
+            }),
+    )
+    .unwrap();
+    let source: Arc<dyn DataSource> = source();
+    let attributes = json!({
+        "id": "server-user",
+        "client": { "id": "nested-user-client" },
+        "nullable": null,
+        "scalar": "not-an-object"
+    })
+    .as_object()
+    .unwrap()
+    .clone();
+    let query = r#"{
+        userValue(value: "caller-user")
+        userNested(value: "caller-nested")
+        requestValue(value: "caller-ip")
+        clientValue(value: "caller-client")
+        nullValue(value: "caller-null")
+        missingValue(value: "caller-missing")
+        scalarValue(value: "caller-scalar")
+        orderedValue(value: "caller-order")
+    }"#;
+
+    let trusted = graphql
+        .execute_json(
+            query,
+            Context::new(Arc::clone(&source))
+                .with_user(Some(AuthUser::new(attributes, ())))
+                .with_ip("192.0.2.8"),
+        )
+        .await;
+    assert_eq!(
+        trusted,
+        json!({ "data": {
+            "userValue": "server-user",
+            "userNested": "nested-user-client",
+            "requestValue": "192.0.2.8",
+            "clientValue": null,
+            "nullValue": null,
+            "missingValue": null,
+            "scalarValue": null,
+            "orderedValue": "192.0.2.8"
+        } })
+    );
+
+    // A new logical request reuses the schema, not the preceding request's context.
+    let missing = graphql.execute_json(query, Context::new(source)).await;
+    assert_eq!(
+        missing,
+        json!({ "data": {
+            "userValue": null,
+            "userNested": null,
+            "requestValue": null,
+            "clientValue": null,
+            "nullValue": null,
+            "missingValue": null,
+            "scalarValue": null,
+            "orderedValue": null
+        } })
+    );
+}
+
+#[tokio::test]
+async fn injects_server_projected_context_without_client_override() {
+    use laravel_lighthouse::InjectionValues;
+
+    let graphql = GraphQL::build(
+        Lighthouse::new()
+            .schema_sdl(
+                r#"type Query {
+                    value(scope_id: String): String @field(resolver: "Echo")
+                        @inject(context: "client.id", name: "scope_id")
+                }"#,
+            )
+            .resolver("Echo", |info| async move { Ok(info.args["scope_id"].clone()) }),
+    )
+    .unwrap();
+    let projection =
+        InjectionValues::try_new(json!({ "client": { "id": "server-a" } }).as_object().unwrap().clone()).unwrap();
+    let context = Context::new(source()).with_injection_values(projection).unwrap();
+    let response = graphql
+        .execute_json(r#"{ value(scope_id: "caller-spoof") }"#, context)
+        .await;
+    assert_eq!(response, json!({ "data": { "value": "server-a" } }));
+}
+
+#[test]
+fn injection_values_reject_reserved_and_invalid_roots_without_exposing_contents() {
+    use laravel_lighthouse::InjectionValues;
+
+    for root in ["user", "request", "", "client.id", "client*", "*"] {
+        for value in [
+            Value::Null,
+            json!({}),
+            json!({ "private_value_marker": "private_payload_marker" }),
+        ] {
+            let mut values = Row::new();
+            values.insert("client".to_owned(), json!({ "id": "valid-other-root" }));
+            values.insert(root.to_owned(), value);
+            let error = InjectionValues::try_new(values).expect_err("invalid roots must reject the whole projection");
+            assert_eq!(error.to_graphql(false).message, "Internal server error");
+            let diagnostic = format!("{error:?} {:?}", error.to_graphql(true));
+            assert!(!diagnostic.contains("private_value_marker"));
+            assert!(!diagnostic.contains("private_payload_marker"));
+            if !root.is_empty() {
+                assert!(
+                    !diagnostic.contains(root),
+                    "root names must not appear in configuration errors"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn injection_values_attach_only_once_even_when_empty_or_cloned() {
+    use laravel_lighthouse::InjectionValues;
+
+    for first in [json!({}), json!({ "client": { "id": "private_first_marker" } })] {
+        let first = InjectionValues::try_new(first.as_object().unwrap().clone()).unwrap();
+        let context = Context::new(source()).with_injection_values(first).unwrap();
+        let second = InjectionValues::try_new(
+            json!({ "client": { "id": "private_second_marker" } })
+                .as_object()
+                .unwrap()
+                .clone(),
+        )
+        .unwrap();
+        let error = context
+            .clone()
+            .with_injection_values(second)
+            .expect_err("attachment must not replace or merge");
+        assert_eq!(error.to_graphql(false).message, "Internal server error");
+        let diagnostic = format!("{error:?} {:?}", error.to_graphql(true));
+        assert!(!diagnostic.contains("private_first_marker"));
+        assert!(!diagnostic.contains("private_second_marker"));
+    }
+}
+
+#[test]
+fn injection_values_debug_excludes_projected_keys_and_values() {
+    use laravel_lighthouse::InjectionValues;
+
+    let values = InjectionValues::try_new(
+        json!({ "private_root_marker": { "private_leaf_marker": "private_value_marker" } })
+            .as_object()
+            .unwrap()
+            .clone(),
+    )
+    .unwrap();
+    let cloned = values.clone();
+    let context = Context::new(source()).with_injection_values(values.clone()).unwrap();
+    for diagnostic in [format!("{values:?}"), format!("{cloned:?}"), format!("{context:?}")] {
+        for marker in ["private_root_marker", "private_leaf_marker", "private_value_marker"] {
+            assert!(
+                !diagnostic.contains(marker),
+                "new Debug output must exclude projected contents"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn injection_values_preserve_object_only_paths_and_nested_destination_overwrite() {
+    use laravel_lighthouse::InjectionValues;
+
+    let graphql = GraphQL::build(
+        Lighthouse::new()
+            .schema_sdl(
+                r#"
+        type Query {
+            nested(input: ScopeInput): ScopeOutput @field(resolver: "Nested")
+                @inject(context: "client.id", name: "input.scope_id")
+            nullValue(value: String): String @field(resolver: "Echo") @inject(context: "client.nil", name: "value")
+            missing(value: String): String @field(resolver: "Echo") @inject(context: "client.absent", name: "value")
+            scalar(value: String): String @field(resolver: "Echo") @inject(context: "client.scalar.id", name: "value")
+            array(value: String): String @field(resolver: "Echo") @inject(context: "client.list.0.id", name: "value")
+            wildcard(value: String): String @field(resolver: "Echo") @inject(context: "client.list.*.id", name: "value")
+        }
+        input ScopeInput { scope_id: String keep: String }
+        type ScopeOutput { scope_id: String keep: String }
+    "#,
+            )
+            .resolver("Nested", |info| async move { Ok(info.args["input"].clone()) })
+            .resolver("Echo", |info| async move { Ok(info.args["value"].clone()) }),
+    )
+    .unwrap();
+    let values = InjectionValues::try_new(
+        json!({ "client": {
+        "id": "server-a", "nil": null, "scalar": "not-an-object", "list": [{ "id": "not-an-index-path" }]
+    } })
+        .as_object()
+        .unwrap()
+        .clone(),
+    )
+    .unwrap();
+    let context = Context::new(source()).with_injection_values(values).unwrap();
+    let response = graphql
+        .execute_json(
+            r#"{
+        nested(input: {scope_id: "caller-spoof", keep: "preserved"}) { scope_id keep }
+        nullValue(value: "spoof") missing(value: "spoof") scalar(value: "spoof")
+        array(value: "spoof") wildcard(value: "spoof")
+    }"#,
+            context,
+        )
+        .await;
+    assert_eq!(
+        response,
+        json!({ "data": {
+        "nested": { "scope_id": "server-a", "keep": "preserved" },
+        "nullValue": null, "missing": null, "scalar": null, "array": null, "wildcard": null
+    } })
+    );
+}
+
+#[tokio::test]
+async fn injection_values_isolate_overlapping_same_user_contexts_and_subsequent_missing_values() {
+    use laravel_lighthouse::{AuthUser, InjectionValues};
+    use std::time::Duration;
+
+    let barrier = Arc::new(tokio::sync::Barrier::new(2));
+    let observed = Arc::clone(&barrier);
+    let graphql = GraphQL::build(
+        Lighthouse::new()
+            .schema_sdl(
+                r#"
+        type Query { value(scope_id: String): String @field(resolver: "Echo")
+            @inject(context: "client.id", name: "scope_id") }
+    "#,
+            )
+            .resolver("Echo", move |info| {
+                let barrier = Arc::clone(&observed);
+                async move {
+                    assert_eq!(info.context.user().unwrap().attributes()["id"], "same-user");
+                    let value = info.args["scope_id"].clone();
+                    if value.is_string() {
+                        barrier.wait().await;
+                    }
+                    Ok(value)
+                }
+            }),
+    )
+    .unwrap();
+    let user = || AuthUser::new(json!({ "id": "same-user" }).as_object().unwrap().clone(), ());
+    let context = |values: Value| {
+        Context::new(source())
+            .with_user(Some(user()))
+            .with_injection_values(InjectionValues::try_new(values.as_object().unwrap().clone()).unwrap())
+            .unwrap()
+    };
+    let first = context(json!({ "client": { "id": "server-a" } }));
+    let retained = first.clone();
+    drop(first);
+    let second = context(json!({ "client": { "id": "server-b" } }));
+    let query = r#"{ value(scope_id: "caller-spoof") }"#;
+    let (a, b) = tokio::time::timeout(
+        Duration::from_secs(5),
+        futures_util::future::join(
+            graphql.execute_json(query, retained),
+            graphql.execute_json(query, second),
+        ),
+    )
+    .await
+    .expect("overlapping requests must rendezvous and complete");
+    assert_eq!(a, json!({ "data": { "value": "server-a" } }));
+    assert_eq!(b, json!({ "data": { "value": "server-b" } }));
+    for fresh in [
+        Context::new(source()).with_user(Some(user())),
+        context(json!({ "other": {} })),
+        context(json!({ "client": {} })),
+        context(json!({ "client": { "id": null } })),
+        context(json!({ "client": "not-an-object" })),
+    ] {
+        assert_eq!(
+            graphql.execute_json(query, fresh).await,
+            json!({ "data": { "value": null } })
+        );
+    }
+}
+
+#[tokio::test]
+async fn injection_values_partition_cache_only_when_retained_in_effective_arguments() {
+    use laravel_lighthouse::{AuthUser, InjectionValues};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    #[derive(Default)]
+    struct RecordingCache(Mutex<std::collections::HashMap<String, Value>>);
+
+    impl DataSource for RecordingCache {
+        fn select(&self, _: QuerySpec) -> BoxFuture<'_, laravel_lighthouse::Result<Vec<Row>>> {
+            Box::pin(async { panic!("this fixture must not read database rows") })
+        }
+        fn aggregate(
+            &self,
+            _: QuerySpec,
+            _: Aggregate,
+            _: String,
+            _: Option<String>,
+        ) -> BoxFuture<'_, laravel_lighthouse::Result<Vec<(Value, Value)>>> {
+            Box::pin(async { panic!("this fixture must not aggregate database rows") })
+        }
+        fn mutate(&self, _: Vec<Mutation>) -> BoxFuture<'_, laravel_lighthouse::Result<Vec<MutationOutput>>> {
+            Box::pin(async { panic!("this fixture must not mutate database rows") })
+        }
+        fn cache_get(&self, key: String) -> BoxFuture<'_, laravel_lighthouse::Result<Option<Value>>> {
+            let value = self.0.lock().unwrap().get(&key).cloned();
+            Box::pin(async move { Ok(value) })
+        }
+        fn cache_put(
+            &self,
+            key: String,
+            value: Value,
+            _: Option<Duration>,
+        ) -> BoxFuture<'_, laravel_lighthouse::Result<()>> {
+            self.0.lock().unwrap().insert(key, value);
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    let leaf_calls = Arc::new(AtomicUsize::new(0));
+    let renamed_calls = Arc::new(AtomicUsize::new(0));
+    let parent_calls = Arc::new(AtomicUsize::new(0));
+    let dropped_calls = Arc::new(AtomicUsize::new(0));
+    let leaf = Arc::clone(&leaf_calls);
+    let renamed = Arc::clone(&renamed_calls);
+    let parent = Arc::clone(&parent_calls);
+    let dropped = Arc::clone(&dropped_calls);
+    let graphql = GraphQL::build(
+        Lighthouse::new()
+            .schema_sdl(
+                r#"
+        type Query {
+            leaf(scope_id: String): String @field(resolver: "Leaf") @cache(private: true)
+                @inject(context: "client.id", name: "scope_id")
+            renamed(scope_id: String @rename(attribute: "effective_scope")): String
+                @field(resolver: "Renamed") @cache(private: true) @inject(context: "client.id", name: "scope_id")
+            parent: Parent @field(resolver: "Parent") @cache(private: true)
+            dropped(scope_id: String @drop): String @field(resolver: "Dropped") @cache(private: true)
+                @inject(context: "client.id", name: "scope_id")
+        }
+        type Parent {
+            source: String
+            child(scope_id: String): String @field(resolver: "Child")
+                @inject(context: "client.id", name: "scope_id")
+        }
+    "#,
+            )
+            .resolver("Leaf", move |info| {
+                leaf.fetch_add(1, Ordering::SeqCst);
+                async move { Ok(info.args["scope_id"].clone()) }
+            })
+            .resolver("Renamed", move |info| {
+                renamed.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    assert!(!info.args.contains_key("scope_id"));
+                    Ok(info.args["effective_scope"].clone())
+                }
+            })
+            .resolver("Parent", move |info| {
+                parent.fetch_add(1, Ordering::SeqCst);
+                async move { Ok(json!({ "source": info.context.user().unwrap().attributes()["selected_scope"] })) }
+            })
+            .resolver("Dropped", move |info| {
+                dropped.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    assert!(!info.args.contains_key("scope_id"));
+                    Ok(info.context.user().unwrap().attributes()["selected_scope"].clone())
+                }
+            })
+            .resolver("Child", |info| async move { Ok(info.args["scope_id"].clone()) }),
+    )
+    .unwrap();
+    let cache = Arc::new(RecordingCache::default());
+    let context = |id: &str| {
+        let source: Arc<dyn DataSource> = cache.clone();
+        let user = AuthUser::new(
+            json!({ "id": "same-user", "selected_scope": id })
+                .as_object()
+                .unwrap()
+                .clone(),
+            (),
+        );
+        Context::new(source)
+            .with_user(Some(user))
+            .with_injection_values(
+                InjectionValues::try_new(json!({ "client": { "id": id } }).as_object().unwrap().clone()).unwrap(),
+            )
+            .unwrap()
+    };
+    let query = "{ leaf renamed parent { source child } dropped }";
+    assert_eq!(
+        graphql.execute_json(query, context("server-a")).await,
+        json!({ "data": {
+        "leaf": "server-a", "renamed": "server-a",
+        "parent": { "source": "server-a", "child": "server-a" }, "dropped": "server-a"
+    } })
+    );
+    for _ in 0..2 {
+        // Child completion still injects the current value, but cannot repair its cached parent's data/key.
+        assert_eq!(
+            graphql.execute_json(query, context("server-b")).await,
+            json!({ "data": {
+            "leaf": "server-b", "renamed": "server-b",
+            "parent": { "source": "server-a", "child": "server-b" }, "dropped": "server-a"
+        } })
+        );
+    }
+    assert_eq!(
+        leaf_calls.load(Ordering::SeqCst),
+        2,
+        "retained injected arguments partition leaf cache entries"
+    );
+    assert_eq!(
+        renamed_calls.load(Ordering::SeqCst),
+        2,
+        "renamed arguments remain in effective cache keys"
+    );
+    assert_eq!(
+        parent_calls.load(Ordering::SeqCst),
+        1,
+        "child-only injection does not partition the parent cache"
+    );
+    assert_eq!(
+        dropped_calls.load(Ordering::SeqCst),
+        1,
+        "dropped arguments do not partition a private cache"
+    );
+}
+
+#[tokio::test]
 async fn executes_directives_over_a_custom_data_source() {
     let graphql = GraphQL::build(lighthouse()).unwrap();
     let source = source();

@@ -18,6 +18,8 @@ All notable changes to this project are documented here. The format follows
 - `@whereNull` and `@whereNotNull` accept a fixed `value` on model query fields.
 - Laravel-feature `ResolveInfo::enhance_builder` adds supported `@eq` filters, registered scopes and soft-delete
   exclusion to canonical caller-owned model queries without executing or replacing them.
+- `InjectionValues` supplies immutable server-owned `@inject` roots, attached once per request through
+  `Context` or trusted HTTP request extensions.
 
 ### Changed
 
