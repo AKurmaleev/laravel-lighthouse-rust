@@ -1072,6 +1072,7 @@ pub(crate) fn plan_field(
 
     let simple = middleware.is_empty()
         && matches!(resolver, Resolver::Attribute(_))
+        && validator.is_none()
         && guards.is_none()
         && cans.is_empty()
         && throttle.is_none()

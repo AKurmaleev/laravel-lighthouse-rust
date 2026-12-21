@@ -192,3 +192,21 @@ PHP sources and tests were consulted, not executed or copied; no PHP error-equiv
   field/input rules, validation paths and valid inputs.
 
 Rule-parse failures are internal errors, not user validation errors. The accepted rule set is unchanged.
+
+## Native attribute-field validator dispatch (not PHP ports)
+
+Reference: nuwave/lighthouse v6.79.0, commit **`0f93c06315d3f3fc264c2076721ef194e270b572`**,
+`src/Validation/ValidatorDirective.php::rules`, `::manipulateFieldDefinition` and
+`tests/Integration/Validation/ValidatorDirectiveTest.php::testExplicitValidatorOnField`.
+PHP was consulted, not executed or copied. These native tests do not establish full PHP parity:
+
+- `core.rs::attribute_field_invokes_its_registered_validator`: public GraphQL execution calls an empty-rule
+  validator once with its arguments while preserving the stored attribute value. The custom data source's
+  default validation is a no-op; this is callback dispatch coverage, not invalid-input rejection.
+- `attribute_validator.rs::attribute_validator_enforces_rules_and_preserves_plain_fields_over_http`: real
+  HTTP and in-memory SQLite exercise supported required/email rules, valid/default arguments, invalid/null
+  rejection, aliased error paths and unaffected plain attributes. Requires `laravel`, not `search`, so the same
+  contract runs with default features and with `--no-default-features --features laravel,sqlite`.
+
+Field validators now use the ordinary argument/validation pipeline instead of the attribute-only fast path.
+This does not change the supported rules or add traversal through multiple nested input-list dimensions.
