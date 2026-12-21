@@ -63,6 +63,30 @@ All notable changes to this project are documented here. The format follows
 - `node` and `@globalId` preserve text keys such as `007` when decoding Relay IDs. The Laravel adapter binds
   integer-looking IDs as text for known string keys so that `7` and `007` select distinct rows on MySQL.
 
+### Thanks
+
+Most of this release came from contributors. Thank you:
+
+- [@AKurmaleev](https://github.com/AKurmaleev) for custom `@paginate` resolvers
+  ([#27](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/27)), shared enhancement inputs
+  ([#30](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/30)), builder conditions and ordering
+  ([#31](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/31)), validator rule errors
+  ([#33](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/33)), eager scopes on the related model
+  ([#34](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/34)), server context injection
+  ([#35](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/35)), the enhancement scope test
+  ([#38](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/38)), eager scope literal checks
+  ([#39](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/39)) and validators on attribute fields
+  ([#40](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/40)).
+- [@paulfbusch](https://github.com/paulfbusch) for pivot data in paginated `@belongsToMany`
+  ([#26](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/26)), pagination on `@morphToMany`,
+  `@morphedByMany` and `@hasManyThrough` ([#32](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/32)),
+  `@whereNull` and `@whereNotNull` on fields ([#36](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/36))
+  and the upsert fixes for text IDs and identifying columns
+  ([#37](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/37)).
+- [@pasloc](https://github.com/pasloc) for the `before_transform` schema hook
+  ([#41](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/41)) and async argument directives
+  ([#42](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/42)).
+
 ## [0.9.0] - 2026-12-19
 
 ### Added
