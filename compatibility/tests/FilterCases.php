@@ -23,6 +23,11 @@ final class FilterCases
                 notes(labelIsNull: $isNull, labelIsNotNull: $isNotNull) { id label }
             }
             GRAPHQL;
+        $listFilters = <<<'GRAPHQL'
+            query Notes($labels: [String!], $excluded: [String!]) {
+                notes(labels: $labels, excludedLabels: $excluded) { id label }
+            }
+            GRAPHQL;
         $withDefault = 'query ($isNull: Boolean = true) { notes(labelIsNull: $isNull) { id label } }';
         $byLabel = 'query ($label: String) { notes(label: $label) { id label } }';
         $ignoreNull = 'query ($label: String) { notes(optionalLabel: $label) { id label } }';
@@ -54,6 +59,30 @@ final class FilterCases
             '@whereKey with null matches nothing' => $case($byKey, ['ids' => null], []),
             '@whereKey with an empty list matches nothing' => $case($byKey, ['ids' => []], []),
             '@whereKey narrows the labeled notes' => $case($byKey, ['ids' => ['11', '22', '33']], [$blue]),
+
+            '@in matches both labels in a variable' => $case($listFilters, ['labels' => ['green', 'blue']], $labeled),
+            '@notIn excludes both labels in a variable' => $case($listFilters, ['excluded' => ['blue', 'green']], []),
+            '@in accepts a scalar for a list variable' => $case($listFilters, ['labels' => 'blue'], [$blue]),
+            '@notIn accepts a scalar for a list variable' => $case($listFilters, ['excluded' => 'blue'], [$green]),
+
+            '@notIn removes one of two labels selected by @in' => $case(
+                $listFilters, ['labels' => ['blue', 'green'], 'excluded' => ['blue']], [$green],
+            ),
+            '@notIn removes the only label selected by @in' => $case(
+                $listFilters, ['labels' => ['blue'], 'excluded' => ['blue']], [],
+            ),
+            '@notIn still applies when @in is null' => $case(
+                $listFilters, ['labels' => null, 'excluded' => ['blue']], [$green],
+            ),
+            'An empty @in list matches nothing even with @notIn' => $case(
+                $listFilters, ['labels' => [], 'excluded' => ['blue']], [],
+            ),
+            '@in still applies when @notIn is null' => $case(
+                $listFilters, ['labels' => ['green'], 'excluded' => null], [$green],
+            ),
+            '@in still applies when the @notIn list is empty' => $case(
+                $listFilters, ['labels' => ['green'], 'excluded' => []], [$green],
+            ),
 
             // Use literals on a field without @whereKey, which has its own list coercion.
             '@in ignores null' => $case('{ notes(labels: null) { id label } }', [], $all),
