@@ -1,5 +1,15 @@
 # PHP-to-Rust test mapping
 
+## Native injection fingerprint controls (not PHP ports)
+
+`injection_cache.rs` exercises the public GraphQL/DataSource boundary: versioned projected keys,
+validation-before-injection, shared invalidation, absent/empty/typed projections, recursive object-order
+equivalence with preserved original values, and combined projected model-query `@whereKey` cache identity.
+The model control records both constraints on the configured model key and distinguishes cache hits
+from reads across filters and projections. `serde_json/preserve_order` is enabled for tests so reordered
+objects cannot become equivalent merely through the map backend. These are native controls, not PHP
+parity proof. Consulted PHP injection/cache sources were read, not executed or copied; see [NOTICE](../NOTICE).
+
 Unless noted otherwise, oracle: **nuwave/lighthouse v6.72.5**, commit **`574cdcfe20331cb8bb8c3a82288a3d78f9656561`**.
 PHP sources were consulted, not executed; these are selected contract adaptations, not full-suite parity.
 Original copyright and MIT notices remain in adapted test files and [NOTICE](../NOTICE).

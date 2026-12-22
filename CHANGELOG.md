@@ -4,6 +4,15 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project follows
 [Semantic Versioning](https://semver.org/) (0.x releases may change the API between minor versions).
 
+## [Unreleased]
+
+### Changed
+
+- Fingerprint frozen injection projections once with SHA-256 in a projected-only versioned cache namespace.
+  Recursively ignore object insertion order without changing original values; preserve arrays, scalar types,
+  model key filters, unprojected keys and shared invalidation. Projected entries start cold. Effective arguments,
+  record IDs and private-user components can remain visible; this is not blanket redaction or authorization.
+
 ## [0.11.0] - 2026-12-21
 
 ### Security
