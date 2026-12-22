@@ -1997,12 +1997,16 @@ async fn failed_nullable_fields_return_null_with_only_the_original_error() {
             scalar DateTimeTz
             enum Status { READY }
             type Query { records: [Record!]! @field(resolver: "Records") }
-            type Profile { name: String! @field(resolver: "Name") }
+            interface Named { name: String! }
+            type Profile implements Named { name: String! @field(resolver: "Name") }
+            union Subject = Profile
             type Record {
                 id: ID!
                 date: DateTimeTz @field(resolver: "Fail")
                 status: Status @field(resolver: "Fail")
                 profile: Profile @field(resolver: "Fail")
+                named: Named @field(resolver: "Fail")
+                subject: Subject @field(resolver: "Fail")
                 dates: [DateTimeTz!] @field(resolver: "Fail")
             }
             "#,
@@ -2014,7 +2018,14 @@ async fn failed_nullable_fields_return_null_with_only_the_original_error() {
         .resolver("Fail", |_| async { Err(laravel_lighthouse::Error::client("denied")) });
     let graphql = GraphQL::build(lighthouse).unwrap();
 
-    for field in ["date", "status", "profile { name }", "dates"] {
+    for field in [
+        "date",
+        "status",
+        "profile { name }",
+        "named { name }",
+        "subject { ... on Profile { name } }",
+        "dates",
+    ] {
         let query = format!("{{ records {{ id result: {field} }} }}");
         let response = run(&graphql, Arc::new(Memory::default()), &query).await;
         assert_eq!(

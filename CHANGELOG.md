@@ -8,8 +8,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
-- Failed nullable scalar, enum and object fields now return `null` with the original error, without
-  additional type errors or calls to child resolvers.
+- Failed nullable scalar, enum, object, interface and union fields now return `null` with only the
+  original error, and child resolvers are not called.
 
 ## [0.11.0] - 2026-12-21
 
