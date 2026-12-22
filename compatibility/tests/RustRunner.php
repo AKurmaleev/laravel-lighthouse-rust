@@ -22,7 +22,12 @@ final class RustRunner
         $batch = [];
 
         foreach ($requests as $id => $request) {
-            $batch[] = ['id' => $id] + $request;
+            $batch[] = [
+                'id' => $id,
+                'query' => $request['query'],
+                // Encode an empty variable map as {} while keeping list values such as ids: [].
+                'variables' => (object) $request['variables'],
+            ];
         }
 
         $process = new Process(['cargo', 'run', '--quiet', '--locked'], dirname(__DIR__));

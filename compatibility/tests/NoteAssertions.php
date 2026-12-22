@@ -1,0 +1,104 @@
+<?php declare(strict_types=1);
+
+namespace Compatibility;
+
+use Illuminate\Support\Carbon;
+use PHPUnit\Framework\Assert;
+use stdClass;
+
+final class NoteAssertions
+{
+    private const LABELS = [11 => null, 22 => 'blue', 33 => 'blue', 44 => 'green', 55 => null, 66 => 'green'];
+
+    /**
+     * @param  list<string>  $ids
+     * @param  list<int>  $deleted
+     */
+    public static function assertMutation(string $engine, stdClass $result, array $ids, array $deleted): void
+    {
+        $notes = array_map(static fn (string $id): array => ['id' => $id], $ids);
+        self::assertResponse($engine, $result, $notes);
+
+        $before = self::assertInitialState($engine, $result->before);
+        $after = self::assertRows("$engine after", $result->after);
+        Assert::assertSame($deleted, array_keys($after), "$engine deleted IDs after the mutation");
+        Assert::assertSame(
+            array_column($result->before, 'title', 'id'),
+            array_column($result->after, 'title', 'id'),
+            "$engine changed a note title",
+        );
+
+        // Compare existing timestamps exactly. The two apps set new ones independently.
+        foreach ($before as $id => $timestamp) {
+            if (isset($after[$id])) {
+                Assert::assertSame($timestamp, $after[$id], "$engine changed the deletion time of note $id");
+            }
+        }
+    }
+
+    /** @param  list<array{id: string, label: ?string}>  $notes */
+    public static function assertFilter(string $engine, stdClass $result, array $notes): void
+    {
+        self::assertResponse($engine, $result, $notes);
+        self::assertInitialState($engine, $result->before);
+        self::assertSameRows($result->before, $result->after, "$engine changed notes during a read");
+    }
+
+    /**
+     * @param  list<stdClass>  $expected
+     * @param  list<stdClass>  $actual
+     */
+    public static function assertSameRows(array $expected, array $actual, string $message): void
+    {
+        Assert::assertSame(array_map(get_object_vars(...), $expected), array_map(get_object_vars(...), $actual), $message);
+    }
+
+    /** @param  list<array{id: string, label?: ?string}>  $notes */
+    private static function assertResponse(string $engine, stdClass $result, array $notes): void
+    {
+        Assert::assertSame(200, $result->status, "$engine HTTP status");
+        Assert::assertSame(
+            json_encode(['data' => ['notes' => $notes]], JSON_THROW_ON_ERROR | JSON_PRETTY_PRINT),
+            json_encode($result->body, JSON_THROW_ON_ERROR | JSON_PRETTY_PRINT),
+            "$engine GraphQL response",
+        );
+    }
+
+    /**
+     * @param  list<stdClass>  $rows
+     * @return array<int, string>
+     */
+    private static function assertInitialState(string $engine, array $rows): array
+    {
+        $times = self::assertRows("$engine before", $rows);
+        Assert::assertSame([33, 55, 66], array_keys($times), "$engine initially deleted IDs");
+
+        return $times;
+    }
+
+    /**
+     * @param  list<stdClass>  $rows
+     * @return array<int, string>
+     */
+    private static function assertRows(string $state, array $rows): array
+    {
+        Assert::assertSame(array_keys(self::LABELS), array_column($rows, 'id'), "$state note IDs");
+        Assert::assertSame(self::LABELS, array_column($rows, 'label', 'id'), "$state note labels");
+
+        $times = array_column($rows, 'deleted_at', 'id');
+        Assert::assertCount(count($rows), $times, "$state missing deleted_at value");
+
+        $deleted = array_filter($times, static fn ($value): bool => $value !== null);
+        Assert::assertContainsOnlyString($deleted, "$state deletion times");
+
+        foreach ($deleted as $id => $timestamp) {
+            Assert::assertTrue(
+                Carbon::hasFormat($timestamp, 'Y-m-d H:i:s')
+                    && Carbon::parse($timestamp, 'UTC')->toDateTimeString() === $timestamp,
+                "$state invalid deleted_at for note $id: $timestamp",
+            );
+        }
+
+        return $deleted;
+    }
+}
