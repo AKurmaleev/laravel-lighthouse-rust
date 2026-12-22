@@ -1,0 +1,30 @@
+{
+    "name": "laravel-lighthouse-rust/compatibility",
+    "description": "PHP compatibility tests for the Laravel Lighthouse Rust port",
+    "type": "project",
+    "license": "MIT",
+    "require": {
+        "php": "^8.3",
+        "ext-pdo_sqlite": "*"
+    },
+    "require-dev": {
+        "nuwave/lighthouse": "6.79.0",
+        "orchestra/testbench": "^11.0",
+        "phpunit/phpunit": "^12.5",
+        "symfony/process": "^7.3"
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Compatibility\\": "tests/"
+        }
+    },
+    "scripts": {
+        "test": "@php vendor/bin/phpunit --bootstrap vendor/autoload.php --testdox --fail-on-empty-test-suite --fail-on-skipped tests"
+    },
+    "config": {
+        "platform": {
+            "php": "8.3.0"
+        },
+        "sort-packages": true
+    }
+}

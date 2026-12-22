@@ -1,0 +1,18 @@
+type Note {
+    id: ID!
+    title: String!
+}
+
+type Query {
+    notes: [Note!]! @all
+}
+
+type Mutation {
+    deleteNotes(ids: [ID!]! @whereKey, take: Int @limit): [Note!]!
+        @delete
+        @orderBy(column: "id", direction: DESC)
+
+    restoreNotes(ids: [ID!]! @whereKey, take: Int @limit): [Note!]!
+        @restore
+        @orderBy(column: "id", direction: DESC)
+}
