@@ -109,13 +109,12 @@ impl Error {
                         Value::List(list.iter().cloned().map(Value::from).collect()),
                     );
                 }
-                async_graphql::Error::new(self.to_string()).extend_with(move |_, ext| {
-                    ext.set("validation", Value::Object(map.clone()));
+                async_graphql::Error::new(self.to_string()).extend_with(|_, ext| {
+                    ext.set("validation", Value::Object(map));
                 })
             }
             Self::Internal(message) if debug => {
-                let message = message.clone();
-                async_graphql::Error::new("Internal server error").extend_with(move |_, ext| {
+                async_graphql::Error::new("Internal server error").extend_with(|_, ext| {
                     ext.set("debugMessage", message.clone());
                 })
             }
