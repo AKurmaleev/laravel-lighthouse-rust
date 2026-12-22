@@ -48,7 +48,54 @@ final class NoteAssertionsTest extends TestCase
         NoteAssertions::assertMutation('Rust', $result, ['22'], [22, 33, 55, 66]);
     }
 
+    public function test_rejects_a_changed_label_after_a_mutation(): void
+    {
+        $result = $this->limitedDelete();
+        $result->after[3]->label = 'blue';
+
+        $this->expectException(AssertionFailedError::class);
+        $this->expectExceptionMessage('after note labels');
+        NoteAssertions::assertMutation('Rust', $result, ['22'], [22, 33, 55, 66]);
+    }
+
+    public function test_rejects_a_missing_label_when_null_is_expected(): void
+    {
+        $result = $this->withNotes([['id' => '11']]);
+
+        $this->expectException(AssertionFailedError::class);
+        $this->expectExceptionMessage('GraphQL response');
+        NoteAssertions::assertFilter('Rust', $result, [['id' => '11', 'label' => null]]);
+    }
+
+    public function test_rejects_an_extra_deleted_note_in_a_filtered_response(): void
+    {
+        $blue = ['id' => '22', 'label' => 'blue'];
+        $result = $this->withNotes([$blue, ['id' => '33', 'label' => 'blue']]);
+
+        $this->expectException(AssertionFailedError::class);
+        $this->expectExceptionMessage('GraphQL response');
+        NoteAssertions::assertFilter('Rust', $result, [$blue]);
+    }
+
+    public function test_rejects_a_write_to_a_deleted_note_during_a_read(): void
+    {
+        $result = $this->withNotes([]);
+        $result->after[5]->deleted_at = '2026-01-02 12:00:00';
+
+        $this->expectException(AssertionFailedError::class);
+        $this->expectExceptionMessage('changed notes during a read');
+        NoteAssertions::assertFilter('Rust', $result, []);
+    }
+
     private function limitedDelete(): stdClass
+    {
+        $result = $this->withNotes([['id' => '22']]);
+        $result->after[1]->deleted_at = '2026-01-02 12:00:00';
+
+        return $result;
+    }
+
+    private function withNotes(array $notes): stdClass
     {
         $before = [];
 
@@ -62,11 +109,11 @@ final class NoteAssertionsTest extends TestCase
         }
 
         $after = array_map(static fn (stdClass $row): stdClass => clone $row, $before);
-        $after[1]->deleted_at = '2026-01-02 12:00:00';
+        $notes = array_map(static fn (array $note): stdClass => (object) $note, $notes);
 
         return (object) [
             'status' => 200,
-            'body' => (object) ['data' => (object) ['notes' => [(object) ['id' => '22']]]],
+            'body' => (object) ['data' => (object) ['notes' => $notes]],
             'before' => $before,
             'after' => $after,
         ];
