@@ -6,8 +6,19 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `Context::with_source` lets you replace or wrap the data source before execution while keeping
+  the signed-in user, IP address, uploads, spawner and injection values.
+
+### Changed
+
+- `GraphQL::execute` skips a copy of the request context when no lifecycle hooks are registered.
+
 ### Fixed
 
+- Failed nullable scalar, enum, object, interface and union fields now return `null` with only the
+  original error, and child resolvers are not called.
 - `ResolveInfo::enhance_builder` now rejects an `@orderBy` list entry with a blank column instead of
   ignoring it. Native `@orderBy` is unchanged.
 
