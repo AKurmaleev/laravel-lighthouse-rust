@@ -27,8 +27,9 @@ and GraphQL request.
 The [filter cases](tests/FilterCases.php) compare ordered IDs and labels and check
 that every row stays unchanged. They cover omitted variables, explicit nulls,
 defaults, combined filters and single values passed to list arguments.
-For example, omitting `ids` on `notesWithLabel` returns both labeled notes.
-Passing `null` or `[]` returns none.
+By default, `notesWithLabel` returns both active labeled notes. Passing `null`
+or `[]` for `ids` returns none. The `@softDeletes` cases also check how
+`trashed: ONLY` and `trashed: WITH` interact with ID and label filters.
 
 The [mutation cases](tests/MutationCases.php) check the response and every row
 after `@delete` and `@restore` with `@whereKey`. With `@limit` set to one, both
