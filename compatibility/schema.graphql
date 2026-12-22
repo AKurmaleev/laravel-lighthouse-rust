@@ -9,7 +9,9 @@ type Query {
         labelIsNull: Boolean @whereNull(key: "label")
         labelIsNotNull: Boolean @whereNotNull(key: "label")
         label: String @eq
+        notLabel: String @neq(key: "label")
         optionalLabel: String @where(key: "label", ignoreNull: true)
+        afterId: Int @where(key: "id", operator: ">")
         labels: [String!] @in(key: "label")
         excludedLabels: [String!] @notIn(key: "label")
     ): [Note!]! @all @orderBy(column: "id", direction: ASC)

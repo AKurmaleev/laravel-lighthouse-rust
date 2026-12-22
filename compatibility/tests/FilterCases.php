@@ -30,7 +30,9 @@ final class FilterCases
             GRAPHQL;
         $withDefault = 'query ($isNull: Boolean = true) { notes(labelIsNull: $isNull) { id label } }';
         $byLabel = 'query ($label: String) { notes(label: $label) { id label } }';
+        $notLabel = 'query ($label: String) { notes(notLabel: $label) { id label } }';
         $ignoreNull = 'query ($label: String) { notes(optionalLabel: $label) { id label } }';
+        $afterId = 'query ($id: Int) { notes(afterId: $id) { id label } }';
         $byKey = 'query ($ids: [ID!]) { notes: notesWithLabel(ids: $ids) { id label } }';
 
         $case = static fn (string $query, array $variables, array $notes): array => [
@@ -52,8 +54,11 @@ final class FilterCases
 
             '@eq with null selects unlabeled notes' => $case($byLabel, ['label' => null], [$unlabeled]),
             '@eq matches the given label' => $case($byLabel, ['label' => 'blue'], [$blue]),
+            '@neq excludes matching and null labels' => $case($notLabel, ['label' => 'blue'], [$green]),
+            '@neq with null selects labeled notes' => $case($notLabel, ['label' => null], $labeled),
             '@where with ignoreNull skips null' => $case($ignoreNull, ['label' => null], $all),
             '@where with ignoreNull still matches a label' => $case($ignoreNull, ['label' => 'blue'], [$blue]),
+            '@where with > selects only higher IDs' => $case($afterId, ['id' => 22], [$green]),
 
             'Omitting IDs keeps the fixed @whereNotNull filter' => $case($byKey, [], $labeled),
             '@whereKey with null matches nothing' => $case($byKey, ['ids' => null], []),
