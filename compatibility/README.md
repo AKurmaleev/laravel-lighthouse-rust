@@ -32,10 +32,10 @@ or `[]` for `ids` returns none. The `@softDeletes` cases also check how
 `trashed: ONLY` and `trashed: WITH` interact with ID and label filters.
 
 The [mutation cases](tests/MutationCases.php) check the response and every row
-after `@delete` and `@restore` with `@whereKey`. With `@limit` set to one, both
-return a single ID. PHP changes both matching rows while Rust changes only
-the returned row. Each side has an explicit expectation so a change to either
-behavior fails the test.
+after `@delete` and `@restore` with `@whereKey`. By default,
+PHP applies `@limit` to the response. Rust also limits the write. With `take: 0`,
+both return an empty list, but PHP changes both matching rows and Rust changes
+none.
 
 When clients omit `ids` on `deleteNotesByTitle` or `restoreNotesByTitle`,
 PHP selects rows by title alone. Rust rejects the mutation and leaves every row

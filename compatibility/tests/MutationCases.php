@@ -82,6 +82,24 @@ final class MutationCases
                 'ids' => [],
                 'deleted' => [33, 55, 66],
             ],
+            'Delete with a zero limit returns no IDs (PHP deletes both matches, Rust deletes none)' => [
+                'request' => [
+                    'query' => $deleteNotes,
+                    'variables' => ['ids' => ['11', '22'], 'take' => 0],
+                ],
+                'ids' => [],
+                'deleted' => [11, 22, 33, 55, 66],
+                'rustDeleted' => [33, 55, 66],
+            ],
+            'Restore with a zero limit returns no IDs (PHP restores both matches, Rust restores none)' => [
+                'request' => [
+                    'query' => $restoreNotes,
+                    'variables' => ['ids' => ['33', '55'], 'take' => 0],
+                ],
+                'ids' => [],
+                'deleted' => [66],
+                'rustDeleted' => [33, 55, 66],
+            ],
 
             'Delete by title within the selected IDs' => [
                 'request' => ['query' => $deleteNotesByTitle, 'variables' => ['ids' => ['11', '22']]],
@@ -104,6 +122,11 @@ final class MutationCases
                 'ids' => [],
                 'deleted' => [33, 55, 66],
             ],
+            'Delete by title with a disjoint ID list matches nothing' => [
+                'request' => ['query' => $deleteNotesByTitle, 'variables' => ['ids' => ['11']]],
+                'ids' => [],
+                'deleted' => [33, 55, 66],
+            ],
 
             'Restore by title within the selected IDs' => [
                 'request' => ['query' => $restoreNotesByTitle, 'variables' => ['ids' => ['33', '55']]],
@@ -123,6 +146,11 @@ final class MutationCases
             ],
             'Restore by title with an empty ID list matches nothing' => [
                 'request' => ['query' => $restoreNotesByTitle, 'variables' => ['ids' => []]],
+                'ids' => [],
+                'deleted' => [33, 55, 66],
+            ],
+            'Restore by title with a disjoint ID list matches nothing' => [
+                'request' => ['query' => $restoreNotesByTitle, 'variables' => ['ids' => ['33']]],
                 'ids' => [],
                 'deleted' => [33, 55, 66],
             ],
