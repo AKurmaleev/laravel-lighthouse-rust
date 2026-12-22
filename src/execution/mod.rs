@@ -387,12 +387,15 @@ impl GraphQL {
     /// Run a request with a per-request [`Context`].
     pub async fn execute(&self, request: impl Into<Request>, context: Context) -> Response {
         let mut request = request.into();
-        if !self.shared.lighthouse.lifecycle.is_empty()
-            && let Err(error) = request.parsed_query()
-        {
+        let lifecycle = &self.shared.lighthouse.lifecycle;
+        if lifecycle.is_empty() {
+            return self.execute_operation(request, context).await;
+        }
+
+        if let Err(error) = request.parsed_query() {
             return Response::from_errors(vec![error]);
         }
-        let mut hooks = crate::lifecycle::OperationHooks::new(&self.shared.lighthouse.lifecycle);
+        let mut hooks = crate::lifecycle::OperationHooks::new(lifecycle);
         let started = hooks
             .start(crate::lifecycle::StartExecution {
                 document: &self.shared.document,
