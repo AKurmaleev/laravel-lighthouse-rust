@@ -2651,3 +2651,88 @@ async fn argument_builder_runs_after_builder_methods_and_before_where_conditions
     let query = r#"{ users(where: { column: NAME, value: "Ada" }, team: 2, active: true) { id } }"#;
     assert_eq!(run(&graph, source, query).await, json!({"data":{"users":[{"id":"1"}]}}));
 }
+
+#[tokio::test]
+async fn single_values_are_one_item_lists_for_every_list_argument() {
+    use async_graphql::{Request, Variables};
+
+    let graphql = GraphQL::build(
+        Lighthouse::new()
+            .schema_sdl(
+                r#"
+                input Filter { ids: [ID!], grid: [[Int]] }
+                type Query {
+                    posts(ids: [ID!] @in(key: "id")): [Post!]! @all
+                    echo(ids: [ID!], grid: [[Int]], filter: Filter, filters: [Filter!],
+                        fallback: [Int] = 7): String! @field(resolver: "Echo")
+                    global(ids: [ID!] @globalId): String! @field(resolver: "Echo")
+                }
+                type Post { id: ID! }
+                "#,
+            )
+            .resolver("Echo", |info| async move { Ok(json!(json!(info.args).to_string())) }),
+    )
+    .unwrap();
+
+    let response = run(
+        &graphql,
+        source(),
+        "{ single: posts(ids: 2) { id } list: posts(ids: [2]) { id } unfiltered: posts(ids: null) { id } }",
+    )
+    .await;
+    assert_eq!(
+        response,
+        json!({"data": {
+            "single": [{"id":"2"}], "list": [{"id":"2"}],
+            "unfiltered": [{"id":"1"}, {"id":"2"}, {"id":"3"}]
+        }})
+    );
+
+    let response = graphql
+        .execute_json(
+            Request::new("query($id: ID!) { posts(ids: $id) { id } }")
+                .variables(Variables::from_json(json!({"id":"2"}))),
+            Context::new(source()),
+        )
+        .await;
+    assert_eq!(response, json!({"data": {"posts": [{"id":"2"}]}}));
+
+    // Base64 of "Post:2", which decodes to one [type, id] pair inside the list.
+    for (query, variables, expected) in [
+        (
+            r#"{ out: echo(ids: 2, grid: 1, filter: {ids: 3, grid: [4, null]}, filters: {grid: [[5]]}) }"#,
+            json!({}),
+            json!({"ids":[2], "grid":[[1]], "filter":{"ids":[3], "grid":[[4], null]},
+                "filters":[{"grid":[[5]]}], "fallback":[7]}),
+        ),
+        (
+            "query($ids: [ID!], $grid: [[Int]], $filter: Filter) { out: echo(ids: $ids, grid: $grid, filter: $filter) }",
+            json!({"ids":"2", "grid":1, "filter":{"ids":"3"}}),
+            json!({"ids":[2], "grid":[[1]], "filter":{"ids":[3]}, "fallback":[7]}),
+        ),
+        (
+            "{ out: echo(ids: null, grid: [null], filter: {ids: null}, fallback: null) }",
+            json!({}),
+            json!({"ids":null, "grid":[null], "filter":{"ids":null}, "fallback":null}),
+        ),
+        (
+            "{ out: echo(ids: [2, 3], grid: [[1], [2]]) }",
+            json!({}),
+            json!({"ids":[2, 3], "grid":[[1], [2]], "fallback":[7]}),
+        ),
+        (
+            r#"{ out: global(ids: "UG9zdDoy") }"#,
+            json!({}),
+            json!({"ids":[["Post", 2]]}),
+        ),
+    ] {
+        let response = graphql
+            .execute_json(
+                Request::new(query).variables(Variables::from_json(variables)),
+                Context::new(source()),
+            )
+            .await;
+        let out: Value = serde_json::from_str(response["data"]["out"].as_str().unwrap_or("null")).unwrap();
+        assert_eq!(out, expected, "{query}: {response}");
+    }
+}
