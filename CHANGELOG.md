@@ -9,6 +9,9 @@ All notable changes to this project are documented here. The format follows
 ### Fixed
 
 - `HAS` filters treat a null parent key as zero matches and ignore null keys in related and pivot rows.
+- **Breaking:** a failed non-null field now nulls its nearest nullable parent, or `data` if there is none, and its error has a
+  `path`. A nullable field or list item whose value is rejected (for example an invalid `DateTimeTz`) is now `null`;
+  before, the response left out the failed field.
 
 ## [0.12.0] - 2026-12-22
 
