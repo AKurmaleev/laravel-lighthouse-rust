@@ -11,6 +11,10 @@ All notable changes to this project are documented here. The format follows
 - `Context::with_source` lets you replace or wrap the data source before execution while keeping
   the signed-in user, IP address, uploads, spawner and injection values.
 
+### Changed
+
+- `GraphQL::execute` skips a copy of the request context when no lifecycle hooks are registered.
+
 ## [0.11.0] - 2026-12-21
 
 ### Security
