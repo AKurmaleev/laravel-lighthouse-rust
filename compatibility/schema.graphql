@@ -14,6 +14,7 @@ type Query {
         afterId: Int @where(key: "id", operator: ">")
         titlePattern: String @like(key: "title")
         titleContains: String @like(key: "title", template: "%{}%")
+        idRange: NoteIdRange @whereBetween(key: "id")
         labels: [String!] @in(key: "label")
         excludedLabels: [String!] @notIn(key: "label")
     ): [Note!]! @all @orderBy(column: "id", direction: ASC)
@@ -22,6 +23,11 @@ type Query {
         @all
         @whereNotNull(key: "label", value: true)
         @orderBy(column: "id", direction: ASC)
+}
+
+input NoteIdRange {
+    from: Int!
+    to: Int!
 }
 
 type Mutation {

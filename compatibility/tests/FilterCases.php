@@ -35,6 +35,7 @@ final class FilterCases
         $afterId = 'query ($id: Int) { notes(afterId: $id) { id label } }';
         $titlePattern = 'query ($pattern: String) { notes(titlePattern: $pattern) { id label } }';
         $titleContains = 'query ($text: String) { notes(titleContains: $text) { id label } }';
+        $idRange = 'query ($range: NoteIdRange) { notes(idRange: $range) { id label } }';
         $byKey = 'query ($ids: [ID!]) { notes: notesWithLabel(ids: $ids) { id label } }';
 
         $case = static fn (string $query, array $variables, array $notes): array => [
@@ -71,6 +72,17 @@ final class FilterCases
             '@like and @where narrow the results together' => $case(
                 '{ notes(afterId: 11, titlePattern: "Active%") { id label } }', [], [$blue],
             ),
+
+            '@whereBetween includes both endpoints' => $case(
+                $idRange, ['range' => ['from' => 22, 'to' => 44]], [$blue, $green],
+            ),
+            '@whereBetween matches a note inside the range' => $case(
+                $idRange, ['range' => ['from' => 12, 'to' => 43]], [$blue],
+            ),
+            '@whereBetween with reversed bounds matches nothing' => $case(
+                $idRange, ['range' => ['from' => 44, 'to' => 22]], [],
+            ),
+            '@whereBetween ignores a null range' => $case($idRange, ['range' => null], $all),
 
             'Omitting IDs keeps the fixed @whereNotNull filter' => $case($byKey, [], $labeled),
             '@whereKey with null matches nothing' => $case($byKey, ['ids' => null], []),
