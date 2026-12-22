@@ -36,6 +36,24 @@ final class NoteAssertions
         }
     }
 
+    public static function assertRejectedMutation(string $engine, stdClass $result, string $message): void
+    {
+        Assert::assertSame(200, $result->status, "$engine HTTP status");
+
+        $data = $result->body->data ?? null;
+        Assert::assertInstanceOf(stdClass::class, $data, "$engine GraphQL data shape");
+        Assert::assertSame(['notes' => null], get_object_vars($data), "$engine GraphQL data fields");
+
+        $errors = $result->body->errors ?? null;
+        Assert::assertIsArray($errors, "$engine GraphQL errors");
+        Assert::assertCount(1, $errors, "$engine GraphQL error count");
+        Assert::assertSame($message, $errors[0]->message ?? null, "$engine GraphQL error message");
+        Assert::assertSame(['notes'], $errors[0]->path ?? null, "$engine GraphQL error path");
+
+        self::assertInitialState($engine, $result->before);
+        self::assertSameRows($result->before, $result->after, "$engine changed notes during a rejected mutation");
+    }
+
     /** @param  list<array{id: string, label: ?string}>  $notes */
     public static function assertFilter(string $engine, stdClass $result, array $notes): void
     {
