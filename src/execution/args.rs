@@ -151,6 +151,7 @@ fn prepare_input(
                 continue;
             }
             let lists = if def.has_directive("orderBy")
+                || def.has_directive("whereHasConditions")
                 || def
                     .directive("whereConditions")
                     .is_some_and(|directive| where_handler(directive.args.get("handler")).is_none())

@@ -628,6 +628,10 @@ Unknown pagination types fail at schema build time.
 
 ## Custom where conditions
 
+A single object passed where `@orderBy`, `@whereConditions` or `@whereHasConditions` declares a list, including
+nested `AND` and `OR`, is treated as a one-item list, so validators and resolvers receive the list form. Arguments
+with a custom `handler:` keep the shape the client sent.
+
 Without `relation:`, `@whereHasConditions` infers `company` from an argument named `hasCompany`.
 It takes the text after the first case-sensitive `has` anywhere in the argument name, then lowercases
 its first character; without `has`, it lowercases the argument's first character. Explicit `relation:`
@@ -727,13 +731,6 @@ Groups support AND/OR with scalar comparisons, IN/NOT_IN, two-bound BETWEEN/NOT_
 an omitted or null operator defaults to EQ, while a missing comparison value differs from explicit null.
 Empty groups contribute no predicate; mixed nodes combine their own comparison and groups with AND, unlike
 the inherited PHP boolean inside OR. Client order terms append after caller orders without deduplication.
-For direct field arguments, object singletons at declared `@orderBy` and built-in condition list edges
-are prepared like one-element arrays, including nested AND/OR and variables declared with list types.
-Enum mapping and sanitizing still run before validation and native/helper consumption. User-defined singular
-AND/OR fields stay objects; this does not add condition-lowering support for replacement schemas.
-Custom handlers and unrelated inputs retain their existing preparation. Native `@whereKey` plans retain their
-existing default/null/list coercion before this preparation; already-coerced arrays are not wrapped again.
-This adds no spread behavior or support for `@whereKey` in the helper. Helper depth and leaf-arity limits still apply.
 LIKE/NOT_LIKE retain native Rust case-insensitive matching, not PostgreSQL PHP LIKE semantics; null/pattern
 and driver/type behavior are not full PHP parity. A helper-only guard checks only supplied built-in
 `@whereConditions` payloads: 16 condition-object levels and value depth 32 from the grouped root

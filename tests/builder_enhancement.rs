@@ -284,6 +284,32 @@ async fn native_preparation_coerces_declared_condition_and_order_lists() {
 }
 
 #[laravel::test]
+async fn native_preparation_coerces_singleton_where_has_condition_lists() {
+    let lighthouse = laravel_lighthouse::Lighthouse::new().schema_sdl(
+        r#"
+        type Query {
+            posts(hasCompany: _ @whereHasConditions(columns: ["id"])): [Post!]! @all @orderBy(column: "id")
+        }
+        type Post { id: ID! company: Company! @belongsTo(foreignKey: "user_id") }
+        type Company @model(table: "users") { id: ID! }
+        "#,
+    );
+    let provider = laravel_lighthouse::LighthouseServiceProvider::new(lighthouse).model::<common::Post>();
+    let app = common::app_from(common::configure_with(provider)).await;
+    for (condition, expected) in [
+        ("{AND:[{column:ID,value:999}]}", json!([])),
+        ("{AND:{column:ID,value:999}}", json!([])),
+        ("{AND:[{column:ID,value:1}]}", json!([{"id":"1"},{"id":"2"}])),
+        ("{AND:{column:ID,value:1}}", json!([{"id":"1"},{"id":"2"}])),
+    ] {
+        app.graphql(&format!("{{ posts(hasCompany: {condition}) {{ id }} }}"))
+            .await
+            .assert_graphql_ok()
+            .assert_json_path("data.posts", expected);
+    }
+}
+
+#[laravel::test]
 async fn enhancement_singleton_groups_preserve_depth_and_leaf_arity() {
     fn nested(levels: usize) -> Value {
         let mut value = json!({"column":"ID","operator":"EQ","value":2});

@@ -57,12 +57,8 @@ impl ResolveInfo {
     /// Existing caller joins, predicates, ordering and other builder state are retained;
     /// appended leaf columns and order terms are qualified to the canonical model table.
     /// Client orders append after caller orders in supplied order, without deduplication.
-    /// Shared native/helper preparation accepts object singletons at declared list edges in
-    /// direct order and built-in condition arguments, including nested AND/OR and list-declared
-    /// variables, before enum mapping and sanitizing. Actual singular replacement fields remain
-    /// objects; custom handlers and unrelated inputs keep their existing preparation. Already-coerced
-    /// native key-filter lists are not wrapped again. This adds no helper support for `@whereKey`,
-    /// spread behavior or replacement-schema lowering, and does not relax depth or leaf-arity checks.
+    /// A single object at a declared list in `@orderBy` or built-in condition arguments is
+    /// prepared as a one-item list, the same as in native queries.
     /// Empty groups emit no predicate; mixed nodes combine their leaf and groups with AND,
     /// unlike the inherited PHP boolean inside OR. Leaves admit scalar comparisons, scalar
     /// IN/NOT_IN lists, exactly two BETWEEN/NOT_BETWEEN bounds and null checks. Missing

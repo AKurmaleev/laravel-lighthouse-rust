@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project follows
 [Semantic Versioning](https://semver.org/) (0.x releases may change the API between minor versions).
 
+## [Unreleased]
+
+### Fixed
+
+- Treat a single object passed where `@orderBy`, `@whereConditions` or `@whereHasConditions` declares a list as a
+  one-item list. Before, native queries silently ignored such a filter or order and returned unfiltered rows.
+  Validators and resolvers now receive the list form.
+
 ## [0.11.0] - 2026-12-21
 
 ### Security
