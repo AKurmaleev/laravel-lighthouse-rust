@@ -351,6 +351,15 @@ impl Context {
         }
     }
 
+    /// Replace the data source while preserving the rest of the context.
+    ///
+    /// Call this before execution so loaders bind to the new source.
+    #[must_use]
+    pub fn with_source(mut self, source: Arc<dyn DataSource>) -> Self {
+        self.source = source;
+        self
+    }
+
     /// Attach frozen server-projected injection values once, including an empty projection.
     ///
     /// Clone the context only within the same logical request; a later request needs fresh values and context.

@@ -564,6 +564,52 @@ async fn injects_server_projected_context_without_client_override() {
     assert_eq!(response, json!({ "data": { "value": "server-a" } }));
 }
 
+#[tokio::test]
+async fn with_source_preserves_request_state_and_uses_the_new_source_for_batches() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use laravel_lighthouse::{AuthUser, InjectionValues};
+
+    let graphql = GraphQL::build(Lighthouse::new().schema_sdl(
+        r#"
+        type Query {
+            users(id: Int @eq): [User!]! @all @inject(context: "client.id", name: "id")
+        }
+        type User { id: ID!, posts: [Post!]! @hasMany }
+        type Post { title: String! }
+        "#,
+    ))
+    .unwrap();
+
+    let values = InjectionValues::try_new(Row::from_iter([("client".into(), json!({"id": 2}))])).unwrap();
+    let spawned = Arc::new(AtomicBool::new(false));
+    let observed = Arc::clone(&spawned);
+    let context = Context::new(Arc::new(Memory::default()))
+        .with_user(Some(AuthUser::from_serialize(json!({"id": 7})).unwrap()))
+        .with_ip("192.0.2.8")
+        .with_uploads(vec![Arc::new(42_u32)])
+        .with_injection_values(values)
+        .unwrap()
+        .with_spawner(Arc::new(move |future| {
+            observed.store(true, Ordering::Relaxed);
+            tokio::spawn(future);
+        }))
+        .with_source(source());
+
+    assert_eq!(context.user().unwrap().attributes()["id"], 7);
+    assert_eq!(context.ip(), Some("192.0.2.8"));
+    assert_eq!(context.upload(0).unwrap().downcast_ref::<u32>(), Some(&42));
+
+    let response = graphql
+        .execute_json("{ users(id: 1) { id posts { title } } }", context)
+        .await;
+    assert_eq!(
+        response,
+        json!({"data": {"users": [{"id": "2", "posts": [{"title": "Three"}]}]}})
+    );
+    assert!(spawned.load(Ordering::Relaxed));
+}
+
 #[test]
 fn injection_values_reject_reserved_and_invalid_roots_without_exposing_contents() {
     use laravel_lighthouse::InjectionValues;
@@ -1987,6 +2033,80 @@ async fn nullable_field_failure_preserves_original_success_fixture() {
     assert_eq!(response["errors"][0]["message"], "Internal server error");
     assert_eq!(response["errors"][0]["extensions"], json!({"debugMessage":"fail"}));
     assert_eq!(response["errors"][0]["path"], json!(["fail"]));
+}
+
+#[tokio::test]
+async fn failed_nullable_fields_return_null_with_only_the_original_error() {
+    let lighthouse = Lighthouse::new()
+        .schema_sdl(
+            r#"
+            scalar DateTimeTz
+            enum Status { READY }
+            type Query { records: [Record!]! @field(resolver: "Records") }
+            interface Named { name: String! }
+            type Profile implements Named { name: String! @field(resolver: "Name") }
+            union Subject = Profile
+            type Record {
+                id: ID!
+                date: DateTimeTz @field(resolver: "Fail")
+                status: Status @field(resolver: "Fail")
+                profile: Profile @field(resolver: "Fail")
+                named: Named @field(resolver: "Fail")
+                subject: Subject @field(resolver: "Fail")
+                dates: [DateTimeTz!] @field(resolver: "Fail")
+            }
+            "#,
+        )
+        .resolver("Records", |_| async { Ok(json!([{"id": 1}])) })
+        .resolver("Name", |_| async {
+            panic!("a failed profile must not resolve its name")
+        })
+        .resolver("Fail", |_| async { Err(laravel_lighthouse::Error::client("denied")) });
+    let graphql = GraphQL::build(lighthouse).unwrap();
+
+    for field in [
+        "date",
+        "status",
+        "profile { name }",
+        "named { name }",
+        "subject { ... on Profile { name } }",
+        "dates",
+    ] {
+        let query = format!("{{ records {{ id result: {field} }} }}");
+        let response = run(&graphql, Arc::new(Memory::default()), &query).await;
+        assert_eq!(
+            response["data"],
+            json!({"records":[{"id":"1","result":null}]}),
+            "{query}"
+        );
+        assert_eq!(response["errors"].as_array().unwrap().len(), 1, "{response}");
+        assert_eq!(response["errors"][0]["message"], "denied");
+        assert_eq!(response["errors"][0]["path"], json!(["records", 0, "result"]));
+    }
+}
+
+#[tokio::test]
+async fn validation_messages_use_response_aliases_and_list_indices() {
+    let lighthouse = Lighthouse::new()
+        .schema_sdl(
+            r#"
+            type Query { users: [User!]! @all }
+            type User { name: String @field(resolver: "Invalid") }
+            "#,
+        )
+        .resolver("Invalid", |_| async {
+            let messages = [("name".into(), vec!["invalid".into()])];
+            Err(laravel_lighthouse::Error::validation(messages.into()))
+        });
+    let graphql = GraphQL::build(lighthouse).unwrap();
+    let users = Memory::with("users", json!([{"id": 1}]));
+    let response = run(&graphql, users, "{ team: users { label: name } }").await;
+
+    assert_eq!(response["data"], json!({"team": [{"label": null}]}));
+    let error = &response["errors"][0];
+    assert_eq!(error["message"], "Validation failed for the field [team.0.label].");
+    assert_eq!(error["path"], json!(["team", 0, "label"]));
+    assert_eq!(error["extensions"]["validation"], json!({"name": ["invalid"]}));
 }
 
 const S5A_USERS_SCHEMA: &str = r#"

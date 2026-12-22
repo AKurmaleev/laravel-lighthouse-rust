@@ -57,6 +57,8 @@ impl ResolveInfo {
     /// Existing caller joins, predicates, ordering and other builder state are retained;
     /// appended leaf columns and order terms are qualified to the canonical model table.
     /// Client orders append after caller orders in supplied order, without deduplication.
+    /// A single object at a declared list in `@orderBy` or built-in condition arguments is
+    /// prepared as a one-item list, the same as in native queries.
     /// Empty groups emit no predicate; mixed nodes combine their leaf and groups with AND,
     /// unlike the inherited PHP boolean inside OR. Leaves admit scalar comparisons, scalar
     /// IN/NOT_IN lists, exactly two BETWEEN/NOT_BETWEEN bounds and null checks. Missing
@@ -90,6 +92,8 @@ impl ResolveInfo {
     /// # Errors
     ///
     /// Returns a fixed client-safe nesting error when the structural input guard is exceeded.
+    /// If an `@orderBy` list entry has a blank column, or input trimming turned its column into
+    /// null, this method returns an error before any scope or database read runs.
     /// Returns an internal error for unsupported operations, missing/conflicting canonical
     /// registration, unknown columns/scopes, malformed built-in conditions or non-additive
     /// scope output. Custom operator callbacks are not dispatched. All helper
@@ -99,7 +103,8 @@ impl ResolveInfo {
         let snapshot = self.enhancement.as_ref().ok_or_else(invalid)?;
         snapshot.check_depth()?;
         let args = &snapshot.builder;
-        if args.limit.is_some()
+        if args.invalid_orders
+            || args.limit.is_some()
             || !args.scopes.is_empty()
             || !args.searches.is_empty()
             || !args.key_sets.is_empty()

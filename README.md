@@ -628,6 +628,10 @@ Unknown pagination types fail at schema build time.
 
 ## Custom where conditions
 
+A single object passed where `@orderBy`, `@whereConditions` or `@whereHasConditions` declares a list, including
+nested `AND` and `OR`, is treated as a one-item list, so validators and resolvers receive the list form. Arguments
+with a custom `handler:` keep the shape the client sent.
+
 Without `relation:`, `@whereHasConditions` infers `company` from an argument named `hasCompany`.
 It takes the text after the first case-sensitive `has` anywhere in the argument name, then lowercases
 its first character; without `has`, it lowercases the argument's first character. Explicit `relation:`
@@ -734,6 +738,9 @@ and driver/type behavior are not full PHP parity. A helper-only guard checks onl
 return a client error before helper scopes or reads; the field's arguments stay unchanged for `@can`, `@cache`
 and the resolver. Unrelated opaque scope arguments and existing flat `@eq` values are not walked
 or restricted by this guard. Flat width, callback output, total work and earlier engine processing are not bounded.
+
+If an `@orderBy` list entry has a blank column, or input trimming turned its column into null, the helper
+returns an error before any scope or database read runs.
 
 ## More hooks
 
