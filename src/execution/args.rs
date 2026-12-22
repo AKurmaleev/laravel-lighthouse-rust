@@ -969,7 +969,6 @@ fn collect_builder_args(
                                 out.invalid_orders = true;
                                 continue;
                             };
-                            out.invalid_orders |= column.trim().is_empty();
                             let descending = clause
                                 .get("order")
                                 .and_then(Json::as_str)

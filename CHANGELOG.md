@@ -8,10 +8,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
-- Reject blank columns in explicit unrestricted order-list entries in `ResolveInfo::enhance_builder`
-  before named/global scopes or reads, even when input preparation converts the column to null.
-  Omitted/null ordering, empty lists and valid order lists retain their behavior. This fix changes
-  helper validation only; it does not perform singleton coercion or change native query handling.
+- `ResolveInfo::enhance_builder` now rejects an `@orderBy` list entry with a blank column instead of
+  ignoring it. Native `@orderBy` is unchanged.
 
 ## [0.11.0] - 2026-12-21
 

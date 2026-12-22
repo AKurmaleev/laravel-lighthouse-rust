@@ -90,10 +90,8 @@ impl ResolveInfo {
     /// # Errors
     ///
     /// Returns a fixed client-safe nesting error when the structural input guard is exceeded.
-    /// Rejects blank columns in explicit unrestricted order-list entries before named/global
-    /// scopes or database reads, including columns converted to null during input preparation.
-    /// The helper checks blank columns in prepared order lists. This check does not perform
-    /// singleton coercion.
+    /// If an `@orderBy` list entry has a blank column, or input trimming turned its column into
+    /// null, this method returns an error before any scope or database read runs.
     /// Returns an internal error for unsupported operations, missing/conflicting canonical
     /// registration, unknown columns/scopes, malformed built-in conditions or non-additive
     /// scope output. Custom operator callbacks are not dispatched. All helper
