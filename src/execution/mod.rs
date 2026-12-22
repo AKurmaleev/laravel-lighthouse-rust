@@ -9,6 +9,7 @@ mod eager;
 pub(crate) mod enhancement;
 mod loader;
 mod nested;
+mod nulls;
 mod plan;
 mod resolve;
 mod uploads;
@@ -156,16 +157,8 @@ fn object_field(shared: &Arc<Shared>, plan: FieldPlan) -> Field {
                 Err(error) => Err(error),
             };
 
-            match result {
-                Ok(value) => Ok(value),
-                Err(error) if !plan.field.ty.is_non_null() => {
-                    let error = graphql_error(&shared, error, ctx.path_node).into_server_error(ctx.item.pos);
-                    ctx.add_error(ctx.set_error_path(error));
-                    // FieldValue::NULL would still trigger type checks or run child resolvers.
-                    Ok(None)
-                }
-                Err(error) => Err(graphql_error(&shared, error, ctx.path_node)),
-            }
+            // `NullPropagation` adds the path and decides which position becomes null.
+            result.map_err(|error| graphql_error(&shared, error, ctx.path_node))
         })
     });
 
@@ -280,7 +273,7 @@ impl GraphQL {
 
         let document = &shared.document;
         let mutation = document.types.contains_key("Mutation").then_some("Mutation");
-        let mut builder = Schema::build("Query", mutation, None);
+        let mut builder = Schema::build("Query", mutation, None).extension(nulls::NullPropagationFactory);
         let has_key_filters = plans.iter().any(|plan| plan.has_where_key);
         let mut plans = plans.into_iter().peekable();
 

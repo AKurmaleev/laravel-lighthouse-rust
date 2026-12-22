@@ -118,10 +118,9 @@ async fn changed_processed_arguments_are_rejected_before_native_effects() {
         if operation.contains("custom(") || operation.contains("processed(") {
             assert_eq!(response["errors"][0]["path"], json!(["alias"]));
             assert_eq!(response["data"]["sibling"], 7);
-        } else if operation.starts_with("mutation") {
-            assert_eq!(response["data"], Value::Null);
         } else {
-            assert_eq!(response["data"], json!({"sibling": 7}));
+            // These fields are non-null, so the null reaches `data`.
+            assert_eq!(response["data"], Value::Null);
         }
         assert_eq!(
             *source.0.lock().unwrap(),

@@ -843,8 +843,20 @@ async fn paginate_resolver_invalid_results_fail_instead_of_falling_back() {
             "internal: non-null types require a return value",
             Some(json!(["users"])),
         ),
-        ("list", 1, json!({"users": null}), "Internal server error", None),
-        ("missing-total", 0, Value::Null, "Internal server error", None),
+        (
+            "list",
+            1,
+            Value::Null,
+            "Internal server error",
+            Some(json!(["users", "data"])),
+        ),
+        (
+            "missing-total",
+            0,
+            Value::Null,
+            "Internal server error",
+            Some(json!(["users"])),
+        ),
     ]
     .into_iter()
     .enumerate()

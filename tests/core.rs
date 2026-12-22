@@ -2085,6 +2085,156 @@ async fn failed_nullable_fields_return_null_with_only_the_original_error() {
     }
 }
 
+/// A schema whose failing fields sit below nullable and non-null parents.
+fn null_propagation_graph() -> GraphQL {
+    let lighthouse = Lighthouse::new()
+        .schema_sdl(
+            r#"
+            scalar DateTimeTz
+            type Query {
+                wrap: Wrap @field(resolver: "One")
+                strict: Wrap! @field(resolver: "One")
+                outer: Outer @field(resolver: "One")
+                items: [Wrap] @field(resolver: "Two")
+                strictItems: [Wrap!] @field(resolver: "Two")
+                fail: String! @field(resolver: "Fail")
+            }
+            type Mutation { change: Wrap! @field(resolver: "One") }
+            type Outer { id: ID! inner: Wrap! @field(resolver: "One") }
+            type Wrap {
+                id: ID!
+                ok: String!
+                req: String! @field(resolver: "FailFirst")
+                date: DateTimeTz
+                strictDate: DateTimeTz!
+                dates: [DateTimeTz]
+                strictDates: [DateTimeTz!]
+            }
+            "#,
+        )
+        .resolver("One", |_| async { Ok(null_propagation_row(1)) })
+        .resolver("Two", |_| async {
+            Ok(json!([null_propagation_row(1), null_propagation_row(2)]))
+        })
+        .resolver("Fail", |_| async { Err(laravel_lighthouse::Error::client("denied")) })
+        .resolver("FailFirst", |info| async move {
+            if info.root.as_ref().is_some_and(|root| root["id"] == 1) {
+                return Err(laravel_lighthouse::Error::client("denied"));
+            }
+            Ok(json!("fine"))
+        });
+    GraphQL::build(lighthouse).unwrap()
+}
+
+fn null_propagation_row(id: i64) -> Value {
+    json!({
+        "id": id, "ok": "x", "date": 5, "strictDate": 5,
+        "dates": ["2026-12-02T10:11:12Z", 5], "strictDates": ["2026-12-02T10:11:12Z", 5]
+    })
+}
+
+/// Run a query and expect the data and one error with this path and a location.
+async fn assert_nulled(query: &str, data: Value, path: Value) {
+    let response = run(&null_propagation_graph(), Arc::new(Memory::default()), query).await;
+    assert_eq!(response["data"], data, "{query}: {response}");
+    assert_eq!(response["errors"].as_array().unwrap().len(), 1, "{query}: {response}");
+    let error = &response["errors"][0];
+    assert_eq!(error["path"], path, "{query}: {response}");
+    assert_eq!(error["locations"].as_array().unwrap().len(), 1, "{query}: {response}");
+}
+
+#[tokio::test]
+async fn failed_non_null_fields_null_their_nullable_parent() {
+    assert_nulled("{ wrap { ok req } }", json!({"wrap": null}), json!(["wrap", "req"])).await;
+    assert_nulled(
+        "{ outer { id inner { ok req } } }",
+        json!({"outer": null}),
+        json!(["outer", "inner", "req"]),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn failed_non_null_fields_null_a_parent_selected_twice() {
+    for query in [
+        "{ a: wrap { ok } a: wrap { req } }",
+        "{ a: wrap { req } a: wrap { ok } }",
+        "{ ...F a: wrap { req } } fragment F on Query { a: wrap { ok } }",
+    ] {
+        assert_nulled(query, json!({"a": null}), json!(["a", "req"])).await;
+    }
+}
+
+#[tokio::test]
+async fn failed_non_null_fields_without_a_nullable_ancestor_null_the_data() {
+    assert_nulled("{ __typename fail }", Value::Null, json!(["fail"])).await;
+    assert_nulled(
+        "{ __typename strict { ok req } }",
+        Value::Null,
+        json!(["strict", "req"]),
+    )
+    .await;
+    assert_nulled(
+        "mutation { __typename change { ok req } }",
+        Value::Null,
+        json!(["change", "req"]),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn failed_non_null_fields_null_only_their_nullable_list_item() {
+    assert_nulled(
+        "{ items { ok req } }",
+        json!({"items": [null, {"ok": "x", "req": "fine"}]}),
+        json!(["items", 0, "req"]),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn failed_non_null_fields_in_non_null_list_items_null_the_list() {
+    assert_nulled(
+        "{ __typename strictItems { ok req } }",
+        json!({"__typename": "Query", "strictItems": null}),
+        json!(["strictItems", 0, "req"]),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn rejected_scalar_values_null_the_nearest_nullable_position() {
+    for (query, data, path) in [
+        (
+            "{ wrap { date } }",
+            json!({"wrap": {"date": null}}),
+            json!(["wrap", "date"]),
+        ),
+        (
+            "{ wrap { ok date } }",
+            json!({"wrap": {"ok": "x", "date": null}}),
+            json!(["wrap", "date"]),
+        ),
+        (
+            "{ wrap { ok strictDate } }",
+            json!({"wrap": null}),
+            json!(["wrap", "strictDate"]),
+        ),
+        (
+            "{ wrap { ok dates } }",
+            json!({"wrap": {"ok": "x", "dates": ["2026-12-02T10:11:12+00:00", null]}}),
+            json!(["wrap", "dates", 1]),
+        ),
+        (
+            "{ wrap { ok strictDates } }",
+            json!({"wrap": {"ok": "x", "strictDates": null}}),
+            json!(["wrap", "strictDates", 1]),
+        ),
+    ] {
+        assert_nulled(query, data, path).await;
+    }
+}
+
 #[tokio::test]
 async fn validation_messages_use_response_aliases_and_list_indices() {
     let lighthouse = Lighthouse::new()
