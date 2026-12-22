@@ -1027,10 +1027,11 @@ async fn relation_field(
 ) -> Result<Json> {
     let many = relation.kind.is_many();
 
-    // Preloaded relations do not account for argument or field filters.
+    // Preloaded relations do not account for filters or ordering on the field or its arguments.
     if pagination.is_none()
         && builder.is_empty()
         && plan.field_conditions.is_empty()
+        && plan.field_orders.is_empty()
         && let Some(loaded) = root.and_then(|root| root.get(&plan.field.name))
         && (if many {
             loaded.is_array()

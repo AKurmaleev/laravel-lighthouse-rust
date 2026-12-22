@@ -184,6 +184,10 @@ the pivot `role_user`. Register a model with `.model::<M>()` to use its table an
 `@model(table: "...")`. Relation directives also take `foreignKey`, `ownerKey`, `localKey`, `table`,
 `foreignPivotKey` and `relatedPivotKey` for other layouts.
 
+When a relation field has a filter or a fixed `@orderBy`, it can run a separate query even after `@lazyLoad`.
+Other fields still see the original preloaded rows. If a custom resolver supplies the parent, include the
+relation's parent key (for example, `User.id` for `User.posts`) so Lighthouse can run that query.
+
 ### Filter by null values
 
 Define a fixed filter on a built-in model query with `@whereNull` or `@whereNotNull`.
@@ -203,8 +207,7 @@ type Post {
 
 On fields, `value` must be a Boolean. With `true`, `@whereNull` checks `IS NULL` and `@whereNotNull` checks
 `IS NOT NULL`. Use `false` to reverse the check. The column `key` defaults to the field name.
-On `@morphTo`, the column must exist on every target table. A filtered relation can issue a separate query
-so other fields can still read the original preloaded rows.
+On `@morphTo`, the column must exist on every target table.
 
 On arguments and input fields, omit the directive's `value`. The client supplies the Boolean.
 An omitted nullable input without a default or an explicit `null` adds no filter.
