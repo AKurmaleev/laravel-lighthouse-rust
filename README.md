@@ -737,8 +737,8 @@ or restricted by this guard. Flat width, callback output, total work and earlier
 
 Blank columns in explicit unrestricted order-list entries are rejected before helper scopes or reads,
 including values converted to null by input preparation. Omitting ordering, passing null or an empty list,
-and valid order lists remain supported. This fix does not coerce singleton order objects into lists;
-standalone blank singleton objects remain omitted.
+and valid order lists remain supported. The helper checks blank columns in prepared order lists.
+This check does not perform singleton coercion.
 
 ## More hooks
 
