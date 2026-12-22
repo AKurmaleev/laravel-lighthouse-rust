@@ -5,8 +5,12 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
+use base64::Engine;
 use futures_util::future::BoxFuture;
+use serde::ser::{SerializeMap, SerializeSeq};
+use serde::{Serialize, Serializer};
 use serde_json::{Map, Value as Json};
+use sha2::{Digest, Sha256};
 
 use crate::error::{Error, Result};
 use crate::query::{Aggregate, QuerySpec};
@@ -227,8 +231,9 @@ pub type Spawner = Arc<dyn Fn(BoxFuture<'static, ()>) + Send + Sync>;
 ///
 /// The trusted producer owns the size and contents of the projection. This value does not authenticate it;
 /// create a fresh projection for each logical request. Root names are case-sensitive, and Debug output omits
-/// projected keys and values. Every `@cache` key of a request includes all of its injection values, so
-/// requests with different values never share a cached result.
+/// projected keys and values. Every `@cache` key of a projected request includes a versioned fingerprint
+/// of all its injection values. Object key order is ignored, but array order and scalar types are retained.
+/// Original values are unchanged. This is cache partitioning, not authorization or blanket redaction.
 ///
 /// ```
 /// use laravel_lighthouse::{Context, InjectionValues, Result};
@@ -244,6 +249,52 @@ pub type Spawner = Arc<dyn Fn(BoxFuture<'static, ()>) + Send + Sync>;
 #[derive(Clone)]
 pub struct InjectionValues {
     values: Arc<Row>,
+    fingerprint: Arc<str>,
+}
+
+// Sort borrowed entries, not the projection: resolvers can observe its original object order.
+struct CanonicalObject<'a>(&'a Row);
+struct CanonicalValue<'a>(&'a Json);
+
+impl Serialize for CanonicalObject<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        let mut entries: Vec<_> = self.0.iter().collect();
+        entries.sort_unstable_by(|left, right| left.0.cmp(right.0));
+        let mut map = serializer.serialize_map(Some(entries.len()))?;
+        for (key, value) in entries {
+            map.serialize_entry(key, &CanonicalValue(value))?;
+        }
+        map.end()
+    }
+}
+
+impl Serialize for CanonicalValue<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        match self.0 {
+            Json::Object(row) => CanonicalObject(row).serialize(serializer),
+            Json::Array(values) => {
+                let mut sequence = serializer.serialize_seq(Some(values.len()))?;
+                for value in values {
+                    sequence.serialize_element(&Self(value))?;
+                }
+                sequence.end()
+            }
+            value => value.serialize(serializer),
+        }
+    }
+}
+
+struct FingerprintWriter(Sha256);
+
+impl std::io::Write for FingerprintWriter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.update(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 impl InjectionValues {
@@ -251,15 +302,21 @@ impl InjectionValues {
     ///
     /// # Errors
     ///
-    /// When a root is empty, contains `.` or `*`, or is reserved for `user` or `request`.
+    /// When a root is empty, contains `.` or `*`, is reserved for `user` or `request`, or fingerprint serialization fails.
     pub fn try_new(values: Row) -> Result<Self> {
         if values.keys().any(|root| {
             root.is_empty() || root.contains('.') || root.contains('*') || matches!(root.as_str(), "user" | "request")
         }) {
             return Err(Error::internal("Invalid injection value roots."));
         }
+        let mut writer = FingerprintWriter(Sha256::new());
+        writer.0.update(b"lighthouse:injection:v1\0");
+        serde_json::to_writer(&mut writer, &CanonicalObject(&values))
+            .map_err(|_| Error::internal("Unable to fingerprint injection values."))?;
+        let fingerprint = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(writer.0.finalize());
         Ok(Self {
             values: Arc::new(values),
+            fingerprint: Arc::from(fingerprint),
         })
     }
 }
@@ -358,9 +415,8 @@ impl Context {
         self.injection_values.as_ref()?.values.get(root)
     }
 
-    /// Every attached injection value, which `@cache` adds to its keys.
-    pub(crate) fn injection_values(&self) -> Option<&Row> {
-        self.injection_values.as_ref().map(|values| values.values.as_ref())
+    pub(crate) fn injection_fingerprint(&self) -> Option<&str> {
+        self.injection_values.as_ref().map(|values| values.fingerprint.as_ref())
     }
 
     /// The data source.

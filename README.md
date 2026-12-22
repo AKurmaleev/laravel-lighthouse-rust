@@ -364,9 +364,9 @@ fn project(context: Context) -> Result<Context> {
 }
 ```
 
-When a context has injection values, every `@cache` key of that request includes all of them, whether or
-not the field reads them. Requests with different values never share a cached result, even when the injected
-argument is dropped or only a child field injects it. Requests with equal values share entries as before.
+When a context has injection values, every `@cache` key of that request includes a SHA-256 fingerprint of
+them in place of the raw values. A value injected into a cached field's own arguments still appears raw in the
+key. After upgrading, requests with injection values miss their old cache entries once.
 
 `@rules` and `@validator` run before injection. They validate the value the client sent, not the injected one.
 

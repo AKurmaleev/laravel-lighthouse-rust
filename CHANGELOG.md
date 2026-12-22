@@ -14,6 +14,8 @@ All notable changes to this project are documented here. The format follows
 ### Changed
 
 - `GraphQL::execute` skips a copy of the request context when no lifecycle hooks are registered.
+- `@cache` keys now hold a SHA-256 fingerprint of the projected `@inject` values instead of the raw values.
+  Old entries for requests with projected values are no longer read after the upgrade.
 
 ### Fixed
 

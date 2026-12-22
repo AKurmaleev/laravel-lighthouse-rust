@@ -1,5 +1,10 @@
 # PHP-to-Rust test mapping
 
+## Native injection fingerprint controls (not PHP ports)
+
+The tests in `injection_cache.rs` were written for this crate and are not ports of PHP tests. They cover
+`@cache` keys for requests with projected injection values. PHP sources were read, not executed or copied.
+
 Unless noted otherwise, oracle: **nuwave/lighthouse v6.72.5**, commit **`574cdcfe20331cb8bb8c3a82288a3d78f9656561`**.
 PHP sources were consulted, not executed; these are selected contract adaptations, not full-suite parity.
 Original copyright and MIT notices remain in adapted test files and [NOTICE](../NOTICE).
