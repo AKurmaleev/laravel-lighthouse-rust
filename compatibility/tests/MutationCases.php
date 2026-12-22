@@ -9,7 +9,8 @@ final class MutationCases
      *     request: array{query: string, variables: array},
      *     ids: list<string>,
      *     deleted: list<int>,
-     *     rustDeleted?: list<int>
+     *     rustDeleted?: list<int>,
+     *     rustError?: string
      * }>
      */
     public static function all(): array
@@ -23,6 +24,18 @@ final class MutationCases
         $restoreNotes = <<<'GRAPHQL'
             mutation RestoreNotes($ids: [ID!]!, $take: Int) {
                 notes: restoreNotes(ids: $ids, take: $take) { id }
+            }
+            GRAPHQL;
+
+        $deleteNotesByTitle = <<<'GRAPHQL'
+            mutation DeleteNotesByTitle($ids: [ID!]) {
+                notes: deleteNotesByTitle(ids: $ids, title: "Active note twenty-two") { id }
+            }
+            GRAPHQL;
+
+        $restoreNotesByTitle = <<<'GRAPHQL'
+            mutation RestoreNotesByTitle($ids: [ID!]) {
+                notes: restoreNotesByTitle(ids: $ids, title: "Deleted note fifty-five") { id }
             }
             GRAPHQL;
 
@@ -66,6 +79,50 @@ final class MutationCases
                     'query' => $deleteNotes,
                     'variables' => ['ids' => []],
                 ],
+                'ids' => [],
+                'deleted' => [33, 55, 66],
+            ],
+
+            'Delete by title within the selected IDs' => [
+                'request' => ['query' => $deleteNotesByTitle, 'variables' => ['ids' => ['11', '22']]],
+                'ids' => ['22'],
+                'deleted' => [22, 33, 55, 66],
+            ],
+            'Delete by title with omitted IDs (PHP deletes the match, Rust rejects the mutation)' => [
+                'request' => ['query' => $deleteNotesByTitle, 'variables' => []],
+                'ids' => ['22'],
+                'deleted' => [22, 33, 55, 66],
+                'rustError' => 'Provide a key for this mutation.',
+            ],
+            'Delete by title with null IDs matches nothing' => [
+                'request' => ['query' => $deleteNotesByTitle, 'variables' => ['ids' => null]],
+                'ids' => [],
+                'deleted' => [33, 55, 66],
+            ],
+            'Delete by title with an empty ID list matches nothing' => [
+                'request' => ['query' => $deleteNotesByTitle, 'variables' => ['ids' => []]],
+                'ids' => [],
+                'deleted' => [33, 55, 66],
+            ],
+
+            'Restore by title within the selected IDs' => [
+                'request' => ['query' => $restoreNotesByTitle, 'variables' => ['ids' => ['33', '55']]],
+                'ids' => ['55'],
+                'deleted' => [33, 66],
+            ],
+            'Restore by title with omitted IDs (PHP restores the match, Rust rejects the mutation)' => [
+                'request' => ['query' => $restoreNotesByTitle, 'variables' => []],
+                'ids' => ['55'],
+                'deleted' => [33, 66],
+                'rustError' => 'Provide a key for this mutation.',
+            ],
+            'Restore by title with null IDs matches nothing' => [
+                'request' => ['query' => $restoreNotesByTitle, 'variables' => ['ids' => null]],
+                'ids' => [],
+                'deleted' => [33, 55, 66],
+            ],
+            'Restore by title with an empty ID list matches nothing' => [
+                'request' => ['query' => $restoreNotesByTitle, 'variables' => ['ids' => []]],
                 'ids' => [],
                 'deleted' => [33, 55, 66],
             ],

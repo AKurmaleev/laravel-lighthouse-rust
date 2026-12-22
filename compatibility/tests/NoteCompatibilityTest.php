@@ -70,10 +70,22 @@ final class NoteCompatibilityTest extends TestCase
         array $ids,
         array $deleted,
         ?array $rustDeleted = null,
+        ?string $rustError = null,
     ): void {
+        if ($rustDeleted !== null && $rustError !== null) {
+            throw new LogicException('A mutation case cannot expect both Rust deleted IDs and a Rust error.');
+        }
+
         [$php, $rust] = $this->runCase($request);
 
         NoteAssertions::assertMutation('PHP', $php, $ids, $deleted);
+
+        if ($rustError !== null) {
+            NoteAssertions::assertRejectedMutation('Rust', $rust, $rustError);
+
+            return;
+        }
+
         NoteAssertions::assertMutation('Rust', $rust, $ids, $rustDeleted ?? $deleted);
     }
 
