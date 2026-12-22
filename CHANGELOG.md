@@ -9,6 +9,8 @@ All notable changes to this project are documented here. The format follows
 ### Fixed
 
 - `HAS` filters treat a null parent key as zero matches and ignore null keys in related and pivot rows.
+- Treat a single value passed to any list argument or input field as a one-item list, except in arguments with a
+  custom `handler:`. Before, `@in` and `@notIn` ignored such a value and `@rules` on list items did not check it.
 
 ## [0.12.0] - 2026-12-22
 

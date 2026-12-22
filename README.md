@@ -628,9 +628,9 @@ Unknown pagination types fail at schema build time.
 
 ## Custom where conditions
 
-A single object passed where `@orderBy`, `@whereConditions` or `@whereHasConditions` declares a list, including
-nested `AND` and `OR`, is treated as a one-item list, so validators and resolvers receive the list form. Arguments
-with a custom `handler:` keep the shape the client sent.
+A single value passed where an argument or input field declares a list is treated as a one-item list at every
+nesting level, so `posts(ids: 2)` equals `posts(ids: [2])`. Arguments with a custom `handler:` keep the shape the
+client sent.
 
 Without `relation:`, `@whereHasConditions` infers `company` from an argument named `hasCompany`.
 It takes the text after the first case-sensitive `has` anywhere in the argument name, then lowercases

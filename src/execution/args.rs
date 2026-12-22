@@ -126,13 +126,23 @@ pub(crate) fn prepare(
     trim: bool,
     empty: bool,
 ) {
-    prepare_input(document, enums, defs, args, trim, empty, ListPreparation::Preserve);
+    prepare_input(document, enums, defs, args, trim, empty, true);
 }
 
-#[derive(Clone, Copy)]
-enum ListPreparation {
-    Preserve,
-    ObjectSingletons,
+/// GraphQL input coercion: a single value at a list type is a one-item list, at every list level.
+fn wrap_singletons(ty: &Ty, value: &mut Json) {
+    let Some(item) = ty.item() else { return };
+    if value.is_null() {
+        return;
+    }
+    if !value.is_array() {
+        *value = Json::Array(vec![value.take()]);
+    }
+    if let Json::Array(items) = value {
+        for value in items {
+            wrap_singletons(item, value);
+        }
+    }
 }
 
 fn prepare_input(
@@ -142,27 +152,25 @@ fn prepare_input(
     args: &mut Row,
     trim: bool,
     empty: bool,
-    lists: ListPreparation,
+    wrap: bool,
 ) {
     for def in defs {
         if let Some(value) = args.get_mut(&def.name) {
+            // Arguments with a custom `handler:` keep the shape the client sent.
+            let wrap = wrap
+                && def
+                    .directive("whereConditions")
+                    .is_none_or(|directive| where_handler(directive.args.get("handler")).is_none());
+            if wrap {
+                wrap_singletons(&def.ty, value);
+            }
             if let Some(directive) = def.directive("globalId") {
                 decode_global_ids(value, directive.string("decode").unwrap_or("ARRAY"));
                 continue;
             }
-            let lists = if def.has_directive("orderBy")
-                || def.has_directive("whereHasConditions")
-                || def
-                    .directive("whereConditions")
-                    .is_some_and(|directive| where_handler(directive.args.get("handler")).is_none())
-            {
-                ListPreparation::ObjectSingletons
-            } else {
-                lists
-            };
             let trim = trim || def.has_directive("trim");
             let empty = empty || def.has_directive("convertEmptyStringsToNull");
-            prepare_value(document, enums, &def.ty, value, trim, empty, lists);
+            prepare_value(document, enums, &def.ty, value, trim, empty, wrap);
         }
     }
 }
@@ -187,24 +195,12 @@ fn decode_global_ids(value: &mut Json, mode: &str) {
     }
 }
 
-fn prepare_value(
-    document: &Document,
-    enums: &Enums,
-    ty: &Ty,
-    value: &mut Json,
-    trim: bool,
-    empty: bool,
-    lists: ListPreparation,
-) {
+fn prepare_value(document: &Document, enums: &Enums, ty: &Ty, value: &mut Json, trim: bool, empty: bool, wrap: bool) {
     match ty.nullable() {
         Ty::List(item) => {
-            // Validation accepts singleton objects; follow the declared list before preparing enums.
-            if matches!(lists, ListPreparation::ObjectSingletons) && value.is_object() {
-                *value = Json::Array(vec![std::mem::take(value)]);
-            }
             if let Json::Array(items) = value {
                 for item_value in items {
-                    prepare_value(document, enums, item, item_value, trim, empty, lists);
+                    prepare_value(document, enums, item, item_value, trim, empty, wrap);
                 }
             }
         }
@@ -216,7 +212,7 @@ fn prepare_value(
             }
             Some(Kind::Input { fields }) => {
                 if let Json::Object(row) = value {
-                    prepare_input(document, enums, fields, row, trim, empty, lists);
+                    prepare_input(document, enums, fields, row, trim, empty, wrap);
                 }
             }
             _ => {
