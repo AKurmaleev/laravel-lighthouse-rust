@@ -21,6 +21,9 @@ All notable changes to this project are documented here. The format follows
   original error, and child resolvers are not called.
 - `ResolveInfo::enhance_builder` now rejects an `@orderBy` list entry with a blank column instead of
   ignoring it. Native `@orderBy` is unchanged.
+- Treat a single object passed where `@orderBy`, `@whereConditions` or `@whereHasConditions` declares a list as a
+  one-item list. Before, native queries silently ignored such a filter or order and returned unfiltered rows.
+  Validators and resolvers now receive the list form.
 
 ## [0.11.0] - 2026-12-21
 
