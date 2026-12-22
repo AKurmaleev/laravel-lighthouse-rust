@@ -32,22 +32,23 @@ or `[]` for `ids` returns none. The `@softDeletes` cases also check how
 `trashed: ONLY` and `trashed: WITH` interact with ID and label filters.
 
 The [mutation cases](tests/MutationCases.php) check the response and every row
-after `@delete` and `@restore` with `@whereKey`. By default,
+after `@delete`, `@restore` and `@forceDelete` with `@whereKey`. By default,
 PHP applies `@limit` to the response. Rust also limits the write. With `take: 0`,
 both return an empty list, but PHP changes both matching rows and Rust changes
-none.
+none. For `@forceDelete`, the tests check exactly which rows disappeared and
+that every remaining row stayed unchanged.
 
 When clients omit `ids` on `deleteNotesByTitle` or `restoreNotesByTitle`,
 PHP selects rows by title alone. Rust rejects the mutation and leaves every row
 unchanged. Passing `null` or `[]` selects no rows on either side.
 Run `composer test -- --filter 'by title'` to compare these cases.
 
-Give each case a unique name across both providers. Specify the request and
+Give each case a unique name across all providers. Specify the request and
 the expected notes for a query. For a mutation, list the ordered response IDs
-as strings and all IDs that should be soft-deleted afterwards, including previously
-deleted rows. For an intentional difference, use `rustDeleted` for a different
-set of deleted IDs or `rustError` for an expected rejection. Explain the difference
-in the case name.
+as strings. Use `deleted` for all IDs that should be soft-deleted afterwards,
+including previously deleted rows, or `removed` for IDs physically removed by
+`@forceDelete`. Use `rustDeleted`, `rustRemoved` or `rustError` for an intentional
+difference and explain it in the case name.
 
 Keep both lockfiles in this directory under version control. When changing the PHP
 reference, update its exact version in `composer.json`, run `composer update nuwave/lighthouse`

@@ -13,7 +13,7 @@ final class MutationCases
      *     rustError?: string
      * }>
      */
-    public static function all(): array
+    public static function softDeletesAndRestores(): array
     {
         $deleteNotes = <<<'GRAPHQL'
             mutation DeleteNotes($ids: [ID!]!, $take: Int) {
@@ -153,6 +153,60 @@ final class MutationCases
                 'request' => ['query' => $restoreNotesByTitle, 'variables' => ['ids' => ['33']]],
                 'ids' => [],
                 'deleted' => [33, 55, 66],
+            ],
+        ];
+    }
+
+    /**
+     * @return array<string, array{
+     *     request: array{query: string, variables: array},
+     *     ids: list<string>,
+     *     removed: list<int>,
+     *     rustRemoved?: list<int>
+     * }>
+     */
+    public static function forceDeletes(): array
+    {
+        $forceDeleteNotes = <<<'GRAPHQL'
+            mutation ForceDeleteNotes($ids: [ID!]!, $take: Int) {
+                notes: forceDeleteNotes(ids: $ids, take: $take) { id }
+            }
+            GRAPHQL;
+
+        return [
+            'Force delete an active note and a soft-deleted note' => [
+                'request' => [
+                    'query' => $forceDeleteNotes,
+                    'variables' => ['ids' => ['22', '33']],
+                ],
+                'ids' => ['33', '22'],
+                'removed' => [22, 33],
+            ],
+            'Force delete nothing for an empty list of keys' => [
+                'request' => [
+                    'query' => $forceDeleteNotes,
+                    'variables' => ['ids' => []],
+                ],
+                'ids' => [],
+                'removed' => [],
+            ],
+            'Limited force delete returns one ID (PHP removes both matches, Rust removes one)' => [
+                'request' => [
+                    'query' => $forceDeleteNotes,
+                    'variables' => ['ids' => ['22', '33'], 'take' => 1],
+                ],
+                'ids' => ['33'],
+                'removed' => [22, 33],
+                'rustRemoved' => [33],
+            ],
+            'Force delete with a zero limit returns no IDs (PHP removes both matches, Rust removes none)' => [
+                'request' => [
+                    'query' => $forceDeleteNotes,
+                    'variables' => ['ids' => ['22', '33'], 'take' => 0],
+                ],
+                'ids' => [],
+                'removed' => [22, 33],
+                'rustRemoved' => [],
             ],
         ];
     }

@@ -30,6 +30,10 @@ type Mutation {
         @restore
         @orderBy(column: "id", direction: DESC)
 
+    forceDeleteNotes(ids: [ID!]! @whereKey, take: Int @limit): [Note!]!
+        @forceDelete
+        @orderBy(column: "id", direction: DESC)
+
     deleteNotesByTitle(ids: [ID!] @whereKey, title: String! @eq): [Note!]
         @delete
         @orderBy(column: "id", direction: ASC)

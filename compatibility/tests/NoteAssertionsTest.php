@@ -40,6 +40,36 @@ final class NoteAssertionsTest extends TestCase
         NoteAssertions::assertMutation('Rust', $result, ['22'], [22, 33, 55, 66]);
     }
 
+    public function test_force_delete_rejects_a_soft_delete(): void
+    {
+        $result = $this->limitedDelete();
+
+        $this->expectException(AssertionFailedError::class);
+        $this->expectExceptionMessage('after force delete');
+        NoteAssertions::assertForceDelete('Rust', $result, ['22'], [22]);
+    }
+
+    public function test_force_delete_rejects_removing_the_wrong_row(): void
+    {
+        $result = $this->withNotes([['id' => '33']]);
+        array_splice($result->after, 1, 1);
+
+        $this->expectException(AssertionFailedError::class);
+        $this->expectExceptionMessage('after force delete');
+        NoteAssertions::assertForceDelete('Rust', $result, ['33'], [33]);
+    }
+
+    public function test_force_delete_rejects_changes_to_a_remaining_row(): void
+    {
+        $result = $this->withNotes([['id' => '33']]);
+        array_splice($result->after, 2, 1);
+        $result->after[0]->title = 'Changed title';
+
+        $this->expectException(AssertionFailedError::class);
+        $this->expectExceptionMessage('after force delete');
+        NoteAssertions::assertForceDelete('Rust', $result, ['33'], [33]);
+    }
+
     public function test_rejects_a_placeholder_instead_of_a_deletion_time(): void
     {
         $result = $this->limitedDelete();
