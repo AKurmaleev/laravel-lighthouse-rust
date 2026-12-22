@@ -3,6 +3,7 @@
 namespace Compatibility;
 
 use Illuminate\Support\Facades\DB;
+use LogicException;
 use Nuwave\Lighthouse\GlobalId\GlobalIdServiceProvider;
 use Nuwave\Lighthouse\LighthouseServiceProvider;
 use Nuwave\Lighthouse\OrderBy\OrderByServiceProvider;
@@ -14,7 +15,7 @@ use PHPUnit\Framework\Attributes\TestDox;
 use RuntimeException;
 use stdClass;
 
-final class MutationCompatibilityTest extends TestCase
+final class NoteCompatibilityTest extends TestCase
 {
     use MakesGraphQLRequests;
 
@@ -27,7 +28,15 @@ final class MutationCompatibilityTest extends TestCase
     {
         parent::setUpBeforeClass();
 
-        $requests = array_map(static fn (array $case): array => $case['request'], MutationCases::all());
+        $mutationCases = MutationCases::all();
+        $filterCases = FilterCases::all();
+        $collisions = array_intersect_key($mutationCases, $filterCases);
+
+        if ($collisions !== []) {
+            throw new LogicException('Duplicate compatibility case names: '.implode(', ', array_keys($collisions)));
+        }
+
+        $requests = array_map(static fn (array $case): array => $case['request'], $mutationCases + $filterCases);
         self::$rustResults = RustRunner::run($requests);
     }
 
@@ -62,12 +71,38 @@ final class MutationCompatibilityTest extends TestCase
         array $deleted,
         ?array $rustDeleted = null,
     ): void {
+        [$php, $rust] = $this->runCase($request);
+
+        NoteAssertions::assertMutation('PHP', $php, $ids, $deleted);
+        NoteAssertions::assertMutation('Rust', $rust, $ids, $rustDeleted ?? $deleted);
+    }
+
+    /**
+     * @param  array{query: string, variables: array}  $request
+     * @param  list<array{id: string, label: ?string}>  $notes
+     */
+    #[DataProviderExternal(FilterCases::class, 'all')]
+    #[TestDox('$_dataName')]
+    public function test_filter(array $request, array $notes): void
+    {
+        [$php, $rust] = $this->runCase($request);
+
+        NoteAssertions::assertFilter('PHP', $php, $notes);
+        NoteAssertions::assertFilter('Rust', $rust, $notes);
+    }
+
+    /**
+     * @param  array{query: string, variables: array}  $request
+     * @return array{0: stdClass, 1: stdClass}
+     */
+    private function runCase(array $request): array
+    {
         $php = $this->runPhp($request['query'], $request['variables']);
         $rust = self::$rustResults[$this->dataName()];
 
-        self::assertEquals($php->before, $rust->before, 'PHP and Rust started with different rows.');
-        MutationAssertions::assertResult('PHP', $php, $ids, $deleted);
-        MutationAssertions::assertResult('Rust', $rust, $ids, $rustDeleted ?? $deleted);
+        NoteAssertions::assertSameRows($php->before, $rust->before, 'PHP and Rust started with different rows.');
+
+        return [$php, $rust];
     }
 
     private function runPhp(string $query, array $variables): stdClass
