@@ -517,6 +517,75 @@ async fn where_conditions_and_where_has_conditions() {
         .assert_graphql_error_message("Did not receive a value to match the WhereConditions for column name.");
 }
 
+#[laravel::test]
+async fn has_counts_null_relation_keys_as_zero_matches() {
+    let lighthouse = common::lighthouse().schema_sdl(
+        r#"
+        type Query {
+            users(where: _ @whereConditions): [User!]! @all @orderBy(column: "id")
+            countries(where: _ @whereConditions): [Country!]! @all
+        }
+        type User { id: ID! country: Country @belongsTo }
+        type Country { id: ID! users: [User!]! @hasMany }
+        "#,
+    );
+    let provider = laravel_lighthouse::LighthouseServiceProvider::new(lighthouse).model::<common::User>();
+    let app = common::app_from(common::configure_with(provider)).await;
+
+    // User 3 has no country. Its null country_id must not exclude countries from the inverse lookup.
+    let response = app
+        .graphql(
+            r#"{
+                withoutCountry: users(where: { HAS: { relation: "country", operator: EQ, amount: 0 } }) { id }
+                withCountry: users(where: { HAS: { relation: "country", operator: GT, amount: 0 } }) { id }
+                countries(where: { HAS: {
+                    relation: "users", operator: EQ, amount: 0, condition: { column: "id", value: 3 }
+                } }) { id }
+            }"#,
+        )
+        .await;
+    response.assert_graphql_ok();
+    assert_eq!(ids(&response, "data.withoutCountry"), ["3"]);
+    assert_eq!(ids(&response, "data.withCountry"), ["1", "2"]);
+    assert_eq!(ids(&response, "data.countries"), ["1"]);
+}
+
+#[laravel::test]
+async fn has_ignores_null_pivot_keys_in_belongs_to_many_relations() {
+    let lighthouse = common::lighthouse().schema_sdl(
+        r#"
+        type Query { users(where: _ @whereConditions): [User!]! @all @orderBy(column: "id") }
+        type User { id: ID! roles: [Role!]! @belongsToMany(table: "memberships") }
+        type Role { id: ID! }
+        "#,
+    );
+    let provider = laravel_lighthouse::LighthouseServiceProvider::new(lighthouse).model::<common::User>();
+    let app = common::app_from(common::configure_with(provider)).await;
+
+    app.scope(async || {
+        let db = laravel::db::default_connection().unwrap();
+        for sql in [
+            "CREATE TABLE memberships (user_id INTEGER, role_id INTEGER)",
+            "INSERT INTO memberships (user_id, role_id) VALUES (1, 1), (2, NULL), (NULL, 1)",
+        ] {
+            db.query(sql).statement().await.unwrap();
+        }
+    })
+    .await;
+
+    let response = app
+        .graphql(
+            r#"{
+                withoutRoles: users(where: { HAS: { relation: "roles", operator: EQ, amount: 0 } }) { id }
+                withRoles: users(where: { HAS: { relation: "roles", operator: GT, amount: 0 } }) { id }
+            }"#,
+        )
+        .await;
+    response.assert_graphql_ok();
+    assert_eq!(ids(&response, "data.withoutRoles"), ["2", "3"]);
+    assert_eq!(ids(&response, "data.withRoles"), ["1"]);
+}
+
 // Partial contract port of nuwave/lighthouse 66fcd2d85abd64891ffed227ab884c2ce174ed7f,
 // WhereHasConditionsDirectiveTest::testWithoutRelationName; adds nonmatching parent fixtures.
 #[laravel::test]

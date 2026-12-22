@@ -263,11 +263,13 @@ fn to_condition(condition: &Condition, tables: &Tables, table: &str, text_keys: 
                     (pivot_query, pivot.foreign_pivot_key.as_str())
                 }
             };
+            // A null parent key has no matches. Keep null keys out of the group list so NOT IN stays definite.
+            let grouped = subquery.filter(col(group).is_not_null()).group_by([group]);
             let counted = compare(col("*").count(), has.operator, db::Value::BigInteger(Some(has.amount)));
             if zero_satisfies(has.operator, has.amount) {
-                col(&has.column).is_not_in(subquery.group_by([group]).having(!counted))
+                col(&has.column).is_null() | col(&has.column).is_not_in(grouped.having(!counted))
             } else {
-                col(&has.column).is_in(subquery.group_by([group]).having(counted))
+                col(&has.column).is_not_null() & col(&has.column).is_in(grouped.having(counted))
             }
         }
         Condition::All(conditions) => db::all(
