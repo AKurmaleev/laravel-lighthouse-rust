@@ -24,6 +24,16 @@ The where-conditions handler adaptation uses **nuwave/lighthouse v6.77.1**, comm
 | `tests/Unit/Schema/DirectiveLocatorTest.php::testThrowsIfDirectiveNameCanNotBeResolved` | `extensions.rs::test_throws_if_directive_name_cannot_be_resolved` | Unknown foobar yields native SchemaError, not PHP exception identity. |
 | `tests/Unit/Schema/DirectiveLocatorTest.php::testThrowsExceptionWhenMultipleFieldResolverDirectives` | `extensions.rs::test_throws_when_multiple_field_resolver_directives` | Rejects custom/custom and custom/builtin resolver combinations; PHP fixture uses hasMany/belongsTo. |
 
+## Blank unrestricted helper ordering (native regression, not a PHP port)
+
+`builder_enhancement.rs::enhancement_rejects_blank_unrestricted_order_lists_before_scopes_or_reads`
+checks empty/whitespace columns in explicit lists, alone and before/after a valid clause, with zero named
+scopes, global scopes and database reads. `enhancement_preserves_absent_null_and_valid_unrestricted_order_lists`
+checks omitted/null/empty ordering, valid descending order and conflicting duplicate-term precedence.
+The PHP `ResolveInfo::enhanceBuilder` argument-directive-before-scope sequence informed the boundary;
+these are Rust-specific fail-closed contracts, not PHP blank-column/error parity. PHP was consulted,
+not executed. Singleton coercion is outside this regression.
+
 ## Implicit where-has relation naming
 
 Oracle: **nuwave/lighthouse v6.77.1**, commit **`66fcd2d85abd64891ffed227ab884c2ce174ed7f`**.
