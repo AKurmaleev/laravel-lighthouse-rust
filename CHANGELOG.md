@@ -19,6 +19,8 @@ All notable changes to this project are documented here. The format follows
 
 - Failed nullable scalar, enum, object, interface and union fields now return `null` with only the
   original error, and child resolvers are not called.
+- `ResolveInfo::enhance_builder` now rejects an `@orderBy` list entry with a blank column instead of
+  ignoring it. Native `@orderBy` is unchanged.
 
 ## [0.11.0] - 2026-12-21
 

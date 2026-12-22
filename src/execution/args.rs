@@ -640,6 +640,8 @@ pub(crate) struct BuilderArgs {
     pub(crate) custom_values: Row,
     pub(crate) conditions: Vec<Condition>,
     pub(crate) orders: Vec<Order>,
+    /// Retain malformed clauses for helper rejection without changing native omission.
+    pub(crate) invalid_orders: bool,
     pub(crate) limit: Option<u64>,
     pub(crate) scopes: Vec<(String, Json)>,
     pub(crate) searches: Vec<String>,
@@ -964,6 +966,7 @@ fn collect_builder_args(
                     if let Json::Array(clauses) = value {
                         for clause in clauses {
                             let Some(column) = clause.get("column").and_then(Json::as_str) else {
+                                out.invalid_orders = true;
                                 continue;
                             };
                             let descending = clause

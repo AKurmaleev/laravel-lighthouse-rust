@@ -1036,6 +1036,101 @@ async fn enhancement_rejects_unsupported_operations_before_scopes_or_reads() {
 }
 
 #[laravel::test]
+async fn enhancement_rejects_blank_unrestricted_order_lists_before_scopes_or_reads() {
+    let scopes = Arc::new(AtomicUsize::new(0));
+    let applied = Arc::clone(&scopes);
+    let globals = Arc::new(AtomicUsize::new(0));
+    let global = Arc::clone(&globals);
+    let entered = Arc::new(AtomicUsize::new(0));
+    let calls = Arc::clone(&entered);
+    let lighthouse = enhancement_lighthouse("sort: _ @orderBy")
+        .scope("Post", "observed", move |_, _| {
+            applied.fetch_add(1, Ordering::SeqCst);
+        })
+        .global_scope("Post", "observed", move |_| {
+            global.fetch_add(1, Ordering::SeqCst);
+        })
+        .resolver("Report", move |info| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            enhanced_post_report(info, &["observed"])
+        });
+    let provider = laravel_lighthouse::LighthouseServiceProvider::new(lighthouse).model::<common::Post>();
+    let app = common::app_from(common::configure_with(provider).with_env("LIGHTHOUSE_DEBUG", "false")).await;
+    let reads = enhancement_read_counter(&app).await;
+    for blank in ["", " ", " \\t\\n "] {
+        for sort in [
+            format!(r#"[{{column: "{blank}", order: DESC}}]"#),
+            format!(r#"[{{column: "id", order: DESC}}, {{column: "{blank}", order: ASC}}]"#),
+            format!(r#"[{{column: "{blank}", order: ASC}}, {{column: "id", order: DESC}}]"#),
+        ] {
+            let response = app
+                .graphql(&format!("{{ report(sort: {sort}) {{ rows {{ id }} total }} }}"))
+                .await;
+            assert_eq!(scopes.load(Ordering::SeqCst), 0, "named scope ran for {sort}");
+            assert_eq!(globals.load(Ordering::SeqCst), 0, "global scope ran for {sort}");
+            assert_eq!(reads.load(Ordering::SeqCst), 0, "database read ran for {sort}");
+            response
+                .assert_ok()
+                .assert_graphql_error_message("Internal server error");
+        }
+    }
+    assert_eq!(entered.load(Ordering::SeqCst), 9);
+}
+
+#[laravel::test]
+async fn enhancement_preserves_absent_null_and_valid_unrestricted_order_lists() {
+    let scopes = Arc::new(AtomicUsize::new(0));
+    let applied = Arc::clone(&scopes);
+    let globals = Arc::new(AtomicUsize::new(0));
+    let global = Arc::clone(&globals);
+    let lighthouse = enhancement_lighthouse("sort: _ @orderBy")
+        .scope("Post", "observed", move |_, _| {
+            applied.fetch_add(1, Ordering::SeqCst);
+        })
+        .global_scope("Post", "observed", move |_| {
+            global.fetch_add(1, Ordering::SeqCst);
+        })
+        .resolver("Report", |info| async move {
+            let query =
+                info.enhance_builder(common::Post::query().filter(common::Post::user_id.eq(1)), &["observed"])?;
+            let total = query.count().await.map_err(laravel_lighthouse::Error::internal)?;
+            let rows = query
+                .order_by(common::Post::id)
+                .get()
+                .await
+                .map_err(laravel_lighthouse::Error::internal)?;
+            Ok(json!({"rows": rows, "total": total}))
+        });
+    let provider = laravel_lighthouse::LighthouseServiceProvider::new(lighthouse).model::<common::Post>();
+    let app = common::app_from(common::configure_with(provider)).await;
+    let reads = enhancement_read_counter(&app).await;
+    for (index, (arguments, ids)) in [
+        ("", vec!["1", "2"]),
+        ("(sort: null)", vec!["1", "2"]),
+        ("(sort: [])", vec!["1", "2"]),
+        (r#"(sort: [{column: "id", order: DESC}])"#, vec!["2", "1"]),
+        (
+            r#"(sort: [{column: "id", order: ASC}, {column: "id", order: DESC}])"#,
+            vec!["1", "2"],
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let response = app
+            .graphql(&format!("{{ report{arguments} {{ rows {{ id }} total }} }}"))
+            .await;
+        response.assert_ok().assert_graphql_ok().assert_json_path(
+            "data.report",
+            json!({"rows": ids.into_iter().map(|id| json!({"id": id})).collect::<Vec<_>>(), "total": 2}),
+        );
+        assert_eq!(scopes.load(Ordering::SeqCst), index + 1);
+        assert_eq!(globals.load(Ordering::SeqCst), index + 1);
+        assert_eq!(reads.load(Ordering::SeqCst), 2 * (index + 1));
+    }
+}
+
+#[laravel::test]
 async fn enhancement_rejects_scope_mutation_and_unknown_columns_before_reads() {
     use laravel_lighthouse::{
         LighthouseServiceProvider,
