@@ -12,6 +12,8 @@ type Query {
         notLabel: String @neq(key: "label")
         optionalLabel: String @where(key: "label", ignoreNull: true)
         afterId: Int @where(key: "id", operator: ">")
+        titlePattern: String @like(key: "title")
+        titleContains: String @like(key: "title", template: "%{}%")
         labels: [String!] @in(key: "label")
         excludedLabels: [String!] @notIn(key: "label")
     ): [Note!]! @all @orderBy(column: "id", direction: ASC)

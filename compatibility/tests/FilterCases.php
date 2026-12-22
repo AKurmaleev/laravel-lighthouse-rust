@@ -33,6 +33,8 @@ final class FilterCases
         $notLabel = 'query ($label: String) { notes(notLabel: $label) { id label } }';
         $ignoreNull = 'query ($label: String) { notes(optionalLabel: $label) { id label } }';
         $afterId = 'query ($id: Int) { notes(afterId: $id) { id label } }';
+        $titlePattern = 'query ($pattern: String) { notes(titlePattern: $pattern) { id label } }';
+        $titleContains = 'query ($text: String) { notes(titleContains: $text) { id label } }';
         $byKey = 'query ($ids: [ID!]) { notes: notesWithLabel(ids: $ids) { id label } }';
 
         $case = static fn (string $query, array $variables, array $notes): array => [
@@ -59,6 +61,16 @@ final class FilterCases
             '@where with ignoreNull skips null' => $case($ignoreNull, ['label' => null], $all),
             '@where with ignoreNull still matches a label' => $case($ignoreNull, ['label' => 'blue'], [$blue]),
             '@where with > selects only higher IDs' => $case($afterId, ['id' => 22], [$green]),
+
+            '@like treats % as a wildcard' => $case($titlePattern, ['pattern' => 'Active%'], [$unlabeled, $blue]),
+            '@like treats _ as a wildcard' => $case($titlePattern, ['pattern' => 'Active note _leven'], [$unlabeled]),
+            '@like with a template matches a title fragment' => $case($titleContains, ['text' => 'twenty'], [$blue]),
+            '@like with a template and % matches no titles' => $case($titleContains, ['text' => '%'], []),
+            '@like with a template and _ matches no titles' => $case($titleContains, ['text' => '_'], []),
+            '@like with a template ignores null' => $case($titleContains, ['text' => null], $all),
+            '@like and @where narrow the results together' => $case(
+                '{ notes(afterId: 11, titlePattern: "Active%") { id label } }', [], [$blue],
+            ),
 
             'Omitting IDs keeps the fixed @whereNotNull filter' => $case($byKey, [], $labeled),
             '@whereKey with null matches nothing' => $case($byKey, ['ids' => null], []),
