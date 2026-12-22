@@ -24,8 +24,11 @@ and GraphQL request.
 
 ## What the tests check
 
-The [filter cases](tests/FilterCases.php) compare ordered IDs and labels and check
-that every row stays unchanged. They cover omitted variables, explicit nulls,
+The [read queries](tests/FilterCases.php) compare ordered IDs and labels and check
+that every note stays unchanged. Two queries check that `@orderBy` sorts each
+note's comments by descending ID with and without `@lazyLoad`.
+
+The filter cases cover omitted variables, explicit nulls,
 defaults, combined filters and single values passed to list arguments.
 For example, omitting `ids` on `notesWithLabel` returns both labeled notes.
 Passing `null` or `[]` returns none.

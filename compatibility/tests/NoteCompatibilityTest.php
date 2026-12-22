@@ -79,7 +79,7 @@ final class NoteCompatibilityTest extends TestCase
 
     /**
      * @param  array{query: string, variables: array}  $request
-     * @param  list<array{id: string, label: ?string}>  $notes
+     * @param  list<array{id: string, label: ?string, comments?: list<array{id: string}>}>  $notes
      */
     #[DataProviderExternal(FilterCases::class, 'all')]
     #[TestDox('$_dataName')]

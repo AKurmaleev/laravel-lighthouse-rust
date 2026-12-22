@@ -7,7 +7,7 @@ final class FilterCases
     /**
      * @return array<string, array{
      *     request: array{query: string, variables: array},
-     *     notes: list<array{id: string, label: ?string}>
+     *     notes: list<array{id: string, label: ?string, comments?: list<array{id: string}>}>
      * }>
      */
     public static function all(): array
@@ -31,6 +31,12 @@ final class FilterCases
         $case = static fn (string $query, array $variables, array $notes): array => [
             'request' => ['query' => $query, 'variables' => $variables],
             'notes' => $notes,
+        ];
+
+        $withComments = [
+            $unlabeled + ['comments' => [['id' => '104'], ['id' => '101']]],
+            $blue + ['comments' => [['id' => '103'], ['id' => '102']]],
+            $green + ['comments' => []],
         ];
 
         return [
@@ -65,6 +71,13 @@ final class FilterCases
             '@notIn with an empty list matches all' => $case('{ notes(excludedLabels: []) { id label } }', [], $all),
             '@notIn accepts a single value' => $case('{ notes(excludedLabels: "blue") { id label } }', [], [$green]),
             '@notIn accepts a one-item list' => $case('{ notes(excludedLabels: ["blue"]) { id label } }', [], [$green]),
+
+            '@orderBy sorts comments within each note' => $case(
+                '{ notes { id label comments { id } } }', [], $withComments,
+            ),
+            '@lazyLoad preserves @orderBy on comments within each note' => $case(
+                '{ notes: notesWithComments { id label comments { id } } }', [], $withComments,
+            ),
         ];
     }
 }

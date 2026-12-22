@@ -3,6 +3,7 @@
 namespace Compatibility;
 
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
 
 final class Note extends Model
@@ -10,4 +11,9 @@ final class Note extends Model
     use SoftDeletes;
 
     public $timestamps = false;
+
+    public function comments(): HasMany
+    {
+        return $this->hasMany(Comment::class);
+    }
 }
