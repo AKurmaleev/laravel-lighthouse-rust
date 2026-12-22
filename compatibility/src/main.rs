@@ -13,6 +13,7 @@ use serde_json::Value;
 struct Note {
     id: i64,
     title: String,
+    label: Option<String>,
     deleted_at: Option<Timestamp>,
 }
 
@@ -27,6 +28,7 @@ struct Case {
 struct NoteState {
     id: i64,
     title: String,
+    label: Option<String>,
     deleted_at: Option<String>,
 }
 
