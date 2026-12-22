@@ -564,6 +564,52 @@ async fn injects_server_projected_context_without_client_override() {
     assert_eq!(response, json!({ "data": { "value": "server-a" } }));
 }
 
+#[tokio::test]
+async fn with_source_preserves_request_state_and_uses_the_new_source_for_batches() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use laravel_lighthouse::{AuthUser, InjectionValues};
+
+    let graphql = GraphQL::build(Lighthouse::new().schema_sdl(
+        r#"
+        type Query {
+            users(id: Int @eq): [User!]! @all @inject(context: "client.id", name: "id")
+        }
+        type User { id: ID!, posts: [Post!]! @hasMany }
+        type Post { title: String! }
+        "#,
+    ))
+    .unwrap();
+
+    let values = InjectionValues::try_new(Row::from_iter([("client".into(), json!({"id": 2}))])).unwrap();
+    let spawned = Arc::new(AtomicBool::new(false));
+    let observed = Arc::clone(&spawned);
+    let context = Context::new(Arc::new(Memory::default()))
+        .with_user(Some(AuthUser::from_serialize(json!({"id": 7})).unwrap()))
+        .with_ip("192.0.2.8")
+        .with_uploads(vec![Arc::new(42_u32)])
+        .with_injection_values(values)
+        .unwrap()
+        .with_spawner(Arc::new(move |future| {
+            observed.store(true, Ordering::Relaxed);
+            tokio::spawn(future);
+        }))
+        .with_source(source());
+
+    assert_eq!(context.user().unwrap().attributes()["id"], 7);
+    assert_eq!(context.ip(), Some("192.0.2.8"));
+    assert_eq!(context.upload(0).unwrap().downcast_ref::<u32>(), Some(&42));
+
+    let response = graphql
+        .execute_json("{ users(id: 1) { id posts { title } } }", context)
+        .await;
+    assert_eq!(
+        response,
+        json!({"data": {"users": [{"id": "2", "posts": [{"title": "Three"}]}]}})
+    );
+    assert!(spawned.load(Ordering::Relaxed));
+}
+
 #[test]
 fn injection_values_reject_reserved_and_invalid_roots_without_exposing_contents() {
     use laravel_lighthouse::InjectionValues;
