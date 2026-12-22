@@ -364,17 +364,9 @@ fn project(context: Context) -> Result<Context> {
 }
 ```
 
-When a context has injection values, every `@cache` key uses the projected-only
-`lighthouse-injected:v1:<fingerprint>:` namespace, whether or not the field reads them. The fingerprint
-is computed once with SHA-256 over domain-separated JSON: object keys are sorted recursively, while
-array order and scalar types are preserved. Original values and their object order remain available to
-resolvers. Equivalent projections share a fingerprint; different projections partition entries subject
-to the hash's collision limits. An absent projection retains the existing key format; an empty one is projected.
-
-Projected entries start cold after this change. Existing shared version counters still invalidate both
-namespaces. This removes raw projection serialization, not all sensitive data: effective arguments,
-record IDs and private-user components can remain visible. It provides neither authorization nor a
-privacy or performance guarantee. Trusted producers remain responsible for projection size and depth.
+When a context has injection values, every `@cache` key of that request includes a SHA-256 fingerprint of
+them in place of the raw values. A value injected into a cached field's own arguments still appears raw in the
+key. After upgrading, requests with injection values miss their old cache entries once.
 
 `@rules` and `@validator` run before injection. They validate the value the client sent, not the injected one.
 

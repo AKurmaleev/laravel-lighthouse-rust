@@ -8,10 +8,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
-- Fingerprint frozen injection projections once with SHA-256 in a projected-only versioned cache namespace.
-  Recursively ignore object insertion order without changing original values; preserve arrays, scalar types,
-  model key filters, unprojected keys and shared invalidation. Projected entries start cold. Effective arguments,
-  record IDs and private-user components can remain visible; this is not blanket redaction or authorization.
+- `@cache` keys now hold a SHA-256 fingerprint of the projected `@inject` values instead of the raw values.
+  Old entries for requests with projected values are no longer read after the upgrade.
 
 ## [0.11.0] - 2026-12-21
 

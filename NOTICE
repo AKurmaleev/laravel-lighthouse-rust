@@ -63,9 +63,6 @@ Native request injection values were informed by nuwave/lighthouse v6.79.0
 (0f93c06315d3f3fc264c2076721ef194e270b572), src/Schema/Directives/InjectDirective.php::handleField
 and src/Execution/Arguments/ArgumentSet.php::addValueAtKeys. PHP sources and tests were consulted,
 not executed or copied; the frozen JSON projection and native tests are not upstream test ports.
-The native fingerprint follow-up also consulted src/Cache/CacheKeyAndTags.php. Its versioned
-SHA-256 projection namespace and recursive canonical serialization are native cache behavior,
-not PHP key-format parity or blanket redaction.
 
 Native @whereKey tests were checked against nuwave/lighthouse v6.72.5 and v6.79.0 (commits above).
 The PHP implementation was run locally with SQLite. No PHP source or tests were copied. See tests/PORTS.md.
