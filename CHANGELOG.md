@@ -10,6 +10,36 @@ All notable changes to this project are documented here. The format follows
 
 - `HAS` filters treat a null parent key as zero matches and ignore null keys in related and pivot rows.
 
+## [0.12.0] - 2026-12-22
+
+### Added
+
+- `Context::with_source` lets you replace or wrap the data source before execution while keeping
+  the signed-in user, IP address, uploads, spawner and injection values.
+
+### Changed
+
+- `GraphQL::execute` skips a copy of the request context when no lifecycle hooks are registered.
+- `@cache` keys now hold a SHA-256 fingerprint of the projected `@inject` values instead of the raw values.
+  Old entries for requests with projected values are no longer read after the upgrade.
+
+### Fixed
+
+- Failed nullable scalar, enum, object, interface and union fields now return `null` with only the
+  original error, and child resolvers are not called.
+- `ResolveInfo::enhance_builder` now rejects an `@orderBy` list entry with a blank column instead of
+  ignoring it. Native `@orderBy` is unchanged.
+- Treat a single object passed where `@orderBy`, `@whereConditions` or `@whereHasConditions` declares a list as a
+  one-item list. Before, native queries silently ignored such a filter or order and returned unfiltered rows.
+  Validators and resolvers now receive the list form.
+
+### Thanks
+
+- [@paulfbusch](https://github.com/paulfbusch) for `Context::with_source` and the nullable field error fix
+  ([#53](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/53), [#51](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/51)).
+- [@AKurmaleev](https://github.com/AKurmaleev) for the single-object list fix, the blank order column check and
+  the fingerprinted cache keys ([#48](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/48), [#50](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/50), [#52](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/52)).
+
 ## [0.11.0] - 2026-12-21
 
 ### Security

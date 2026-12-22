@@ -126,15 +126,43 @@ pub(crate) fn prepare(
     trim: bool,
     empty: bool,
 ) {
+    prepare_input(document, enums, defs, args, trim, empty, ListPreparation::Preserve);
+}
+
+#[derive(Clone, Copy)]
+enum ListPreparation {
+    Preserve,
+    ObjectSingletons,
+}
+
+fn prepare_input(
+    document: &Document,
+    enums: &Enums,
+    defs: &[InputValueDef],
+    args: &mut Row,
+    trim: bool,
+    empty: bool,
+    lists: ListPreparation,
+) {
     for def in defs {
         if let Some(value) = args.get_mut(&def.name) {
             if let Some(directive) = def.directive("globalId") {
                 decode_global_ids(value, directive.string("decode").unwrap_or("ARRAY"));
                 continue;
             }
+            let lists = if def.has_directive("orderBy")
+                || def.has_directive("whereHasConditions")
+                || def
+                    .directive("whereConditions")
+                    .is_some_and(|directive| where_handler(directive.args.get("handler")).is_none())
+            {
+                ListPreparation::ObjectSingletons
+            } else {
+                lists
+            };
             let trim = trim || def.has_directive("trim");
             let empty = empty || def.has_directive("convertEmptyStringsToNull");
-            prepare_value(document, enums, &def.ty, value, trim, empty);
+            prepare_value(document, enums, &def.ty, value, trim, empty, lists);
         }
     }
 }
@@ -159,12 +187,24 @@ fn decode_global_ids(value: &mut Json, mode: &str) {
     }
 }
 
-fn prepare_value(document: &Document, enums: &Enums, ty: &Ty, value: &mut Json, trim: bool, empty: bool) {
+fn prepare_value(
+    document: &Document,
+    enums: &Enums,
+    ty: &Ty,
+    value: &mut Json,
+    trim: bool,
+    empty: bool,
+    lists: ListPreparation,
+) {
     match ty.nullable() {
         Ty::List(item) => {
+            // Validation accepts singleton objects; follow the declared list before preparing enums.
+            if matches!(lists, ListPreparation::ObjectSingletons) && value.is_object() {
+                *value = Json::Array(vec![std::mem::take(value)]);
+            }
             if let Json::Array(items) = value {
                 for item_value in items {
-                    prepare_value(document, enums, item, item_value, trim, empty);
+                    prepare_value(document, enums, item, item_value, trim, empty, lists);
                 }
             }
         }
@@ -176,7 +216,7 @@ fn prepare_value(document: &Document, enums: &Enums, ty: &Ty, value: &mut Json, 
             }
             Some(Kind::Input { fields }) => {
                 if let Json::Object(row) = value {
-                    prepare(document, enums, fields, row, trim, empty);
+                    prepare_input(document, enums, fields, row, trim, empty, lists);
                 }
             }
             _ => {
@@ -640,6 +680,8 @@ pub(crate) struct BuilderArgs {
     pub(crate) custom_values: Row,
     pub(crate) conditions: Vec<Condition>,
     pub(crate) orders: Vec<Order>,
+    /// Retain malformed clauses for helper rejection without changing native omission.
+    pub(crate) invalid_orders: bool,
     pub(crate) limit: Option<u64>,
     pub(crate) scopes: Vec<(String, Json)>,
     pub(crate) searches: Vec<String>,
@@ -964,6 +1006,7 @@ fn collect_builder_args(
                     if let Json::Array(clauses) = value {
                         for clause in clauses {
                             let Some(column) = clause.get("column").and_then(Json::as_str) else {
+                                out.invalid_orders = true;
                                 continue;
                             };
                             let descending = clause
