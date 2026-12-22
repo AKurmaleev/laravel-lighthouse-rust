@@ -9,8 +9,10 @@ All notable changes to this project are documented here. The format follows
 ### Fixed
 
 - `HAS` filters treat a null parent key as zero matches and ignore null keys in related and pivot rows.
-- **Breaking:** a failed non-null field now nulls its nearest nullable parent, or `data` if there is none, and its error has a
-  `path`. A nullable field or list item whose value is rejected (for example an invalid `DateTimeTz`) is now `null`;
+- Treat a single value passed to any list argument or input field as a one-item list, except in arguments with a
+  custom `handler:`. Before, `@in` and `@notIn` ignored such a value and `@rules` on list items did not check it.
+- **Breaking:** a failed non-null field now nulls its nearest nullable parent, or `data` if there is none, and its
+  error has a `path`. A nullable field or list item whose value is rejected (for example an invalid `DateTimeTz`) is now `null`;
   before, the response left out the failed field.
 
 ## [0.12.0] - 2026-12-22
