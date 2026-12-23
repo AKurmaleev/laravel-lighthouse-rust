@@ -13,7 +13,7 @@ use crate::rules::{FieldRules, RuleSpec, ValueKind};
 use crate::schema::{Directive, Document, HasDirectives, InputValueDef, Kind, Ty};
 
 /// The input fields of an input object type.
-fn input_fields<'a>(document: &'a Document, ty: &Ty) -> Option<&'a [InputValueDef]> {
+pub(super) fn input_fields<'a>(document: &'a Document, ty: &Ty) -> Option<&'a [InputValueDef]> {
     let def = document.get(ty.base())?;
 
     match &def.kind {
@@ -741,6 +741,13 @@ pub(crate) const ARG_BUILDERS: [&str; 21] = [
     "whereHasConditions",
     "builder",
 ];
+
+/// Comparison filters can be direct arguments or part of a spread input.
+pub(super) fn is_comparison_or_spread(def: &InputValueDef) -> bool {
+    def.directives()
+        .iter()
+        .any(|d| matches!(d.name.as_str(), "eq" | "neq" | "where" | "spread"))
+}
 
 /// Whether any argument (or nested input field) carries a builder directive.
 pub(crate) fn has_builder_args(document: &Document, defs: &[InputValueDef]) -> bool {

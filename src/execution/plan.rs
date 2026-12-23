@@ -243,6 +243,7 @@ pub(crate) struct FieldPlan {
     pub(crate) has_rules: bool,
     pub(crate) has_hash: bool,
     pub(crate) has_where_key: bool,
+    pub(crate) tracks_missing_variables: bool,
     /// The GraphQL type of the rows the field queries.
     pub(crate) model_type: String,
     /// `@builder(method: ..., value: ...)` on the field.
@@ -1181,23 +1182,21 @@ pub(crate) fn plan_field(
         }
     }
 
-    // Only model queries consume key filters. In particular, do not synthesize
-    // missing attributes on create/update inputs or change custom resolver arguments.
-    let has_where_key = where_key
-        && matches!(
-            resolver,
-            Resolver::All
-                | Resolver::Find
-                | Resolver::First
-                | Resolver::Paginate(_)
-                | Resolver::Count { .. }
-                | Resolver::Aggregate { .. }
-                | Resolver::Relation(..)
-                | Resolver::MorphTo(_)
-                | Resolver::Delete
-                | Resolver::ForceDelete
-                | Resolver::Restore
-        );
+    // Keep comparison filters on model reads separate from mutation inputs and custom resolvers.
+    let model_read = matches!(
+        resolver,
+        Resolver::All
+            | Resolver::Find
+            | Resolver::First
+            | Resolver::Paginate(_)
+            | Resolver::Count { .. }
+            | Resolver::Aggregate { .. }
+            | Resolver::Relation(..)
+            | Resolver::MorphTo(_)
+    );
+    let has_where_key = where_key && (model_read || deletes);
+    let tracks_missing_variables =
+        has_where_key || (model_read && field.args.iter().any(super::args::is_comparison_or_spread));
 
     Ok(FieldPlan {
         argument_builders,
@@ -1241,5 +1240,6 @@ pub(crate) fn plan_field(
         has_rules,
         has_hash,
         has_where_key,
+        tracks_missing_variables,
     })
 }

@@ -1100,9 +1100,11 @@ async fn nested_where_key_does_not_enable_scope_removal() {
                 r#"
                 input Settings { all: Boolean @withoutGlobalScopes(names: ["visible"]) }
                 input Filter { ids: [ID!] @whereKey, settings: Settings = {all: true} @spread }
+                input Comparison { id: ID @eq, settings: Settings = {all: true} @spread }
                 type Query {
                     nested(filter: Filter): [Post!]! @all
                     spread(filter: Filter @spread): [Post!]! @all
+                    posts(filter: Comparison = {id: 2} @spread): [Post!]! @all
                 }
                 type Post { id: ID! }
                 "#,
@@ -1123,6 +1125,20 @@ async fn nested_where_key_does_not_enable_scope_removal() {
     assert_eq!(
         response,
         json!({"data": {"nested": [{"id":"2"}], "defaulted": [{"id":"2"}], "spread": [{"id":"2"}, {"id":"3"}]}})
+    );
+
+    let response = run(
+        &graphql,
+        source(),
+        "query ($id: ID, $settings: Settings, $filter: Comparison) {
+            omitted: posts(filter: {id: $id, settings: $settings}) { id }
+            defaulted: posts(filter: $filter) { id }
+        }",
+    )
+    .await;
+    assert_eq!(
+        response,
+        json!({"data": {"omitted": [{"id":"1"}, {"id":"2"}], "defaulted": [{"id":"2"}]}})
     );
 }
 
