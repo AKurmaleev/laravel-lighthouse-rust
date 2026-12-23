@@ -54,6 +54,8 @@ type Query {
     limitedNotes(take: Int = 2 @limit): [Note!]!
         @all
         @orderBy(column: "id", direction: ASC)
+
+    noteReport(label: String @eq): [Note!]! @field(resolver: "NoteReport")
 }
 
 input NoteIdRange {

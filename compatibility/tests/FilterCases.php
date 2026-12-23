@@ -49,6 +49,7 @@ final class FilterCases
         $notesByTitle = 'query ($pattern: String) { notes: notesByTitle(pattern: $pattern) { id label } }';
         $notesByNullLabel = 'query ($isNull: Boolean) { notes: notesByNullLabel(isNull: $isNull) { id label } }';
         $limitedNotes = 'query ($take: Int) { notes: limitedNotes(take: $take) { id label } }';
+        $noteReport = 'query ($label: String) { notes: noteReport(label: $label) { id label } }';
 
         $case = static fn (string $query, array $variables, array $notes): array => [
             'request' => ['query' => $query, 'variables' => $variables],
@@ -209,6 +210,13 @@ final class FilterCases
             ) + ['rustNotes' => $all],
             '@limit with explicit null clears the schema default' => $case($limitedNotes, ['take' => null], $all),
             '@limit overrides the schema default with the given count' => $case($limitedNotes, ['take' => 1], [$unlabeled]),
+
+            'A custom resolver skips @eq without an argument' => $case('{ notes: noteReport { id label } }', [], $all),
+            'A custom resolver with an omitted variable skips @eq in PHP and matches null in Rust' => $case(
+                $noteReport, [], $all,
+            ) + ['rustNotes' => [$unlabeled]],
+            'A custom resolver applies @eq to explicit null' => $case($noteReport, ['label' => null], [$unlabeled]),
+            'A custom resolver applies @eq to the given label' => $case($noteReport, ['label' => 'blue'], [$blue]),
         ];
     }
 }

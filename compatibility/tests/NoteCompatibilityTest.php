@@ -64,6 +64,7 @@ final class NoteCompatibilityTest extends TestCase
             'lighthouse.query_cache.enable' => false,
             'lighthouse.validation_cache.enable' => false,
             'lighthouse.namespaces.models' => [__NAMESPACE__],
+            'lighthouse.namespaces.queries' => __NAMESPACE__,
         ]);
     }
 
