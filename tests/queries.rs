@@ -1094,6 +1094,44 @@ async fn field_null_filters_apply_to_queries_counts_and_relations() {
 }
 
 #[laravel::test]
+async fn lazy_loaded_relations_keep_field_ordering_separate_from_preloaded_rows() {
+    let schema = common::lighthouse()
+        .global_scope("Post", "oldestFirst", |query| {
+            query.order_by("created_at", false);
+        })
+        .schema_sdl(
+            r#"
+            type Query {
+                users: [User!]! @all @lazyLoad(relations: ["posts"]) @orderBy(column: "id")
+            }
+            type User {
+                id: ID!
+                posts: [Post!]! @hasMany @orderBy(column: "id", direction: DESC)
+                preloaded: [Post!]! @rename(attribute: "posts")
+            }
+            type Post { id: ID! }
+            "#,
+        );
+    let provider = laravel_lighthouse::LighthouseServiceProvider::new(schema)
+        .model::<common::User>()
+        .model::<common::Post>();
+    let app = common::app_from(common::configure_with(provider)).await;
+
+    app.graphql("{ users { id posts { id } preloaded { id } } }")
+        .await
+        .assert_ok()
+        .assert_graphql_ok()
+        .assert_json_path(
+            "data.users",
+            json!([
+                { "id": "1", "posts": [{ "id": "2" }, { "id": "1" }], "preloaded": [{ "id": "1" }, { "id": "2" }] },
+                { "id": "2", "posts": [{ "id": "4" }, { "id": "3" }], "preloaded": [{ "id": "3" }, { "id": "4" }] },
+                { "id": "3", "posts": [], "preloaded": [] }
+            ]),
+        );
+}
+
+#[laravel::test]
 async fn field_null_filters_apply_to_morph_to_targets() {
     let schema = common::lighthouse().schema_sdl(
         r#"

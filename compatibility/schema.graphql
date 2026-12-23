@@ -2,9 +2,19 @@ type Note {
     id: ID!
     title: String!
     label: String
+    comments: [Comment!]! @hasMany @orderBy(column: "id", direction: DESC)
+}
+
+type Comment {
+    id: ID!
 }
 
 type Query {
+    notesWithComments: [Note!]!
+        @all
+        @orderBy(column: "id", direction: ASC)
+        @lazyLoad(relations: ["comments"])
+
     notes(
         labelIsNull: Boolean @whereNull(key: "label")
         labelIsNotNull: Boolean @whereNotNull(key: "label")

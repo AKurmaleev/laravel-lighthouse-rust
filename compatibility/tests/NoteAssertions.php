@@ -90,7 +90,7 @@ final class NoteAssertions
         Assert::assertSame(array_map(get_object_vars(...), $expected), array_map(get_object_vars(...), $actual), $message);
     }
 
-    /** @param  list<array{id: string, label?: ?string}>  $notes */
+    /** @param  list<array{id: string, label?: ?string, comments?: list<array{id: string}>}>  $notes */
     private static function assertResponse(string $engine, stdClass $result, array $notes): void
     {
         Assert::assertSame(200, $result->status, "$engine HTTP status");
