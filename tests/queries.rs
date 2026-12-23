@@ -948,6 +948,55 @@ async fn first_with_enum_values_mapped_by_enum_directive() {
 }
 
 #[laravel::test]
+async fn omitted_filter_variables_differ_from_explicit_null() {
+    let schema = common::lighthouse().schema_sdl(
+        r#"
+        type Query {
+            posts(
+                body: String @eq
+                except: String @neq(key: "body")
+                after: Int @where(key: "id", operator: ">")
+            ): [Post!]! @all @orderBy(column: "id")
+            filtered(input: PostFilter @spread): [Post!]! @all @orderBy(column: "id")
+            defaulted(body: String = "Borrow wisely" @eq): [Post!]! @all
+        }
+        input PostFilter { body: String @eq }
+        type Post { id: ID! }
+        "#,
+    );
+    let provider = laravel_lighthouse::LighthouseServiceProvider::new(schema).model::<common::Post>();
+    let app = common::app_from(common::configure_with(provider)).await;
+    let query = r#"query ($body: String, $after: Int, $text: String = "Schemas") {
+        eq: posts(body: $body) { id }
+        neq: posts(except: $body) { id }
+        gt: posts(after: $after) { id }
+        spread: filtered(input: {body: $body}) { id }
+        combined: posts(body: $body, after: 2) { id }
+        argumentDefault: defaulted(body: $body) { id }
+        variableDefault: defaulted(body: $text) { id }
+    }"#;
+
+    let omitted = app.graphql_with(query, json!({})).await;
+    omitted.assert_graphql_ok();
+    for path in ["data.eq", "data.neq", "data.gt", "data.spread"] {
+        assert_eq!(ids(&omitted, path), ["1", "2", "3", "4"], "{path}");
+    }
+    assert_eq!(ids(&omitted, "data.combined"), ["3", "4"]);
+    assert_eq!(ids(&omitted, "data.argumentDefault"), ["1"]);
+    assert_eq!(ids(&omitted, "data.variableDefault"), ["3"]);
+
+    let supplied = app.graphql_with(query, json!({"body": null, "text": null})).await;
+    supplied.assert_graphql_ok();
+    assert_eq!(ids(&supplied, "data.eq"), ["2"]);
+    assert_eq!(ids(&supplied, "data.neq"), ["1", "3", "4"]);
+    assert_eq!(ids(&supplied, "data.gt"), ["1", "2", "3", "4"]);
+    assert_eq!(ids(&supplied, "data.spread"), ["2"]);
+    assert!(ids(&supplied, "data.combined").is_empty());
+    assert_eq!(ids(&supplied, "data.argumentDefault"), ["2"]);
+    assert_eq!(ids(&supplied, "data.variableDefault"), ["2"]);
+}
+
+#[laravel::test]
 async fn between_null_like_key_limit_and_date_clauses() {
     let app = common::app().await;
 

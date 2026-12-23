@@ -40,7 +40,7 @@ use crate::schema::{Document, HasDirectives, InputValueDef, Kind, TypeDef, direc
 pub struct GraphQL {
     schema: Schema,
     shared: Arc<Shared>,
-    has_key_filters: bool,
+    tracks_missing_variables: bool,
 }
 
 impl std::fmt::Debug for GraphQL {
@@ -77,9 +77,8 @@ fn row_from_args(args: &async_graphql::dynamic::ObjectAccessor<'_>) -> Row {
         .collect()
 }
 
-// async-graphql resolves an omitted nullable variable to null. For a key filter that
-// would turn a missing constraint into an empty selection and suppress any default.
-fn omit_undefined(ctx: &async_graphql::Context<'_>, args: &mut Row) {
+// async-graphql resolves omitted nullable variables to null, suppressing argument defaults.
+fn omit_undefined(ctx: &async_graphql::Context<'_>, args: &mut Row, plan: &FieldPlan, document: &Document) {
     use std::collections::HashSet;
 
     use async_graphql::Name;
@@ -103,10 +102,56 @@ fn omit_undefined(ctx: &async_graphql::Context<'_>, args: &mut Row) {
         true
     }
 
-    if let Some(missing) = ctx.data_opt::<analysis::MissingVariables>() {
-        // SelectionField::arguments() already resolves variables. Only the raw
-        // field still identifies which nulls came from omitted variables.
-        args.retain(|name, value| supplied(ctx.item.node.get_argument(name).map(|arg| &arg.node), value, &missing.0));
+    fn restore_filter(
+        document: &Document,
+        def: &InputValueDef,
+        literal: &Value,
+        row: &mut Row,
+        missing: &HashSet<Name>,
+    ) {
+        if !args::is_comparison_or_spread(def) {
+            return;
+        }
+        let Some(value) = row.get_mut(&def.name) else { return };
+        if def.has_directive("spread")
+            && let Value::Object(input) = literal
+            && let Json::Object(values) = value
+            && let Some(fields) = args::input_fields(document, &def.ty)
+        {
+            for field in fields {
+                if let Some(raw) = input.get(field.name.as_str()) {
+                    // Only traverse nested spreads. Applying their object defaults here
+                    // could enable unrelated directives such as @withoutGlobalScopes.
+                    if field.has_directive("spread") && !matches!(raw, Value::Object(_)) {
+                        continue;
+                    }
+                    restore_filter(document, field, raw, values, missing);
+                }
+            }
+        } else if !supplied(Some(literal), value, missing) {
+            if let Some(default) = &def.default {
+                *value = to_json(default.clone());
+            } else {
+                row.remove(&def.name);
+            }
+        }
+    }
+
+    let Some(missing) = ctx.data_opt::<analysis::MissingVariables>() else {
+        return;
+    };
+    // Only the raw field still identifies which nulls came from omitted variables.
+    let argument = |name: &str| ctx.item.node.get_argument(name).map(|arg| &arg.node);
+    if plan.has_where_key {
+        // Key filters apply defaults recursively in coerce_filters.
+        args.retain(|name, value| supplied(argument(name), value, &missing.0));
+        return;
+    }
+
+    for def in &plan.field.args {
+        if let Some(raw) = argument(&def.name) {
+            restore_filter(document, def, raw, args, &missing.0);
+        }
     }
 }
 
@@ -142,8 +187,8 @@ fn object_field(shared: &Arc<Shared>, plan: FieldPlan) -> Field {
             let loader = ctx.data::<DataLoader<BatchLoader>>().ok();
             let root = ctx.parent_value.downcast_ref::<Record>().map(|record| &record.0);
             let mut args = row_from_args(&ctx.args);
-            if plan.has_where_key {
-                omit_undefined(ctx.ctx, &mut args);
+            if plan.tracks_missing_variables {
+                omit_undefined(ctx.ctx, &mut args, &plan, &shared.document);
             }
             let call = Call {
                 context,
@@ -274,7 +319,7 @@ impl GraphQL {
         let document = &shared.document;
         let mutation = document.types.contains_key("Mutation").then_some("Mutation");
         let mut builder = Schema::build("Query", mutation, None).extension(nulls::NullPropagationFactory);
-        let has_key_filters = plans.iter().any(|plan| plan.has_where_key);
+        let tracks_missing_variables = plans.iter().any(|plan| plan.tracks_missing_variables);
         let mut plans = plans.into_iter().peekable();
 
         for ty in document.types.values() {
@@ -370,7 +415,7 @@ impl GraphQL {
         Ok(Self {
             schema,
             shared,
-            has_key_filters,
+            tracks_missing_variables,
         })
     }
 
@@ -423,7 +468,7 @@ impl GraphQL {
         }
 
         let loader = loader_for(&context);
-        if self.has_key_filters
+        if self.tracks_missing_variables
             && let Some(missing) = analysis::missing_variables(&mut request)
         {
             request = request.data(missing);
