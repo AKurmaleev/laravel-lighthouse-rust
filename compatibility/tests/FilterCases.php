@@ -45,6 +45,10 @@ final class FilterCases
         $byKey = 'query ($ids: [ID!]) { notes: notesWithLabel(ids: $ids) { id label } }';
         $byTrashed = 'query ($trashed: Trashed = WITH) { notes(trashed: $trashed) { id label } }';
         $scopedNotes = 'query ($label: String) { notes: scopedNotes(label: $label) { id label } }';
+        $notesByIds = 'query ($ids: [ID!]) { notes: notesByIds(ids: $ids) { id label } }';
+        $notesByTitle = 'query ($pattern: String) { notes: notesByTitle(pattern: $pattern) { id label } }';
+        $notesByNullLabel = 'query ($isNull: Boolean) { notes: notesByNullLabel(isNull: $isNull) { id label } }';
+        $limitedNotes = 'query ($take: Int) { notes: limitedNotes(take: $take) { id label } }';
 
         $case = static fn (string $query, array $variables, array $notes): array => [
             'request' => ['query' => $query, 'variables' => $variables],
@@ -167,6 +171,44 @@ final class FilterCases
             ) + ['rustNotes' => [$unlabeled]],
             '@scope with explicit null selects unlabeled notes' => $case($scopedNotes, ['label' => null], [$unlabeled]),
             '@scope matches the given label' => $case($scopedNotes, ['label' => 'blue'], [$blue]),
+
+            '@in uses the schema default without an argument' => $case(
+                '{ notes: notesByIds { id label } }', [], [$blue],
+            ),
+            '@in with an omitted variable uses the schema default in PHP and no filter in Rust' => $case(
+                $notesByIds, [], [$blue],
+            ) + ['rustNotes' => $all],
+            '@in with explicit null clears the schema default' => $case($notesByIds, ['ids' => null], $all),
+            '@in overrides the schema default with the given IDs' => $case($notesByIds, ['ids' => ['44']], [$green]),
+
+            '@like uses the schema default without an argument' => $case(
+                '{ notes: notesByTitle { id label } }', [], [$unlabeled, $blue],
+            ),
+            '@like with an omitted variable uses the schema default in PHP and no filter in Rust' => $case(
+                $notesByTitle, [], [$unlabeled, $blue],
+            ) + ['rustNotes' => $all],
+            '@like with explicit null clears the schema default' => $case($notesByTitle, ['pattern' => null], $all),
+            '@like overrides the schema default with the given pattern' => $case(
+                $notesByTitle, ['pattern' => 'Control%'], [$green],
+            ),
+
+            '@whereNull uses the schema default without an argument' => $case(
+                '{ notes: notesByNullLabel { id label } }', [], [$unlabeled],
+            ),
+            '@whereNull with an omitted variable uses the schema default in PHP and no filter in Rust' => $case(
+                $notesByNullLabel, [], [$unlabeled],
+            ) + ['rustNotes' => $all],
+            '@whereNull with explicit null clears the schema default' => $case($notesByNullLabel, ['isNull' => null], $all),
+            '@whereNull overrides the schema default with false' => $case($notesByNullLabel, ['isNull' => false], $labeled),
+
+            '@limit uses the schema default without an argument' => $case(
+                '{ notes: limitedNotes { id label } }', [], [$unlabeled, $blue],
+            ),
+            '@limit with an omitted variable uses the schema default in PHP and no limit in Rust' => $case(
+                $limitedNotes, [], [$unlabeled, $blue],
+            ) + ['rustNotes' => $all],
+            '@limit with explicit null clears the schema default' => $case($limitedNotes, ['take' => null], $all),
+            '@limit overrides the schema default with the given count' => $case($limitedNotes, ['take' => 1], [$unlabeled]),
         ];
     }
 }
