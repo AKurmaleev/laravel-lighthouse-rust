@@ -215,6 +215,39 @@ async fn run(graphql: &GraphQL, source: Arc<Memory>, query: &str) -> Value {
 }
 
 #[tokio::test]
+async fn paginated_has_many_falls_back_to_a_source_with_only_select_and_aggregate() {
+    let graphql = GraphQL::build(Lighthouse::new().schema_sdl(
+        r#"
+        type Query { users: [User!]! @all @orderBy(column: "id") }
+        type User { id: ID! posts: [Post!]! @hasMany(type: PAGINATOR) @orderBy(column: "id") }
+        type Post { id: ID! }
+        "#,
+    ))
+    .unwrap();
+
+    let response = run(
+        &graphql,
+        source(),
+        "{ users {
+            id
+            first: posts(first: 1) { data { id } }
+            second: posts(first: 1, page: 2) { data { id } paginatorInfo { total } }
+        } }",
+    )
+    .await;
+
+    assert_eq!(
+        response,
+        json!({ "data": { "users": [
+        { "id": "1", "first": { "data": [{ "id": "1" }] },
+          "second": { "data": [{ "id": "2" }], "paginatorInfo": { "total": 2 } } },
+        { "id": "2", "first": { "data": [{ "id": "3" }] },
+          "second": { "data": [], "paginatorInfo": { "total": 1 } } }
+    ] } })
+    );
+}
+
+#[tokio::test]
 async fn relay_ids_preserve_text_keys_and_canonical_integer_keys() {
     let graphql = GraphQL::build(
         Lighthouse::new()

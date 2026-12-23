@@ -97,6 +97,107 @@ async fn paginated_relations_and_relation_counts() {
 }
 
 #[laravel::test]
+async fn paginated_has_many_matches_the_per_parent_queries() {
+    let lighthouse = common::lighthouse().schema_sdl(
+        r#"
+        type Query { users: [User!]! @all @orderBy(column: "id") }
+        type User {
+            id: ID!
+            paged(min: Int @where(key: "votes", operator: ">="), orderBy: _ @orderBy(columns: ["votes"])): [Post!]!
+                @hasMany(type: PAGINATOR, scopes: ["published"], defaultCount: 2, maxCount: 3)
+                @orderBy(column: "id", direction: DESC)
+            simple: [Post!]! @hasMany(type: SIMPLE, scopes: ["published"]) @orderBy(column: "id")
+            connection: [Post!]! @hasMany(type: CONNECTION, scopes: ["published"]) @orderBy(column: "id")
+            qualified: [Post!]! @hasMany(type: PAGINATOR, scopes: ["published"]) @orderBy(column: "posts.id", direction: DESC)
+            # The column deliberately does not exist. A count for first: 0 skips ordering.
+            countOnly: [Post!]! @hasMany(type: PAGINATOR) @orderBy(column: "unused_order")
+            tied: [Post!]! @hasMany(type: PAGINATOR, scopes: ["published"]) @orderBy(column: "votes", direction: DESC)
+        }
+        type Post { id: ID! title: String! }
+        "#,
+    );
+    let make_app = |batching| {
+        let provider = laravel_lighthouse::LighthouseServiceProvider::new(lighthouse.clone())
+            .model::<common::User>()
+            .model::<common::Post>();
+        common::app_from(common::configure_with(provider).with_env("LIGHTHOUSE_BATCHLOAD_RELATIONS", batching))
+    };
+    let batched = make_app("true").await;
+    let unbatched = make_app("false").await;
+    for app in [&batched, &unbatched] {
+        app.scope(async || {
+            db::table("posts")
+                .insert([
+                    db::values! { user_id: 1, title: "Five", votes: 25, published: true },
+                    db::values! { user_id: 1, title: "Six", votes: 25, published: true },
+                    db::values! { user_id: 1, title: "Seven", votes: 30, published: true },
+                ])
+                .await?;
+            db::table("posts")
+                .filter(db::col("id").eq(1))
+                .update(db::values! { deleted_at: "2026-03-01 00:00:00" })
+                .await?;
+            // SQLite can scan this index backwards on an individual parent's descending query.
+            db::default_connection()?
+                .query("CREATE INDEX posts_by_user_votes ON posts(user_id, votes)")
+                .statement()
+                .await?;
+            Ok::<_, laravel::Error>(())
+        })
+        .await
+        .unwrap();
+    }
+
+    let query = r#"{
+        users {
+            id
+            ordered: paged(orderBy: [{ column: VOTES, order: ASC }]) {
+                data { id title }
+                paginatorInfo { total count currentPage lastPage perPage firstItem lastItem hasMorePages }
+            }
+            filtered: paged(min: 30) { data { id } paginatorInfo { total } }
+            second: paged(first: 1, page: 2) { data { id } paginatorInfo { total currentPage lastPage hasMorePages } }
+            beyond: paged(first: 1, page: 15) { data { id } paginatorInfo { total count lastPage hasMorePages } }
+            zero: paged(first: 0) { data { id } paginatorInfo { total count lastPage } }
+            simple(first: 2) { data { id } paginatorInfo { count hasMorePages } }
+            last: simple(first: 2, page: 2) { data { id } paginatorInfo { count hasMorePages } }
+            simpleZero: simple(first: 0) { data { id } paginatorInfo { hasMorePages } }
+            qualified(first: 1) { data { id } paginatorInfo { total } }
+            countOnly(first: 0) { data { id } paginatorInfo { total } }
+            tied(first: 1, page: 2) { data { id } paginatorInfo { total } }
+            connection(first: 1, after: "MQ==") {
+                edges { cursor node { id } }
+                pageInfo { total count currentPage lastPage hasNextPage hasPreviousPage startCursor endCursor }
+            }
+            empty: connection(first: 0) { edges { cursor } pageInfo { total hasNextPage } }
+        }
+    }"#;
+    let expected = unbatched.graphql(query).await;
+    let actual = batched.graphql(query).await;
+    assert_eq!(actual.assert_graphql_ok().json(), expected.assert_graphql_ok().json());
+
+    actual
+        .assert_json_path(
+            "data.users.0.ordered.data",
+            json!([{ "id": "6", "title": "Six" }, { "id": "5", "title": "Five" }]),
+        )
+        .assert_json_path("data.users.0.filtered.data", json!([{ "id": "7" }]))
+        .assert_json_path("data.users.0.beyond.paginatorInfo.total", 3)
+        .assert_json_path("data.users.0.simple.paginatorInfo.hasMorePages", true)
+        .assert_json_path("data.users.0.last.paginatorInfo.hasMorePages", false)
+        .assert_json_path("data.users.0.qualified.data", json!([{ "id": "7" }]))
+        .assert_json_path("data.users.0.connection.edges.0.node.id", "6")
+        .assert_json_path("data.users.1.second.data", json!([]))
+        .assert_json_path("data.users.1.second.paginatorInfo.total", 1)
+        .assert_json_path("data.users.2.second.paginatorInfo.total", 0);
+
+    batched
+        .graphql("{ users { paged(first: 4) { data { id } } } }")
+        .await
+        .assert_graphql_error_message("Maximum number of 3 requested items exceeded, got 4. Fetch smaller chunks.");
+}
+
+#[laravel::test]
 async fn pivot_aggregates_preserve_duplicate_links_and_ignore_missing_numbers() {
     let lighthouse = common::lighthouse().schema_sdl(
         r#"
