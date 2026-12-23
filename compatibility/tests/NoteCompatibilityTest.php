@@ -28,15 +28,19 @@ final class NoteCompatibilityTest extends TestCase
     {
         parent::setUpBeforeClass();
 
-        $mutationCases = MutationCases::all();
-        $filterCases = FilterCases::all();
-        $collisions = array_intersect_key($mutationCases, $filterCases);
+        $requests = [];
+        $providers = [MutationCases::softDeletesAndRestores(), MutationCases::forceDeletes(), FilterCases::all()];
 
-        if ($collisions !== []) {
-            throw new LogicException('Duplicate compatibility case names: '.implode(', ', array_keys($collisions)));
+        foreach ($providers as $cases) {
+            foreach ($cases as $name => $case) {
+                if (isset($requests[$name])) {
+                    throw new LogicException("Duplicate compatibility case name: $name");
+                }
+
+                $requests[$name] = $case['request'];
+            }
         }
 
-        $requests = array_map(static fn (array $case): array => $case['request'], $mutationCases + $filterCases);
         self::$rustResults = RustRunner::run($requests);
     }
 
@@ -63,18 +67,40 @@ final class NoteCompatibilityTest extends TestCase
         ]);
     }
 
-    #[DataProviderExternal(MutationCases::class, 'all')]
+    #[DataProviderExternal(MutationCases::class, 'softDeletesAndRestores')]
     #[TestDox('$_dataName')]
     public function test_mutation(
         array $request,
         array $ids,
         array $deleted,
         ?array $rustDeleted = null,
+        ?string $rustError = null,
     ): void {
+        if ($rustDeleted !== null && $rustError !== null) {
+            throw new LogicException('A mutation case cannot expect both Rust deleted IDs and a Rust error.');
+        }
+
         [$php, $rust] = $this->runCase($request);
 
         NoteAssertions::assertMutation('PHP', $php, $ids, $deleted);
+
+        if ($rustError !== null) {
+            NoteAssertions::assertRejectedMutation('Rust', $rust, $rustError);
+
+            return;
+        }
+
         NoteAssertions::assertMutation('Rust', $rust, $ids, $rustDeleted ?? $deleted);
+    }
+
+    #[DataProviderExternal(MutationCases::class, 'forceDeletes')]
+    #[TestDox('$_dataName')]
+    public function test_force_delete(array $request, array $ids, array $removed, ?array $rustRemoved = null): void
+    {
+        [$php, $rust] = $this->runCase($request);
+
+        NoteAssertions::assertForceDelete('PHP', $php, $ids, $removed);
+        NoteAssertions::assertForceDelete('Rust', $rust, $ids, $rustRemoved ?? $removed);
     }
 
     /**

@@ -17,10 +17,11 @@ type Query {
         idRange: NoteIdRange @whereBetween(key: "id")
         labels: [String!] @in(key: "label")
         excludedLabels: [String!] @notIn(key: "label")
-    ): [Note!]! @all @orderBy(column: "id", direction: ASC)
+    ): [Note!]! @all @softDeletes @orderBy(column: "id", direction: ASC)
 
     notesWithLabel(ids: [ID!] @whereKey): [Note!]!
         @all
+        @softDeletes
         @whereNotNull(key: "label", value: true)
         @orderBy(column: "id", direction: ASC)
 }
@@ -38,4 +39,16 @@ type Mutation {
     restoreNotes(ids: [ID!]! @whereKey, take: Int @limit): [Note!]!
         @restore
         @orderBy(column: "id", direction: DESC)
+
+    forceDeleteNotes(ids: [ID!]! @whereKey, take: Int @limit): [Note!]!
+        @forceDelete
+        @orderBy(column: "id", direction: DESC)
+
+    deleteNotesByTitle(ids: [ID!] @whereKey, title: String! @eq): [Note!]
+        @delete
+        @orderBy(column: "id", direction: ASC)
+
+    restoreNotesByTitle(ids: [ID!] @whereKey, title: String! @eq): [Note!]
+        @restore
+        @orderBy(column: "id", direction: ASC)
 }

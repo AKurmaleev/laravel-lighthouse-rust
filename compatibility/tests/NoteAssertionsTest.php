@@ -8,6 +8,8 @@ use stdClass;
 
 final class NoteAssertionsTest extends TestCase
 {
+    private const MISSING_KEY_ERROR = 'Provide a key for this mutation.';
+
     public function test_rejects_an_unexpected_response_id(): void
     {
         $result = $this->limitedDelete();
@@ -36,6 +38,36 @@ final class NoteAssertionsTest extends TestCase
         $this->expectException(AssertionFailedError::class);
         $this->expectExceptionMessage('deleted IDs after the mutation');
         NoteAssertions::assertMutation('Rust', $result, ['22'], [22, 33, 55, 66]);
+    }
+
+    public function test_force_delete_rejects_a_soft_delete(): void
+    {
+        $result = $this->limitedDelete();
+
+        $this->expectException(AssertionFailedError::class);
+        $this->expectExceptionMessage('after force delete');
+        NoteAssertions::assertForceDelete('Rust', $result, ['22'], [22]);
+    }
+
+    public function test_force_delete_rejects_removing_the_wrong_row(): void
+    {
+        $result = $this->withNotes([['id' => '33']]);
+        array_splice($result->after, 1, 1);
+
+        $this->expectException(AssertionFailedError::class);
+        $this->expectExceptionMessage('after force delete');
+        NoteAssertions::assertForceDelete('Rust', $result, ['33'], [33]);
+    }
+
+    public function test_force_delete_rejects_changes_to_a_remaining_row(): void
+    {
+        $result = $this->withNotes([['id' => '33']]);
+        array_splice($result->after, 2, 1);
+        $result->after[0]->title = 'Changed title';
+
+        $this->expectException(AssertionFailedError::class);
+        $this->expectExceptionMessage('after force delete');
+        NoteAssertions::assertForceDelete('Rust', $result, ['33'], [33]);
     }
 
     public function test_rejects_a_placeholder_instead_of_a_deletion_time(): void
@@ -87,10 +119,72 @@ final class NoteAssertionsTest extends TestCase
         NoteAssertions::assertFilter('Rust', $result, []);
     }
 
+    public function test_a_rejected_mutation_requires_an_explicit_null_result(): void
+    {
+        $result = $this->rejectedMutation();
+        unset($result->body->data->notes);
+
+        $this->expectException(AssertionFailedError::class);
+        $this->expectExceptionMessage('Rust GraphQL data fields');
+        NoteAssertions::assertRejectedMutation('Rust', $result, self::MISSING_KEY_ERROR);
+    }
+
+    public function test_a_rejected_mutation_requires_the_expected_error_message(): void
+    {
+        $result = $this->rejectedMutation();
+        $result->body->errors[0]->message = 'Another error.';
+
+        $this->expectException(AssertionFailedError::class);
+        $this->expectExceptionMessage('Rust GraphQL error message');
+        NoteAssertions::assertRejectedMutation('Rust', $result, self::MISSING_KEY_ERROR);
+    }
+
+    public function test_a_rejected_mutation_checks_the_error_path(): void
+    {
+        $result = $this->rejectedMutation();
+        $result->body->errors[0]->path = ['other'];
+
+        $this->expectException(AssertionFailedError::class);
+        $this->expectExceptionMessage('Rust GraphQL error path');
+        NoteAssertions::assertRejectedMutation('Rust', $result, self::MISSING_KEY_ERROR);
+    }
+
+    public function test_a_rejected_mutation_allows_only_one_error(): void
+    {
+        $result = $this->rejectedMutation();
+        $result->body->errors[] = clone $result->body->errors[0];
+
+        $this->expectException(AssertionFailedError::class);
+        $this->expectExceptionMessage('Rust GraphQL error count');
+        NoteAssertions::assertRejectedMutation('Rust', $result, self::MISSING_KEY_ERROR);
+    }
+
+    public function test_a_rejected_mutation_must_leave_all_rows_unchanged(): void
+    {
+        $result = $this->rejectedMutation();
+        $result->after[0]->title = 'Changed despite rejection';
+
+        $this->expectException(AssertionFailedError::class);
+        $this->expectExceptionMessage('Rust changed notes during a rejected mutation');
+        NoteAssertions::assertRejectedMutation('Rust', $result, self::MISSING_KEY_ERROR);
+    }
+
     private function limitedDelete(): stdClass
     {
         $result = $this->withNotes([['id' => '22']]);
         $result->after[1]->deleted_at = '2026-01-02 12:00:00';
+
+        return $result;
+    }
+
+    private function rejectedMutation(): stdClass
+    {
+        $result = $this->withNotes([]);
+        $result->body->data->notes = null;
+        $result->body->errors = [(object) [
+            'message' => self::MISSING_KEY_ERROR,
+            'path' => ['notes'],
+        ]];
 
         return $result;
     }

@@ -14,9 +14,14 @@ final class FilterCases
     {
         $unlabeled = ['id' => '11', 'label' => null];
         $blue = ['id' => '22', 'label' => 'blue'];
+        $deletedBlue = ['id' => '33', 'label' => 'blue'];
         $green = ['id' => '44', 'label' => 'green'];
+        $deletedUnlabeled = ['id' => '55', 'label' => null];
+        $deletedGreen = ['id' => '66', 'label' => 'green'];
         $all = [$unlabeled, $blue, $green];
         $labeled = [$blue, $green];
+        $withTrashed = [$unlabeled, $blue, $deletedBlue, $green, $deletedUnlabeled, $deletedGreen];
+        $onlyTrashed = [$deletedBlue, $deletedUnlabeled, $deletedGreen];
 
         $nullFilters = <<<'GRAPHQL'
             query Notes($isNull: Boolean, $isNotNull: Boolean) {
@@ -37,6 +42,7 @@ final class FilterCases
         $titleContains = 'query ($text: String) { notes(titleContains: $text) { id label } }';
         $idRange = 'query ($range: NoteIdRange) { notes(idRange: $range) { id label } }';
         $byKey = 'query ($ids: [ID!]) { notes: notesWithLabel(ids: $ids) { id label } }';
+        $byTrashed = 'query ($trashed: Trashed = WITH) { notes(trashed: $trashed) { id label } }';
 
         $case = static fn (string $query, array $variables, array $notes): array => [
             'request' => ['query' => $query, 'variables' => $variables],
@@ -54,6 +60,21 @@ final class FilterCases
             'Conflicting null filters match nothing' => $case($nullFilters, ['isNull' => true, 'isNotNull' => true], []),
             'An omitted variable uses its default' => $case($withDefault, [], [$unlabeled]),
             'An explicit null overrides the default' => $case($withDefault, ['isNull' => null], $all),
+
+            '@softDeletes WITHOUT returns active notes' => $case($byTrashed, ['trashed' => 'WITHOUT'], $all),
+            '@softDeletes ONLY returns deleted notes' => $case($byTrashed, ['trashed' => 'ONLY'], $onlyTrashed),
+            '@softDeletes defaults to WITH when the variable declares it' => $case($byTrashed, [], $withTrashed),
+            '@softDeletes explicit null overrides the WITH default' => $case($byTrashed, ['trashed' => null], $all),
+            '@softDeletes WITH includes both notes matching @eq' => $case(
+                '{ notes(trashed: WITH, label: "blue") { id label } }',
+                [],
+                [$blue, $deletedBlue],
+            ),
+            '@softDeletes ONLY respects @whereKey and the fixed @whereNotNull filter' => $case(
+                '{ notes: notesWithLabel(ids: [22, 33, 55], trashed: ONLY) { id label } }',
+                [],
+                [$deletedBlue],
+            ),
 
             '@eq with null selects unlabeled notes' => $case($byLabel, ['label' => null], [$unlabeled]),
             'Omitting the @eq variable applies no filter' => $case($byLabel, [], $all),
