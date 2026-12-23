@@ -9,6 +9,8 @@ All notable changes to this project are documented here. The format follows
 ### Fixed
 
 - Relation fields now respect a fixed `@orderBy` when `@lazyLoad` has already loaded the relation.
+- Relation fields now apply `@trashed`, `@withoutGlobalScopes`, relation `scopes` and a field `@builder` when
+  `@lazyLoad` has already loaded the relation. Before, they returned the preloaded rows.
 
 ## [0.13.0] - 2026-12-22
 

@@ -184,9 +184,9 @@ the pivot `role_user`. Register a model with `.model::<M>()` to use its table an
 `@model(table: "...")`. Relation directives also take `foreignKey`, `ownerKey`, `localKey`, `table`,
 `foreignPivotKey` and `relatedPivotKey` for other layouts.
 
-When a relation field has a filter or a fixed `@orderBy`, it can run a separate query even after `@lazyLoad`.
-Other fields still see the original preloaded rows. If a custom resolver supplies the parent, include the
-relation's parent key (for example, `User.id` for `User.posts`) so Lighthouse can run that query.
+When a relation field has a filter, a scope or a fixed `@orderBy`, it can run a separate query even after
+`@lazyLoad`. Other fields still see the original preloaded rows. If a custom resolver supplies the parent,
+include the relation's parent key (for example, `User.id` for `User.posts`) so Lighthouse can run that query.
 
 ### Filter by null values
 

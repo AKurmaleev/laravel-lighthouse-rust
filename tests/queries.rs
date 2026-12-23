@@ -1131,6 +1131,131 @@ async fn lazy_loaded_relations_keep_field_ordering_separate_from_preloaded_rows(
         );
 }
 
+/// An app where `users` preloads the unconstrained `posts` relation that `User.posts` then constrains.
+async fn lazy_posts_app(
+    lighthouse: laravel_lighthouse::Lighthouse,
+    posts: &str,
+) -> laravel::testing::prelude::Application {
+    let schema = lighthouse.schema_sdl(format!(
+        r#"
+        type Query {{
+            users: [User!]! @all @lazyLoad(relations: ["posts"]) @orderBy(column: "id")
+        }}
+        type User {{
+            id: ID!
+            {posts}
+            preloaded: [Post!]! @rename(attribute: "posts")
+        }}
+        type Post {{ id: ID! }}
+        "#,
+    ));
+    let provider = laravel_lighthouse::LighthouseServiceProvider::new(schema)
+        .model::<common::User>()
+        .model::<common::Post>();
+
+    common::app_from(common::configure_with(provider)).await
+}
+
+#[laravel::test]
+async fn lazy_loaded_relations_apply_the_trashed_argument() {
+    let app = lazy_posts_app(
+        common::lighthouse(),
+        "posts(trashed: Trashed @trashed): [Post!]! @hasMany",
+    )
+    .await;
+    app.scope(async || {
+        laravel::db::default_connection()?
+            .query("UPDATE posts SET deleted_at='2026-03-01 00:00:00' WHERE id = 2")
+            .statement()
+            .await?;
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+    .unwrap();
+
+    app.graphql("{ users { posts(trashed: ONLY) { id } preloaded { id } } }")
+        .await
+        .assert_ok()
+        .assert_graphql_ok()
+        .assert_json_path(
+            "data.users",
+            json!([
+                { "posts": [{ "id": "2" }], "preloaded": [{ "id": "1" }] },
+                { "posts": [], "preloaded": [{ "id": "3" }, { "id": "4" }] },
+                { "posts": [], "preloaded": [] }
+            ]),
+        );
+}
+
+#[laravel::test]
+async fn lazy_loaded_relations_apply_the_without_global_scopes_argument() {
+    let lighthouse = common::lighthouse().global_scope("Post", "publishedOnly", |query| {
+        query.where_eq("published", true);
+    });
+    let app = lazy_posts_app(
+        lighthouse,
+        r#"posts(all: Boolean @withoutGlobalScopes(names: ["publishedOnly"])): [Post!]! @hasMany"#,
+    )
+    .await;
+
+    app.graphql("{ users { posts(all: true) { id } preloaded { id } } }")
+        .await
+        .assert_ok()
+        .assert_graphql_ok()
+        .assert_json_path(
+            "data.users",
+            json!([
+                { "posts": [{ "id": "1" }, { "id": "2" }], "preloaded": [{ "id": "1" }] },
+                { "posts": [{ "id": "3" }, { "id": "4" }], "preloaded": [{ "id": "3" }] },
+                { "posts": [], "preloaded": [] }
+            ]),
+        );
+}
+
+#[laravel::test]
+async fn lazy_loaded_relations_apply_relation_scopes() {
+    let app = lazy_posts_app(
+        common::lighthouse(),
+        r#"posts: [Post!]! @hasMany(scopes: ["published"])"#,
+    )
+    .await;
+
+    app.graphql("{ users { posts { id } preloaded { id } } }")
+        .await
+        .assert_ok()
+        .assert_graphql_ok()
+        .assert_json_path(
+            "data.users",
+            json!([
+                { "posts": [{ "id": "1" }], "preloaded": [{ "id": "1" }, { "id": "2" }] },
+                { "posts": [{ "id": "3" }], "preloaded": [{ "id": "3" }, { "id": "4" }] },
+                { "posts": [], "preloaded": [] }
+            ]),
+        );
+}
+
+#[laravel::test]
+async fn lazy_loaded_relations_apply_field_builder_methods() {
+    let app = lazy_posts_app(
+        common::lighthouse(),
+        r#"posts: [Post!]! @hasMany @builder(method: "minVotes", value: 10)"#,
+    )
+    .await;
+
+    app.graphql("{ users { posts { id } preloaded { id } } }")
+        .await
+        .assert_ok()
+        .assert_graphql_ok()
+        .assert_json_path(
+            "data.users",
+            json!([
+                { "posts": [{ "id": "1" }], "preloaded": [{ "id": "1" }, { "id": "2" }] },
+                { "posts": [{ "id": "3" }], "preloaded": [{ "id": "3" }, { "id": "4" }] },
+                { "posts": [], "preloaded": [] }
+            ]),
+        );
+}
+
 #[laravel::test]
 async fn field_null_filters_apply_to_morph_to_targets() {
     let schema = common::lighthouse().schema_sdl(
