@@ -944,6 +944,70 @@ async fn paginated_has_many_sees_uncommitted_posts_in_the_callers_transaction() 
     .unwrap();
 }
 
+#[laravel::test]
+async fn paginated_has_many_falls_back_when_field_middleware_opens_a_transaction() {
+    use laravel_lighthouse::LighthouseServiceProvider;
+
+    let sdl = r#"
+        type Query { users: [User]! @all @orderBy(column: "id") }
+        type User { id: ID! posts: [Post!]! @hasMany(type: PAGINATOR) @orderBy(column: "id") }
+        type Post { id: ID! }
+    "#;
+    let query = "{ users { id posts(first: 1) { data { id } paginatorInfo { total } } } }";
+
+    for batching in ["false", "true"] {
+        let gate = Arc::new(tokio::sync::Barrier::new(3));
+        let lighthouse = common::lighthouse()
+            .schema_sdl(sdl)
+            .field_middleware(move |info, next| {
+                let gate = Arc::clone(&gate);
+                Box::pin(async move {
+                    if info.field_name() == "posts" {
+                        if info.root.as_ref().unwrap()["id"] == 1 {
+                            let source = info.context.source().clone();
+                            return source
+                                .transaction(Box::pin(async move {
+                                    assert!(db::in_transaction().unwrap());
+                                    db::table("posts")
+                                        .insert(db::values! { user_id: 1, title: "Uncommitted" })
+                                        .await
+                                        .map_err(laravel_lighthouse::Error::internal)?;
+                                    gate.wait().await;
+                                    next.run(info).await
+                                }))
+                                .await;
+                        }
+                        gate.wait().await;
+                    }
+                    next.run(info).await
+                })
+            });
+        let provider = LighthouseServiceProvider::new(lighthouse)
+            .model::<common::User>()
+            .model::<common::Post>();
+        let app =
+            common::app_from(common::configure_with(provider).with_env("LIGHTHOUSE_BATCHLOAD_RELATIONS", batching))
+                .await;
+        app.scope(async || {
+            db::default_connection()?
+                .query("CREATE INDEX posts_by_user ON posts(user_id,id)")
+                .statement()
+                .await
+        })
+        .await
+        .unwrap();
+
+        let body = tokio::time::timeout(std::time::Duration::from_secs(3), app.graphql(query))
+            .await
+            .expect("relation loading must finish inside field middleware's transaction")
+            .assert_graphql_ok()
+            .json();
+        assert_eq!(body["data"]["users"][0]["posts"]["paginatorInfo"]["total"], 3);
+        assert_eq!(body["data"]["users"][1]["posts"]["paginatorInfo"]["total"], 2);
+        assert_eq!(body["data"]["users"][2]["posts"]["paginatorInfo"]["total"], 0);
+    }
+}
+
 // The shared fixture already includes three users.
 async fn add_users_through(last: usize) -> laravel::Result<()> {
     let users = (4..=last)

@@ -265,7 +265,16 @@ pub(crate) async fn run(shared: &Shared, plan: &FieldPlan, call: Call<'_>) -> Re
                 parent_type: &plan.parent,
                 field_name: &plan.field.name,
             };
-            finish(shared, plan, call.loader, resolved, prepared.builder(), nested).await
+            // Middleware can replace the source or open a transaction. Only query the transaction
+            // state for resolvers that can use the request loader.
+            let loader = call.loader.filter(|_| {
+                matches!(
+                    plan.resolver,
+                    Resolver::Relation(..) | Resolver::MorphTo(_) | Resolver::Count { .. } | Resolver::Aggregate { .. }
+                ) && Arc::ptr_eq(context.source(), info.context.source())
+                    && (info.context.can_spawn)()
+            });
+            finish(shared, plan, loader, resolved, prepared.builder(), nested).await
         })
     });
     for middleware in plan.middleware.iter().rev() {

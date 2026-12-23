@@ -438,6 +438,71 @@ async fn paginated_has_many_batches_staggered_siblings() {
 }
 
 #[tokio::test]
+async fn relations_and_counts_use_the_source_supplied_by_field_middleware() {
+    let graphql = GraphQL::build(lighthouse().field_middleware(|mut info, next| {
+        if matches!(info.field_name(), "posts" | "postCount") {
+            info.context = info
+                .context
+                .with_source(Memory::with("posts", json!([{"id": 91, "user_id": 1}])));
+        }
+        next.run(info)
+    }))
+    .unwrap();
+
+    let response = run(&graphql, source(), "{ users(role: ADMIN) { posts { id } postCount } }").await;
+    assert_eq!(
+        response,
+        json!({"data":{"users":[{"posts":[{"id":"91"}],"postCount":1}]}})
+    );
+}
+
+#[tokio::test]
+async fn paginated_has_many_uses_field_context_source_and_batches_others() {
+    let graphql = GraphQL::build(
+        Lighthouse::new()
+            .schema_sdl(
+                r#"
+                type Query { users: [User!]! @all @orderBy(column: "id") }
+                type User { id: ID! posts: [Post!]! @hasMany(type: PAGINATOR) @orderBy(column: "id") }
+                type Post { id: ID! }
+                "#,
+            )
+            .field_middleware(|mut info, next| {
+                if info.field_name() == "posts" && info.root.as_ref().unwrap()["id"] == 1 {
+                    info.context = info.context.with_source(Memory::with(
+                        "posts",
+                        json!([{"id":11,"user_id":1}, {"id":12,"user_id":1}, {"id":91,"user_id":1}]),
+                    ));
+                }
+                next.run(info)
+            }),
+    )
+    .unwrap();
+    let users = Memory::with("users", json!([{"id": 1}, {"id": 2}, {"id": 3}]));
+    let source = Arc::new(PageSource(users, Mutex::default()));
+    let response = graphql
+        .execute_json(
+            "{ users { id posts(first: 1, page: 3) { data { id } paginatorInfo { total } } } }",
+            Context::new(source.clone()),
+        )
+        .await;
+
+    assert_eq!(
+        response,
+        json!({"data":{"users":[
+            {"id":"1","posts":{"data":[{"id":"91"}],"paginatorInfo":{"total":3}}},
+            {"id":"2","posts":{"data":[{"id":"77"}],"paginatorInfo":{"total":3}}},
+            {"id":"3","posts":{"data":[],"paginatorInfo":{"total":0}}}
+        ]}})
+    );
+    let calls = source.1.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    let mut keys = calls[0].0.keys.clone();
+    keys.sort_by_key(Value::as_i64);
+    assert_eq!(keys, [json!(2), json!(3)]);
+}
+
+#[tokio::test]
 async fn paginated_has_many_keeps_partition_errors_within_their_alias() {
     // The generated paginator is non-null, so a failed page nulls its nullable parent.
     let mut lighthouse = Lighthouse::new().schema_sdl(
