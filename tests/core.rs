@@ -391,6 +391,53 @@ async fn paginated_has_many_collects_siblings_before_spawning_bounded_batches() 
 }
 
 #[tokio::test]
+async fn paginated_has_many_batches_staggered_siblings() {
+    let graphql = GraphQL::build(
+        Lighthouse::new()
+            .schema_sdl(
+                r#"
+                type Query { users: [User!]! @all }
+                type User { posts: [Post!]! @hasMany(type: PAGINATOR) }
+                type Post { id: ID! }
+                "#,
+            )
+            .field_middleware(|info, next| {
+                Box::pin(async move {
+                    // After 1 dispatches [1, 3], the late waiter for 3 must not flush
+                    // the next batch before 4 has joined 2.
+                    if info.field_name() == "posts" {
+                        let id = info.root.as_ref().unwrap()["id"].as_u64().unwrap();
+                        if id.is_multiple_of(2) {
+                            tokio::task::yield_now().await;
+                        }
+                    }
+                    next.run(info).await
+                })
+            }),
+    )
+    .unwrap();
+    let users = Memory::with("users", json!([{"id": 1}, {"id": 2}, {"id": 3}, {"id": 4}]));
+    let source = Arc::new(PageSource(users, Mutex::default()));
+    let query = "{ users { posts(first: 1, page: 3) { data { id } paginatorInfo { total } } } }";
+    let response = graphql.execute_json(query, Context::new(source.clone())).await;
+    assert_eq!(
+        response,
+        json!({"data":{"users":[
+            {"posts":{"data":[],"paginatorInfo":{"total":1}}},
+            {"posts":{"data":[{"id":"77"}],"paginatorInfo":{"total":3}}},
+            {"posts":{"data":[],"paginatorInfo":{"total":0}}},
+            {"posts":{"data":[],"paginatorInfo":{"total":0}}}
+        ]}})
+    );
+    let batches = source.1.lock().unwrap();
+    assert!(
+        batches.len() <= 2,
+        "expected at most two batches, got {}",
+        batches.len()
+    );
+}
+
+#[tokio::test]
 async fn paginated_has_many_keeps_partition_errors_within_their_alias() {
     // The generated paginator is non-null, so a failed page nulls its nullable parent.
     let mut lighthouse = Lighthouse::new().schema_sdl(

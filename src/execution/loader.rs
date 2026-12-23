@@ -78,7 +78,12 @@ impl Hash for RelationKey {
 }
 
 type PageResult = Result<Option<(Vec<Row>, u64)>, Error>;
-type PageWaiters = HashMap<KeyValue, Vec<oneshot::Sender<PageResult>>>;
+
+#[derive(Default)]
+struct PageBatch {
+    generation: Arc<()>,
+    waiters: HashMap<KeyValue, Vec<oneshot::Sender<PageResult>>>,
+}
 
 /// A request for an aggregate over the related rows of one parent.
 #[derive(Debug, Clone)]
@@ -116,7 +121,7 @@ impl Hash for AggregateKey {
 pub(crate) struct BatchLoader {
     source: Arc<dyn DataSource>,
     spawner: Option<Spawner>,
-    pages: Mutex<HashMap<String, PageWaiters>>,
+    pages: Mutex<HashMap<String, PageBatch>>,
 }
 
 fn group_by_batch<'a, K: Clone, B: 'a>(
@@ -324,19 +329,31 @@ impl BatchLoader {
         mut partition: Partition,
     ) -> PageResult {
         let (send, receive) = oneshot::channel();
-        let full = {
+        let mut ready = None;
+        let generation = {
             let mut pages = self.pages.lock().expect("page queue poisoned");
-            let group = pages.entry(id.clone()).or_default();
-            group.entry(value.clone()).or_default().push(send);
-            group.len() >= 1000 // Same limit as the other DataLoader batches.
+            let batch = pages.entry(id.clone()).or_default();
+            batch.waiters.entry(value.clone()).or_default().push(send);
+            let generation = Arc::clone(&batch.generation);
+            if batch.waiters.len() >= 1000 {
+                ready = pages.remove(&id);
+            }
+            generation
         };
-        if !full {
+        if ready.is_none() {
             tokio::task::yield_now().await;
+            // Any sibling can dispatch if another was cancelled, but a late waiter
+            // must never flush a newer batch for the same relation.
+            let mut pages = self.pages.lock().expect("page queue poisoned");
+            if pages
+                .get(&id)
+                .is_some_and(|batch| Arc::ptr_eq(&batch.generation, &generation))
+            {
+                ready = pages.remove(&id);
+            }
         }
 
-        // Any remaining waiter can dispatch the batch if a sibling was cancelled.
-        let group = self.pages.lock().expect("page queue poisoned").remove(&id);
-        if let Some(group) = group {
+        if let Some(PageBatch { waiters: group, .. }) = ready {
             let source = Arc::clone(&self.source);
             let query = query.clone();
             partition.keys = group.keys().map(KeyValue::to_json).collect();
