@@ -443,6 +443,42 @@ async fn attribute_field_invokes_its_registered_validator() {
 }
 
 #[tokio::test]
+async fn attribute_values_and_error_paths_match_with_and_without_middleware() {
+    let schema = r#"
+        type Query { users: [User]! @all }
+        type User { id: ID! name: String! @rename(attribute: "meta.name") role: Role }
+        enum Role { ADMIN @enum(value: "admin") }
+    "#;
+    let users = Memory::with(
+        "users",
+        json!([
+            {"id": 1, "meta": {"name": "nested"}, "meta.name": "literal", "role": "admin"},
+            {"id": 2, "role": "unknown"}
+        ]),
+    );
+
+    for middleware in [false, true] {
+        let mut lighthouse = Lighthouse::new().schema_sdl(schema);
+        if middleware {
+            lighthouse = lighthouse.field_middleware(|info, next| Box::pin(async move { next.run(info).await }));
+        }
+        let graphql = GraphQL::build(lighthouse).unwrap();
+        let response = run(&graphql, users.clone(), "{ people: users { id access: role } }").await;
+        assert_eq!(
+            response["data"],
+            json!({"people": [{"id": "1", "access": "ADMIN"}, {"id": "2", "access": null}]})
+        );
+        assert_eq!(response["errors"].as_array().unwrap().len(), 1);
+        assert_eq!(response["errors"][0]["path"], json!(["people", 1, "access"]));
+
+        let response = run(&graphql, users.clone(), "{ people: users { label: name } }").await;
+        assert_eq!(response["data"], json!({"people": [{"label": "nested"}, null]}));
+        assert_eq!(response["errors"].as_array().unwrap().len(), 1);
+        assert_eq!(response["errors"][0]["path"], json!(["people", 1, "label"]));
+    }
+}
+
+#[tokio::test]
 async fn inject_preserves_builtin_roots_and_overwrites_missing_context_with_null() {
     use laravel_lighthouse::AuthUser;
 
