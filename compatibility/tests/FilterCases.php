@@ -46,6 +46,7 @@ final class FilterCases
             'An explicit null overrides the default' => $case($withDefault, ['isNull' => null], $all),
 
             '@eq with null selects unlabeled notes' => $case($byLabel, ['label' => null], [$unlabeled]),
+            'Omitting the @eq variable applies no filter' => $case($byLabel, [], $all),
             '@eq matches the given label' => $case($byLabel, ['label' => 'blue'], [$blue]),
             '@where with ignoreNull skips null' => $case($ignoreNull, ['label' => null], $all),
             '@where with ignoreNull still matches a label' => $case($ignoreNull, ['label' => 'blue'], [$blue]),
