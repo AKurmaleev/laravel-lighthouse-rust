@@ -349,6 +349,7 @@ pub struct Context {
     pub(crate) user: Option<AuthUser>,
     pub(crate) ip: Option<String>,
     pub(crate) spawner: Option<Spawner>,
+    pub(crate) can_spawn: fn() -> bool,
     pub(crate) uploads: Vec<Arc<dyn Any + Send + Sync>>,
     pub(crate) injection_values: Option<InjectionValues>,
 }
@@ -361,6 +362,7 @@ impl Context {
             user: None,
             ip: None,
             spawner: None,
+            can_spawn: || true,
             uploads: Vec::new(),
             injection_values: None,
         }
@@ -404,8 +406,8 @@ impl Context {
         self.uploads.get(index)
     }
 
-    /// Set how batch loads run in the background; the default is `tokio::spawn`. Frameworks that keep state in
-    /// task-local context pass their own spawner.
+    /// Set how batch loads run in the background. By default, requests use `tokio::spawn` inside a Tokio
+    /// runtime and run without batching elsewhere. Frameworks with task-local state can pass their own spawner.
     #[must_use]
     pub fn with_spawner(mut self, spawner: Spawner) -> Self {
         self.spawner = Some(spawner);

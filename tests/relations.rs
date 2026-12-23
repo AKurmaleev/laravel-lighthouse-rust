@@ -787,3 +787,37 @@ async fn paginated_has_many_through_applies_the_parent_and_scope_before_paging()
         .await
         .assert_graphql_error_message("Maximum number of 2 requested items exceeded, got 3. Fetch smaller chunks.");
 }
+
+#[laravel::test]
+async fn paginated_has_many_sees_uncommitted_posts_in_the_callers_transaction() {
+    use laravel::http::Request;
+    use laravel_lighthouse::LighthouseServer;
+
+    let app = common::app().await;
+    app.scope(async || {
+        let server = laravel::resolve::<LighthouseServer>().await?;
+        let mut request = Request::from_http(laravel::axum::http::Request::new(laravel::axum::body::Body::empty()));
+        let context = server.context(&mut request).await?;
+        let query = "{ allUsers { id pagedPosts(first: 2) { data { id } paginatorInfo { total } } } }";
+
+        // The context predates the transaction. Exercise both the first lookup and a subsequent one.
+        for total in [1, 2] {
+            let inside = db::transaction(async |_| {
+                db::table("posts")
+                    .insert(db::values! { user_id: 3, title: "New" })
+                    .await?;
+                Ok(server.execute(query, context.clone()).await)
+            })
+            .await?;
+            let committed = server.execute(query, context.clone()).await;
+            assert_eq!(
+                committed["data"]["allUsers"][0]["pagedPosts"]["paginatorInfo"]["total"],
+                total
+            );
+            assert_eq!(inside, committed);
+        }
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+    .unwrap();
+}

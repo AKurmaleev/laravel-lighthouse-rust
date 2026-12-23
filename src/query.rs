@@ -299,6 +299,7 @@ pub struct Partition {
     /// How many rows to fetch per key, including any extra row needed to detect a next page.
     pub limit: u64,
     /// Whether to count all matching rows per key, even when the requested page is empty.
+    /// If false, the last requested row only indicates whether there is another page.
     pub include_total: bool,
 }
 

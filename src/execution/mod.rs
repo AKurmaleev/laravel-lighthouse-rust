@@ -467,13 +467,17 @@ impl GraphQL {
             }
         }
 
-        let loader = loader_for(&context);
+        // A core caller may poll the request without a Tokio runtime. In that case even asking
+        // a source to decline a batch would spawn a task before it can return Ok(None).
+        if (context.can_spawn)() && (context.spawner.is_some() || tokio::runtime::Handle::try_current().is_ok()) {
+            request = request.data(loader_for(&context));
+        }
         if self.tracks_missing_variables
             && let Some(missing) = analysis::missing_variables(&mut request)
         {
             request = request.data(missing);
         }
-        self.schema.execute(request.data(context).data(loader)).await
+        self.schema.execute(request.data(context)).await
     }
 
     /// The `Cache-Control` header value for a request, from the `@cacheControl` directives of the fields it selects:
@@ -586,9 +590,7 @@ fn check_type_hooks(document: &Document, lighthouse: &Lighthouse) -> Result<(), 
 
 /// A batch loader that spawns through the context's spawner.
 pub(crate) fn loader_for(context: &Context) -> DataLoader<BatchLoader> {
-    let source = BatchLoader {
-        source: Arc::clone(context.source()),
-    };
+    let source = BatchLoader::new(context);
 
     match context.spawner.clone() {
         Some(spawner) => DataLoader::new(source, move |future| spawner(future)),
