@@ -11,6 +11,20 @@ use laravel::db;
 use laravel::testing::prelude::*;
 use laravel_lighthouse::{AssertsGraphQL, MakesGraphQLRequests};
 
+async fn count_reads(app: &Application) -> Arc<AtomicUsize> {
+    let reads = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&reads);
+    app.scope(async || {
+        db::listen(move |info| {
+            if info.read {
+                counter.fetch_add(1, Ordering::Relaxed);
+            }
+        });
+    })
+    .await;
+    reads
+}
+
 #[laravel::test]
 async fn belongs_to_has_many_has_one_and_belongs_to_many() {
     let app = common::app().await;
@@ -195,6 +209,114 @@ async fn paginated_has_many_matches_the_per_parent_queries() {
         .graphql("{ users { paged(first: 4) { data { id } } } }")
         .await
         .assert_graphql_error_message("Maximum number of 3 requested items exceeded, got 4. Fetch smaller chunks.");
+
+    // The fixed id order breaks ties in votes, so the composite order can still batch.
+    let reads = count_reads(&batched).await;
+    batched
+        .graphql(
+            "{ users {
+                paged(first: 1, orderBy: [{ column: VOTES, order: ASC }]) { data { id } }
+                simple(first: 1) { data { id } }
+                connection(first: 1) { edges { cursor } }
+            } }",
+        )
+        .await
+        .assert_graphql_ok()
+        .assert_json_path("data.users.0.paged.data", json!([{ "id": "6" }]));
+    assert_eq!(
+        reads.load(Ordering::Relaxed),
+        7,
+        "users plus one layout and one page read per field"
+    );
+}
+
+#[laravel::test]
+async fn paginated_has_many_uses_sqlite_equality_for_custom_keys() {
+    let lighthouse = common::lighthouse()
+        .schema_sdl(
+            r#"type Query { users: [User!]! @field(resolver: "Parents") }
+            type User {
+                numeric: [Post!]! @hasMany(type: PAGINATOR, localKey: "lookup", foreignKey: "user_id") @orderBy(column: "id")
+                textual: [Post!]! @hasMany(type: PAGINATOR, localKey: "lookup", foreignKey: "owner") @orderBy(column: "id")
+            }
+            type Post { id: ID! }"#,
+        )
+        .resolver("Parents", |_| async {
+            let mut keys = vec![json!(1), json!("001"), json!("A"), json!("a"), json!(null)];
+            keys.extend((5..=20).map(serde_json::Value::from));
+            Ok(serde_json::Value::Array(keys.into_iter().map(|key| json!({ "lookup": key })).collect()))
+        });
+    let provider = laravel_lighthouse::LighthouseServiceProvider::new(lighthouse)
+        .model::<common::User>()
+        .model::<common::Post>();
+    let app = common::app_from(common::configure_with(provider)).await;
+    app.scope(async || {
+        let connection = db::default_connection().unwrap();
+        for sql in [
+            "ALTER TABLE posts ADD COLUMN owner TEXT COLLATE NOCASE",
+            "UPDATE posts SET owner = CASE id WHEN 1 THEN '1' WHEN 2 THEN '001' WHEN 3 THEN 'a' ELSE 'A' END",
+        ] {
+            connection.query(sql).statement().await.unwrap();
+        }
+    })
+    .await;
+
+    let response = app
+        .graphql(
+            "{ users {
+                numeric(first: 1) { data { id } paginatorInfo { total } }
+                textual(first: 1) { data { id } paginatorInfo { total } }
+            } }",
+        )
+        .await;
+    let users = &response.assert_graphql_ok().json()["data"]["users"];
+    assert_eq!(
+        users[0]["numeric"],
+        json!({ "data": [{ "id": "1" }], "paginatorInfo": { "total": 2 } })
+    );
+    assert_eq!(users[1]["numeric"], users[0]["numeric"]);
+    assert_eq!(users[0]["textual"]["data"], json!([{ "id": "1" }]));
+    assert_eq!(users[1]["textual"]["data"], json!([{ "id": "2" }]));
+    assert_eq!(
+        users[2]["textual"],
+        json!({ "data": [{ "id": "3" }], "paginatorInfo": { "total": 2 } })
+    );
+    assert_eq!(users[3]["textual"], users[2]["textual"]);
+    assert_eq!(
+        users[4]["textual"],
+        json!({ "data": [], "paginatorInfo": { "total": 0 } })
+    );
+}
+
+#[laravel::test]
+async fn paginated_has_many_preserves_columns_named_like_window_metadata() {
+    let lighthouse = common::lighthouse().schema_sdl(
+        r#"type Query { users: [User!]! @all @orderBy(column: "id") }
+        type User { posts: [Post!]! @hasMany(type: PAGINATOR) @orderBy(column: "id") }
+        type Post { position: String! @rename(attribute: "__lighthouse_position") }"#,
+    );
+    let provider = laravel_lighthouse::LighthouseServiceProvider::new(lighthouse)
+        .model::<common::User>()
+        .model::<common::Post>();
+    let app = common::app_from(common::configure_with(provider)).await;
+    app.scope(async || {
+        db::default_connection()?
+            .query("ALTER TABLE posts ADD COLUMN __lighthouse_position TEXT DEFAULT 'model value'")
+            .statement()
+            .await?;
+        db::default_connection()?
+            .query("CREATE INDEX posts_by_user ON posts(user_id)")
+            .statement()
+            .await
+    })
+    .await
+    .unwrap();
+
+    app.graphql("{ users { posts(first: 1) { data { position } paginatorInfo { total } } } }")
+        .await
+        .assert_graphql_ok()
+        .assert_json_path("data.users.0.posts.data.0.position", "model value")
+        .assert_json_path("data.users.0.posts.paginatorInfo.total", 2);
 }
 
 #[laravel::test]
@@ -820,4 +942,523 @@ async fn paginated_has_many_sees_uncommitted_posts_in_the_callers_transaction() 
     })
     .await
     .unwrap();
+}
+
+// The shared fixture already includes three users.
+async fn add_users_through(last: usize) -> laravel::Result<()> {
+    let users = (4..=last)
+        .map(|id| db::values! { name: format!("User {id}"), email: format!("{id}@example.test"), password: "x" })
+        .collect::<Vec<_>>();
+    db::table("users").insert(users).await?;
+    Ok(())
+}
+
+#[laravel::test]
+async fn paginated_has_many_batches_reads_even_beyond_the_last_page() {
+    let app = common::app().await;
+    app.scope(async || add_users_through(100).await).await.unwrap();
+
+    let query = "query ($ids: [ID!], $page: Int!) {
+        allUsers(ids: $ids) {
+            id
+            pagedPosts(first: 2, page: $page) { data { id } paginatorInfo { total hasMorePages } }
+        }
+    }";
+    // Warm up the table metadata before counting database reads.
+    app.graphql_with(query, json!({ "ids": [1], "page": 1 }))
+        .await
+        .assert_graphql_ok();
+
+    let reads = count_reads(&app).await;
+    for page in [1, 15] {
+        for (parents, budget) in [(1, 3), (4, 10), (20, 3), (100, 3)] {
+            let ids: Vec<_> = (1..=parents).collect();
+            let response = app.graphql_with(query, json!({ "ids": ids, "page": page })).await;
+            let body = response.assert_graphql_ok().json();
+            let users = body["data"]["allUsers"].as_array().unwrap();
+            assert_eq!(users.len(), parents);
+            // allUsers is sorted by descending ID. Only the first two IDs have any posts.
+            for (user, ids) in users.iter().rev().zip([["1", "2"], ["3", "4"]]) {
+                let posts = &user["pagedPosts"];
+                assert_eq!(posts["paginatorInfo"]["total"], 2);
+                let expected = if page == 1 {
+                    json!([{"id": ids[0]}, {"id": ids[1]}])
+                } else {
+                    json!([])
+                };
+                assert_eq!(posts["data"], expected);
+            }
+            // A large list shares the layout and page queries, including totals past the end.
+            // A small group can keep separate counts and pages after checking the layout.
+            let count = reads.swap(0, Ordering::Relaxed);
+            assert!(count <= budget, "{count} reads for {parents} users, page {page}");
+        }
+    }
+}
+
+fn page_builder(batching: &'static str) -> laravel::foundation::ApplicationBuilder {
+    let lighthouse = common::lighthouse().schema_sdl(
+        r#"
+        type Query { users: [User]! @all @orderBy(column: "id") }
+        type User {
+            id: ID!
+            unsorted: [Post!]! @hasMany(type: PAGINATOR)
+            unsortedSimple: [Post!]! @hasMany(type: SIMPLE)
+            invalid: [Post!]! @hasMany(type: PAGINATOR) @orderBy(column: "missing_column")
+            missing(n: Int @eq): [Post!]! @hasMany(type: PAGINATOR)
+            ordered(tag: String @whereJsonContains(key: "tags")): [Post!]! @hasMany(type: PAGINATOR) @orderBy(column: "id")
+            byOwner: [Post!]! @hasMany(type: PAGINATOR, foreignKey: "owner") @orderBy(column: "id")
+            tagged(tag: String @whereJsonContains(key: "tags")): [Post!]! @hasMany(type: SIMPLE) @orderBy(column: "id")
+            ranked: [Post!]! @hasMany(type: PAGINATOR) @orderBy(column: "votes", direction: DESC)
+            simple: [Post!]! @hasMany(type: SIMPLE) @orderBy(column: "votes", direction: DESC)
+            sorted(orderBy: _ @orderBy(columns: ["title", "votes"])): [Post!]! @hasMany(type: SIMPLE)
+        }
+        type Post { id: ID! }
+        "#,
+    );
+    let provider = laravel_lighthouse::LighthouseServiceProvider::new(lighthouse)
+        .model::<common::User>()
+        .model::<common::Post>();
+    common::configure_with(provider).with_env("LIGHTHOUSE_BATCHLOAD_RELATIONS", batching)
+}
+
+async fn page_app(batching: &'static str) -> Application {
+    common::app_from(page_builder(batching)).await
+}
+
+#[laravel::test]
+async fn paginated_has_many_bounds_pool_reads_and_avoids_incompatible_indexes() {
+    let batched = common::app_from(page_builder("true").with_config(|config, _| {
+        let mut pool = laravel::config::database::ConnectionConfig::new("sqlite::memory:?cache=shared");
+        pool.max_connections = 12;
+        config.database.add_connection("app", pool);
+    }))
+    .await;
+    let unbatched = page_app("false").await;
+    // Three parents fit in the pool. Inspecting the layout just to decline a batch would
+    // cost an extra read on top of the original count and page queries.
+    let small = "{ users { ordered(first: 1) { data { id } paginatorInfo { total } } } }";
+    let expected = unbatched.graphql(small).await.assert_graphql_ok().json();
+    batched.graphql(small).await.assert_graphql_ok();
+    let reads = count_reads(&batched).await;
+    assert_eq!(batched.graphql(small).await.assert_graphql_ok().json(), expected);
+    assert!(reads.load(Ordering::Relaxed) <= 1 + 2 * 3);
+
+    for app in [&batched, &unbatched] {
+        app.scope(async || {
+            add_users_through(100).await?;
+            let db = db::default_connection()?;
+            for sql in [
+                "INSERT INTO posts(user_id, title) SELECT id, 'More' FROM users",
+                "ALTER TABLE posts ADD COLUMN owner TEXT COLLATE NOCASE",
+                "UPDATE posts SET owner = user_id",
+                "CREATE INDEX posts_by_user ON posts(user_id, id)",
+                "CREATE INDEX posts_by_owner ON posts(owner COLLATE BINARY, id)",
+            ] {
+                db.query(sql).statement().await?;
+            }
+            Ok::<_, laravel::Error>(())
+        })
+        .await
+        .unwrap();
+    }
+
+    // Include the users query and the layout check in the budget.
+    for (field, first, max_reads) in [
+        ("ordered", 1, 10),
+        ("byOwner", 1, 3),
+        // A zero-size page needs just the totals, even if the order column does not exist.
+        ("invalid", 0, 10),
+        ("byOwner", 0, 3),
+    ] {
+        let query =
+            format!("{{ users {{ id {field}(first: {first}) {{ data {{ id }} paginatorInfo {{ total }} }} }} }}");
+        let expected = unbatched.graphql(&query).await.assert_graphql_ok().json();
+        batched.graphql(&query).await.assert_graphql_ok();
+        reads.store(0, Ordering::Relaxed);
+        assert_eq!(batched.graphql(&query).await.assert_graphql_ok().json(), expected);
+        let count = reads.load(Ordering::Relaxed);
+        assert!((2..=max_reads).contains(&count), "{count} reads for {field}");
+    }
+}
+
+#[laravel::test]
+async fn paginated_has_many_handles_a_temporary_table_shadowing_the_original() {
+    let app = page_app("true").await;
+    let query = "{ users { ordered(first: 1) { data { id } paginatorInfo { total } } } }";
+    let before = app.graphql(query).await;
+    let expected = before.assert_graphql_ok().json();
+    assert_eq!(expected["data"]["users"][1]["ordered"]["data"], json!([{ "id": "3" }]));
+
+    for setup in [
+        &["CREATE TEMP TABLE posts AS SELECT p.*, NULLIF(id, 3) AS _rowid_ FROM main.posts p"][..],
+        &[
+            "DROP TABLE temp.posts",
+            "CREATE TEMP TABLE posts (id INTEGER PRIMARY KEY, user_id INTEGER, deleted_at TEXT) WITHOUT ROWID",
+            "INSERT INTO temp.posts SELECT id, user_id, deleted_at FROM main.posts",
+        ],
+        &[
+            "DROP TABLE temp.posts",
+            "CREATE TEMP VIEW posts AS SELECT * FROM main.posts",
+        ],
+    ] {
+        app.scope(async || {
+            let db = db::default_connection()?;
+            for &sql in setup {
+                db.query(sql).statement().await?;
+            }
+            Ok::<_, laravel::Error>(())
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            app.graphql(query).await.assert_graphql_ok().json(),
+            expected,
+            "{setup:?}"
+        );
+    }
+}
+
+#[laravel::test]
+async fn paginated_has_many_does_not_evaluate_virtual_columns_on_neighbouring_rows() {
+    for schema in [
+        &["ALTER TABLE posts ADD COLUMN score AS (CASE WHEN id = 2 THEN abs(-9223372036854775808) END)"][..],
+        &[
+            "ALTER TABLE posts RENAME TO stored_posts",
+            "CREATE VIEW posts AS SELECT *, CASE WHEN id = 2 THEN abs(-9223372036854775808) END AS score FROM stored_posts",
+        ][..],
+        &[
+            "CREATE TEMP TABLE posts AS SELECT p.* FROM main.posts p",
+            "ALTER TABLE temp.posts ADD COLUMN score AS (CASE WHEN id = 2 THEN abs(-9223372036854775808) END)",
+        ][..],
+    ] {
+        let batched = page_app("true").await;
+        let unbatched = page_app("false").await;
+        for app in [&batched, &unbatched] {
+            app.scope(async || {
+                let db = db::default_connection()?;
+                db.query("CREATE INDEX posts_by_user ON posts(user_id, id)")
+                    .statement()
+                    .await?;
+                Ok::<_, laravel::Error>(())
+            })
+            .await
+            .unwrap();
+            // The same server now sees a different table layout. The extra row must remain unevaluated.
+            app.graphql("{ users { ordered(first: 1) { data { id } paginatorInfo { total } } } }")
+                .await
+                .assert_graphql_ok();
+            app.scope(async || {
+                let db = db::default_connection()?;
+                for statement in schema {
+                    db.query(*statement).statement().await?;
+                }
+                Ok::<_, laravel::Error>(())
+            })
+            .await
+            .unwrap();
+        }
+
+        for first in [1, 0] {
+            let query =
+                format!("{{ users {{ ordered(first: {first}) {{ data {{ id }} paginatorInfo {{ total }} }} }} }}");
+            let expected = unbatched.graphql(&query).await.assert_graphql_ok().json();
+            assert_eq!(batched.graphql(&query).await.assert_graphql_ok().json(), expected);
+        }
+        let second = "{ users { ordered(first: 1, page: 2) { data { id } } } }";
+        let expected = unbatched.graphql(second).await.json();
+        assert_eq!(expected["errors"].as_array().unwrap().len(), 1);
+        assert_eq!(batched.graphql(second).await.json(), expected);
+    }
+}
+
+#[laravel::test]
+async fn paginated_has_many_avoids_sorting_twice_without_a_matching_index() {
+    let batched = page_app("true").await;
+    let unbatched = page_app("false").await;
+    for app in [&batched, &unbatched] {
+        app.scope(async || {
+            let db = db::default_connection()?;
+            db.query("CREATE INDEX posts_by_user ON posts(user_id)")
+                .statement()
+                .await?;
+            db.query("CREATE INDEX posts_by_title ON posts(user_id, title DESC, votes ASC)")
+                .statement()
+                .await?;
+            db.query("UPDATE posts SET votes = 1").statement().await?;
+            db.query("INSERT INTO posts(user_id, title, votes) SELECT id, 'More', 1 FROM users UNION ALL SELECT 3, 'Another', 1")
+                .statement()
+                .await?;
+            Ok::<_, laravel::Error>(())
+        })
+        .await
+        .unwrap();
+    }
+    let reads = count_reads(&batched).await;
+    // Ordering by votes requires a sort for each user. A tie would repeat that sort on the retry.
+    // The title index works in either direction, but not with both columns ascending.
+    for (field, page_reads) in [
+        ("simple(first: 1)", 3),
+        ("ranked(first: 1)", 6),
+        ("ordered(first: 1)", 1),
+        (
+            "sorted(first:1,orderBy:[{column:TITLE,order:DESC},{column:VOTES,order:ASC}])",
+            1,
+        ),
+        (
+            "sorted(first:1,orderBy:[{column:TITLE,order:ASC},{column:VOTES,order:DESC}])",
+            1,
+        ),
+        (
+            "sorted(first:1,orderBy:[{column:TITLE,order:ASC},{column:VOTES,order:ASC}])",
+            3,
+        ),
+    ] {
+        let query = format!("{{ users {{ {field} {{ data {{ id }} paginatorInfo {{ hasMorePages }} }} }} }}");
+        let expected = unbatched.graphql(&query).await.assert_graphql_ok().json();
+        batched.graphql(&query).await.assert_graphql_ok();
+        reads.store(0, Ordering::Relaxed);
+        assert_eq!(batched.graphql(&query).await.assert_graphql_ok().json(), expected);
+        assert_eq!(
+            reads.load(Ordering::Relaxed),
+            2 + page_reads,
+            "users + layout + pages for {field}"
+        );
+    }
+}
+
+#[laravel::test]
+async fn simple_pages_stop_before_the_tail_of_an_unindexed_table() {
+    let app = page_app("true").await;
+    app.scope(async || {
+        let db = db::default_connection()?;
+        // All three users have a row and a lookahead before the last record. Only a
+        // full scan would evaluate that record's overflowing soft-delete expression.
+        for sql in [
+            "INSERT INTO posts(user_id, title) VALUES(3, 'A'), (3, 'B'), (1, 'Later')",
+            "ALTER TABLE posts RENAME COLUMN deleted_at TO stored_deleted_at",
+            "ALTER TABLE posts ADD COLUMN deleted_at AS (CASE WHEN title = 'Later' THEN abs(-9223372036854775808) END)",
+        ] {
+            db.query(sql).statement().await?;
+        }
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+    .unwrap();
+
+    // Both an unordered scan and an ascending primary key scan can stop early.
+    app.graphql("{ users { id } }").await.assert_graphql_ok();
+    let reads = count_reads(&app).await;
+    for field in ["unsortedSimple", "tagged"] {
+        let query =
+            format!("{{ users {{ posts: {field}(first: 1) {{ data {{ id }} paginatorInfo {{ hasMorePages }} }} }} }}");
+        reads.store(0, Ordering::Relaxed);
+        let result = app.graphql(&query).await;
+        let data = result.assert_graphql_ok().json();
+        assert_eq!(data["data"]["users"].as_array().unwrap().len(), 3);
+        for (index, id) in ["1", "3", "5"].into_iter().enumerate() {
+            assert_eq!(
+                data["data"]["users"][index]["posts"],
+                json!({"data": [{"id": id}], "paginatorInfo": {"hasMorePages": true}})
+            );
+        }
+        assert_eq!(
+            reads.load(Ordering::Relaxed),
+            4 + usize::from(field == "tagged"),
+            "only the ordered field needs to inspect the layout before falling back"
+        );
+    }
+}
+
+#[laravel::test]
+async fn indexed_simple_pages_stop_after_the_lookahead() {
+    let app = page_app("true").await;
+    app.scope(async || {
+        let db = db::default_connection()?;
+        db.query("CREATE INDEX posts_by_user_id ON posts(user_id, id)")
+            .statement()
+            .await?;
+        db.query("UPDATE posts SET tags = '[\"rust\"]' WHERE id = 2")
+            .statement()
+            .await?;
+        // Reading past the lookahead would hit invalid JSON and force per-parent retries.
+        db.query("INSERT INTO posts(user_id, title, tags) VALUES(1, 'Later', 'broken')")
+            .statement()
+            .await?;
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+    .unwrap();
+
+    let query = r#"{ users { tagged(first: 1, tag: "rust") { data { id } paginatorInfo { hasMorePages } } } }"#;
+    app.graphql(query).await.assert_graphql_ok();
+    let reads = count_reads(&app).await;
+    let result = app.graphql(query).await;
+    result.assert_graphql_ok().assert_json_path(
+        "data.users.0.tagged",
+        json!({"data": [{"id": "1"}], "paginatorInfo": {"hasMorePages": true}}),
+    );
+    assert_eq!(reads.load(Ordering::Relaxed), 3, "users + layout + one page query");
+}
+
+#[laravel::test]
+async fn paginated_has_many_limits_fallback_to_visible_ties_for_one_parent() {
+    let batched = page_app("true").await;
+    let unbatched = page_app("false").await;
+    for app in [&batched, &unbatched] {
+        app.scope(async || {
+            add_users_through(100).await?;
+            // User 1 has [10, 5, 5]. The second row is a lookahead on page 1 and visible on page 2.
+            db::table("posts")
+                .insert(db::values! {user_id: 1, title: "Another five", votes: 5})
+                .await?;
+            db::default_connection()?
+                .query("CREATE INDEX by_votes ON posts(user_id, votes)")
+                .statement()
+                .await?;
+            Ok::<_, laravel::Error>(())
+        })
+        .await
+        .unwrap();
+    }
+    let scored = "{ users { ranked(first: 1, page: 2) { data { id } paginatorInfo { total hasMorePages } } } }";
+    let simple = "{ users { simple(first: 1) { data { id } paginatorInfo { count hasMorePages } } } }";
+    batched.graphql(scored).await.assert_graphql_ok();
+    let reads = count_reads(&batched).await;
+    let past_end = "{ users { unsorted(first: 1, page: 15) { data { id } paginatorInfo { total } } } }";
+    let full = "{ users { ranked(first: 3) { data { id } paginatorInfo { total hasMorePages } } } }";
+    for (query, retries) in [(scored, 1), (full, 1), (simple, 0), (past_end, 0)] {
+        let expected = unbatched.graphql(query).await;
+        let actual = batched.graphql(query).await;
+        assert_eq!(actual.assert_graphql_ok().json(), expected.assert_graphql_ok().json());
+        let count = reads.swap(0, Ordering::Relaxed);
+        assert_eq!(count, 3 + retries, "{count} reads for {query}");
+    }
+}
+
+#[laravel::test]
+async fn paginated_has_many_preserves_the_single_parent_index_order() {
+    // The two queries can pick different indexes or scan an index in opposite directions.
+    // Adding a fixed id order to the batch alone would also change the page.
+    const PARENTS: usize = 20;
+    let fallback = 1 + 2 * PARENTS;
+    for (indexes, budget, ordered_budget) in [
+        (&["PRAGMA reverse_unordered_selects = ON"][..], 2, 2),
+        (
+            &[
+                "CREATE INDEX by_votes ON posts(user_id, votes)",
+                "CREATE INDEX by_deleted ON posts(deleted_at)",
+            ][..],
+            4,
+            2,
+        ),
+        (&["CREATE INDEX by_user ON posts(user_id DESC)"][..], 4, 2),
+        // A view may hide both an index and computed columns, so use the original queries.
+        (
+            &[
+                "ALTER TABLE posts RENAME TO stored_posts",
+                "CREATE INDEX by_votes ON stored_posts(user_id, votes)",
+                "CREATE INDEX by_deleted ON stored_posts(deleted_at)",
+                "CREATE VIEW posts AS SELECT * FROM stored_posts",
+            ][..],
+            fallback,
+            fallback,
+        ),
+    ] {
+        let batched = page_app("true").await;
+        let unbatched = page_app("false").await;
+        for app in [&batched, &unbatched] {
+            app.scope(async || {
+                add_users_through(PARENTS).await?;
+                // Even with an index, a single matching row needs no retry.
+                db::table("posts")
+                    .insert(db::values! {user_id: 3, title: "Only post", votes: 1})
+                    .await?;
+                for &sql in indexes {
+                    db::default_connection()?.query(sql).statement().await?;
+                }
+                Ok::<_, laravel::Error>(())
+            })
+            .await
+            .unwrap();
+        }
+        let unsorted = "{ users { id unsorted(first: 1) { data { id } paginatorInfo { total } } } }";
+        let ordered = "{ users { id ordered(first: 1) { data { id } paginatorInfo { total } } } }";
+        let simple = "{ users { id unsortedSimple(first: 1) { data { id } paginatorInfo { hasMorePages } } } }";
+        batched.graphql(unsorted).await.assert_graphql_ok();
+        let reads = count_reads(&batched).await;
+        // Unordered SIMPLE can stop after its lookahead with one limited read per user.
+        // The two PAGINATOR fields also inspect the layout before selecting a plan.
+        for (query, limit) in [
+            (unsorted, 1 + budget),
+            (simple, 1 + PARENTS),
+            (ordered, 1 + ordered_budget),
+        ] {
+            assert_eq!(
+                batched.graphql(query).await.assert_graphql_ok().json(),
+                unbatched.graphql(query).await.assert_graphql_ok().json(),
+                "{indexes:?}"
+            );
+            // On a batched table only the two parents with multiple matches may retry a row query.
+            let count = reads.swap(0, Ordering::Relaxed);
+            assert_eq!(count, limit, "{indexes:?} {count} reads for {query}");
+        }
+    }
+}
+
+#[laravel::test]
+async fn paginated_has_many_keeps_json_filter_errors_local_to_the_parent() {
+    let batched = page_app("true").await;
+    let unbatched = page_app("false").await;
+    for app in [&batched, &unbatched] {
+        app.scope(async || add_users_through(20).await).await.unwrap();
+    }
+    let query = r#"{ users { id ordered(tag: "rust", first: 1) { data { id } paginatorInfo { total } } } }"#;
+    batched.graphql(query).await.assert_graphql_ok();
+    let reads = count_reads(&batched).await;
+    batched.graphql(query).await.assert_graphql_ok();
+    assert_eq!(reads.load(Ordering::Relaxed), 3, "users + layout + one page query");
+
+    for app in [&batched, &unbatched] {
+        app.scope(async || {
+            let db = db::default_connection()?;
+            db.query("CREATE INDEX by_user ON posts(user_id, id)")
+                .statement()
+                .await?;
+            db.query("UPDATE posts SET tags = 'broken' WHERE id = 3")
+                .statement()
+                .await?;
+            Ok::<_, laravel::Error>(())
+        })
+        .await
+        .unwrap();
+    }
+    let expected = unbatched.graphql(query).await.json();
+    let actual = batched.graphql(query).await.json();
+    assert_eq!(actual, expected);
+    assert_eq!(actual["errors"].as_array().unwrap().len(), 1);
+    assert_eq!(actual["data"]["users"][0]["id"], "1");
+    assert_eq!(actual["data"]["users"][1], json!(null));
+    assert_eq!(actual["data"]["users"][2]["id"], "3");
+}
+
+#[laravel::test]
+async fn paginated_has_many_reports_sql_errors() {
+    let app = page_app("true").await;
+    app.scope(async || {
+        db::default_connection()?
+            .query("CREATE INDEX by_user ON posts(user_id)")
+            .statement()
+            .await
+    })
+    .await
+    .unwrap();
+    for query in [
+        "{ users { invalid(first: 1) { data { id } } } }",
+        "{ users { missing(first: 1, n: 1) { data { id } } } }",
+    ] {
+        app.graphql(query)
+            .await
+            .assert_graphql_error_message("Internal server error");
+    }
 }
