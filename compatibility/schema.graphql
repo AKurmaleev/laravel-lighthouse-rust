@@ -34,6 +34,10 @@ type Query {
         @softDeletes
         @whereNotNull(key: "label", value: true)
         @orderBy(column: "id", direction: ASC)
+
+    scopedNotes(label: String @scope(name: "tagged")): [Note!]!
+        @all
+        @orderBy(column: "id", direction: ASC)
 }
 
 input NoteIdRange {

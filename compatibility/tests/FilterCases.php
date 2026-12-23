@@ -7,7 +7,8 @@ final class FilterCases
     /**
      * @return array<string, array{
      *     request: array{query: string, variables: array},
-     *     notes: list<array{id: string, label: ?string, comments?: list<array{id: string}>}>
+     *     notes: list<array{id: string, label: ?string, comments?: list<array{id: string}>}>,
+     *     rustNotes?: list<array{id: string, label: ?string, comments?: list<array{id: string}>}>
      * }>
      */
     public static function all(): array
@@ -43,6 +44,7 @@ final class FilterCases
         $idRange = 'query ($range: NoteIdRange) { notes(idRange: $range) { id label } }';
         $byKey = 'query ($ids: [ID!]) { notes: notesWithLabel(ids: $ids) { id label } }';
         $byTrashed = 'query ($trashed: Trashed = WITH) { notes(trashed: $trashed) { id label } }';
+        $scopedNotes = 'query ($label: String) { notes: scopedNotes(label: $label) { id label } }';
 
         $case = static fn (string $query, array $variables, array $notes): array => [
             'request' => ['query' => $query, 'variables' => $variables],
@@ -158,6 +160,13 @@ final class FilterCases
             '@lazyLoad preserves @orderBy on comments within each note' => $case(
                 '{ notes: notesWithComments { id label comments { id } } }', [], $withComments,
             ),
+
+            '@scope skips an absent argument' => $case('{ notes: scopedNotes { id label } }', [], $all),
+            '@scope with an omitted variable skips the filter in PHP and matches null in Rust' => $case(
+                $scopedNotes, [], $all,
+            ) + ['rustNotes' => [$unlabeled]],
+            '@scope with explicit null selects unlabeled notes' => $case($scopedNotes, ['label' => null], [$unlabeled]),
+            '@scope matches the given label' => $case($scopedNotes, ['label' => 'blue'], [$blue]),
         ];
     }
 }

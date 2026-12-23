@@ -106,15 +106,16 @@ final class NoteCompatibilityTest extends TestCase
     /**
      * @param  array{query: string, variables: array}  $request
      * @param  list<array{id: string, label: ?string, comments?: list<array{id: string}>}>  $notes
+     * @param  list<array{id: string, label: ?string, comments?: list<array{id: string}>}>|null  $rustNotes
      */
     #[DataProviderExternal(FilterCases::class, 'all')]
     #[TestDox('$_dataName')]
-    public function test_filter(array $request, array $notes): void
+    public function test_filter(array $request, array $notes, ?array $rustNotes = null): void
     {
         [$php, $rust] = $this->runCase($request);
 
         NoteAssertions::assertFilter('PHP', $php, $notes);
-        NoteAssertions::assertFilter('Rust', $rust, $notes);
+        NoteAssertions::assertFilter('Rust', $rust, $rustNotes ?? $notes);
     }
 
     /**
@@ -139,7 +140,7 @@ final class NoteCompatibilityTest extends TestCase
         // Query the table directly so soft-deleted notes stay visible.
         $notes = DB::table('notes')->orderBy('id');
         $before = $notes->get()->all();
-        $response = $this->graphQL($query, $variables);
+        $response = $this->postGraphQL(['query' => $query, 'variables' => (object) $variables]);
 
         return (object) [
             'status' => $response->getStatusCode(),

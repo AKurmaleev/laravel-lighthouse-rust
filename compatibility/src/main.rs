@@ -57,7 +57,12 @@ async fn main() -> laravel::Result<()> {
 }
 
 fn application() -> Application {
-    let lighthouse = Lighthouse::new().schema_sdl(include_str!("../schema.graphql"));
+    let lighthouse =
+        Lighthouse::new()
+            .schema_sdl(include_str!("../schema.graphql"))
+            .scope("Note", "tagged", |query, value| {
+                query.where_eq("label", value.clone());
+            });
     let provider = LighthouseServiceProvider::new(lighthouse).model::<Note>();
 
     // The test app must never inherit a developer's database settings.
