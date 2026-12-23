@@ -4,13 +4,21 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project follows
 [Semantic Versioning](https://semver.org/) (0.x releases may change the API between minor versions).
 
-## [Unreleased]
+## [0.13.1] - 2026-12-23
 
 ### Fixed
 
+- `@eq`, `@neq` and `@where` on model reads skip the filter when their GraphQL variable is omitted and has no
+  default. Before, an omitted variable filtered by `null`. An explicit `null` still filters by `null`.
 - Relation fields now respect a fixed `@orderBy` when `@lazyLoad` has already loaded the relation.
 - Relation fields now apply `@trashed`, `@withoutGlobalScopes`, relation `scopes` and a field `@builder` when
   `@lazyLoad` has already loaded the relation. Before, they returned the preloaded rows.
+
+### Thanks
+
+- [@paulfbusch](https://github.com/paulfbusch) for the omitted variable fix ([#67](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/67)), the `@lazyLoad` ordering
+  fix ([#64](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/64)) and the optional PHP Lighthouse compatibility suite ([#61](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/61), [#62](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/62),
+  [#63](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/63), [#65](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/65)).
 
 ## [0.13.0] - 2026-12-22
 
