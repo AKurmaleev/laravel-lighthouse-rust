@@ -23,9 +23,19 @@ final class FilterCases
                 notes(labelIsNull: $isNull, labelIsNotNull: $isNotNull) { id label }
             }
             GRAPHQL;
+        $listFilters = <<<'GRAPHQL'
+            query Notes($labels: [String!], $excluded: [String!]) {
+                notes(labels: $labels, excludedLabels: $excluded) { id label }
+            }
+            GRAPHQL;
         $withDefault = 'query ($isNull: Boolean = true) { notes(labelIsNull: $isNull) { id label } }';
         $byLabel = 'query ($label: String) { notes(label: $label) { id label } }';
+        $notLabel = 'query ($label: String) { notes(notLabel: $label) { id label } }';
         $ignoreNull = 'query ($label: String) { notes(optionalLabel: $label) { id label } }';
+        $afterId = 'query ($id: Int) { notes(afterId: $id) { id label } }';
+        $titlePattern = 'query ($pattern: String) { notes(titlePattern: $pattern) { id label } }';
+        $titleContains = 'query ($text: String) { notes(titleContains: $text) { id label } }';
+        $idRange = 'query ($range: NoteIdRange) { notes(idRange: $range) { id label } }';
         $byKey = 'query ($ids: [ID!]) { notes: notesWithLabel(ids: $ids) { id label } }';
 
         $case = static fn (string $query, array $variables, array $notes): array => [
@@ -47,13 +57,61 @@ final class FilterCases
 
             '@eq with null selects unlabeled notes' => $case($byLabel, ['label' => null], [$unlabeled]),
             '@eq matches the given label' => $case($byLabel, ['label' => 'blue'], [$blue]),
+            '@neq excludes matching and null labels' => $case($notLabel, ['label' => 'blue'], [$green]),
+            '@neq with null selects labeled notes' => $case($notLabel, ['label' => null], $labeled),
             '@where with ignoreNull skips null' => $case($ignoreNull, ['label' => null], $all),
             '@where with ignoreNull still matches a label' => $case($ignoreNull, ['label' => 'blue'], [$blue]),
+            '@where with > selects only higher IDs' => $case($afterId, ['id' => 22], [$green]),
+
+            '@like treats % as a wildcard' => $case($titlePattern, ['pattern' => 'Active%'], [$unlabeled, $blue]),
+            '@like treats _ as a wildcard' => $case($titlePattern, ['pattern' => 'Active note _leven'], [$unlabeled]),
+            '@like with a template matches a title fragment' => $case($titleContains, ['text' => 'twenty'], [$blue]),
+            '@like with a template and % matches no titles' => $case($titleContains, ['text' => '%'], []),
+            '@like with a template and _ matches no titles' => $case($titleContains, ['text' => '_'], []),
+            '@like with a template ignores null' => $case($titleContains, ['text' => null], $all),
+            '@like and @where narrow the results together' => $case(
+                '{ notes(afterId: 11, titlePattern: "Active%") { id label } }', [], [$blue],
+            ),
+
+            '@whereBetween includes both endpoints' => $case(
+                $idRange, ['range' => ['from' => 22, 'to' => 44]], [$blue, $green],
+            ),
+            '@whereBetween matches a note inside the range' => $case(
+                $idRange, ['range' => ['from' => 12, 'to' => 43]], [$blue],
+            ),
+            '@whereBetween with reversed bounds matches nothing' => $case(
+                $idRange, ['range' => ['from' => 44, 'to' => 22]], [],
+            ),
+            '@whereBetween ignores a null range' => $case($idRange, ['range' => null], $all),
 
             'Omitting IDs keeps the fixed @whereNotNull filter' => $case($byKey, [], $labeled),
             '@whereKey with null matches nothing' => $case($byKey, ['ids' => null], []),
             '@whereKey with an empty list matches nothing' => $case($byKey, ['ids' => []], []),
             '@whereKey narrows the labeled notes' => $case($byKey, ['ids' => ['11', '22', '33']], [$blue]),
+
+            '@in matches both labels in a variable' => $case($listFilters, ['labels' => ['green', 'blue']], $labeled),
+            '@notIn excludes both labels in a variable' => $case($listFilters, ['excluded' => ['blue', 'green']], []),
+            '@in accepts a scalar for a list variable' => $case($listFilters, ['labels' => 'blue'], [$blue]),
+            '@notIn accepts a scalar for a list variable' => $case($listFilters, ['excluded' => 'blue'], [$green]),
+
+            '@notIn removes one of two labels selected by @in' => $case(
+                $listFilters, ['labels' => ['blue', 'green'], 'excluded' => ['blue']], [$green],
+            ),
+            '@notIn removes the only label selected by @in' => $case(
+                $listFilters, ['labels' => ['blue'], 'excluded' => ['blue']], [],
+            ),
+            '@notIn still applies when @in is null' => $case(
+                $listFilters, ['labels' => null, 'excluded' => ['blue']], [$green],
+            ),
+            'An empty @in list matches nothing even with @notIn' => $case(
+                $listFilters, ['labels' => [], 'excluded' => ['blue']], [],
+            ),
+            '@in still applies when @notIn is null' => $case(
+                $listFilters, ['labels' => ['green'], 'excluded' => null], [$green],
+            ),
+            '@in still applies when the @notIn list is empty' => $case(
+                $listFilters, ['labels' => ['green'], 'excluded' => []], [$green],
+            ),
 
             // Use literals on a field without @whereKey, which has its own list coercion.
             '@in ignores null' => $case('{ notes(labels: null) { id label } }', [], $all),
