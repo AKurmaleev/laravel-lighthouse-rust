@@ -13,7 +13,7 @@ use serde_json::{Map, Value as Json};
 use sha2::{Digest, Sha256};
 
 use crate::error::{Error, Result};
-use crate::query::{Aggregate, QuerySpec};
+use crate::query::{Aggregate, Partition, PartitionPage, QuerySpec};
 use crate::rules::FieldRules;
 
 /// A database row, or any record a resolver returns: column or attribute names mapped to values.
@@ -98,6 +98,21 @@ pub enum MutationOutput {
 pub trait DataSource: Send + Sync + 'static {
     /// Every row the query matches.
     fn select(&self, query: QuerySpec) -> BoxFuture<'_, Result<Vec<Row>>>;
+
+    /// Filter and order the query as for [`Self::select`], then page each partition independently.
+    /// The query has no global limit or offset. Omit keys with no matches, but keep the total for a
+    /// page past the end when requested.
+    ///
+    /// Return `Ok(None)` when the query cannot be batched. The engine then loads each parent separately,
+    /// as it does by default. Errors from executing a supported query propagate to the field.
+    fn select_partitioned(
+        &self,
+        query: QuerySpec,
+        partition: Partition,
+    ) -> BoxFuture<'_, Result<Option<Vec<PartitionPage>>>> {
+        let _ = (query, partition);
+        Box::pin(async { Ok(None) })
+    }
 
     /// An aggregate over the rows the query matches, per value of `group_by` when given.
     ///
