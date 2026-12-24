@@ -34,6 +34,14 @@ By default, `notesWithLabel` returns both active labeled notes. Passing `null`
 or `[]` for `ids` returns none. The `@softDeletes` cases also check how
 `trashed: ONLY` and `trashed: WITH` interact with ID and label filters.
 
+The [omitted variable cases](https://github.com/ozkanozcan/laravel-lighthouse-rust/issues/70)
+compare an absent argument, a declared variable omitted from the request
+(`variables: {}`), explicit `null` and a supplied value. For an omitted
+variable, PHP skips `@scope` and the custom resolver's `@eq` filter. It keeps
+the schema defaults for `@in`, `@like`, `@whereNull` and `@limit`. Rust currently
+behaves as if given `null` in these six cases. Run
+`composer test -- --filter 'with an omitted variable'` to see them.
+
 The [mutation cases](tests/MutationCases.php) check the response and every row
 after `@delete`, `@restore` and `@forceDelete` with `@whereKey`. By default,
 PHP applies `@limit` to the response. Rust also limits the write. With `take: 0`,
@@ -50,8 +58,9 @@ Give each case a unique name across all providers. Specify the request and
 the expected notes for a query. For a mutation, list the ordered response IDs
 as strings. Use `deleted` for all IDs that should be soft-deleted afterwards,
 including previously deleted rows, or `removed` for IDs physically removed by
-`@forceDelete`. Use `rustDeleted`, `rustRemoved` or `rustError` for an intentional
-difference and explain it in the case name.
+`@forceDelete`. Use `rustNotes`, `rustDeleted`, `rustRemoved` or `rustError` for a
+known difference and explain it in the case name. Remove the separate expectation
+when Rust matches PHP.
 
 Keep both lockfiles in this directory under version control. When changing the PHP
 reference, update its exact version in `composer.json`, run `composer update nuwave/lighthouse`

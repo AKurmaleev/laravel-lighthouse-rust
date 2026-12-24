@@ -34,6 +34,28 @@ type Query {
         @softDeletes
         @whereNotNull(key: "label", value: true)
         @orderBy(column: "id", direction: ASC)
+
+    scopedNotes(label: String @scope(name: "tagged")): [Note!]!
+        @all
+        @orderBy(column: "id", direction: ASC)
+
+    notesByIds(ids: [ID!] = [22] @in(key: "id")): [Note!]!
+        @all
+        @orderBy(column: "id", direction: ASC)
+
+    notesByTitle(pattern: String = "Active%" @like(key: "title")): [Note!]!
+        @all
+        @orderBy(column: "id", direction: ASC)
+
+    notesByNullLabel(isNull: Boolean = true @whereNull(key: "label")): [Note!]!
+        @all
+        @orderBy(column: "id", direction: ASC)
+
+    limitedNotes(take: Int = 2 @limit): [Note!]!
+        @all
+        @orderBy(column: "id", direction: ASC)
+
+    noteReport(label: String @eq): [Note!]! @field(resolver: "NoteReport")
 }
 
 input NoteIdRange {
