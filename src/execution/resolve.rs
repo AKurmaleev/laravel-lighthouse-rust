@@ -92,16 +92,18 @@ impl Prepared {
     }
 }
 
+pub(super) fn attribute_value(root: Option<&Row>, attribute: &str) -> Json {
+    root.and_then(|row| path_value(row, attribute))
+        .cloned()
+        .unwrap_or(Json::Null)
+}
+
 /// Resolve a field to JSON, which the caller converts into a GraphQL value of the field's type.
 pub(crate) async fn run(shared: &Shared, plan: &FieldPlan, call: Call<'_>) -> Result<Json> {
     if plan.simple
         && let Resolver::Attribute(attribute) = &plan.resolver
     {
-        return Ok(call
-            .root
-            .and_then(|root| path_value(root, attribute))
-            .cloned()
-            .unwrap_or(Json::Null));
+        return Ok(attribute_value(call.root, attribute));
     }
 
     let context = call.context;
@@ -709,10 +711,7 @@ async fn resolve(
     let model = &plan.model;
 
     match &plan.resolver {
-        Resolver::Attribute(attribute) => Ok(root
-            .and_then(|root| path_value(root, attribute))
-            .cloned()
-            .unwrap_or(Json::Null)),
+        Resolver::Attribute(attribute) => Ok(attribute_value(root, attribute)),
         Resolver::Method(name) => {
             let lighthouse = &shared.lighthouse;
             let method = lighthouse

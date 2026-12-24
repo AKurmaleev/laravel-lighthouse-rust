@@ -19,13 +19,13 @@ use std::sync::Arc;
 
 use async_graphql::dataloader::DataLoader;
 use async_graphql::dynamic::{
-    Enum, EnumItem, Field, FieldFuture, InputObject, InputValue, Interface, InterfaceField, Object, Scalar, Schema,
-    Union,
+    Enum, EnumItem, Field, FieldFuture, FieldValue, InputObject, InputValue, Interface, InterfaceField, Object, Scalar,
+    Schema, Union,
 };
 use async_graphql::{QueryPathNode, Request, Response, SDLExportOptions};
 
 use self::loader::BatchLoader;
-use self::plan::{FieldPlan, plan_field};
+use self::plan::{FieldPlan, Resolver, plan_field};
 use self::resolve::{Call, Shared, run};
 pub use self::value::Record;
 use self::value::{Enums, date_scalar, to_field_value, to_json, valid_date_input};
@@ -68,6 +68,10 @@ fn input_value(def: &InputValueDef) -> InputValue {
     }
 
     value
+}
+
+fn row_from_parent<'a>(parent: &'a FieldValue<'_>) -> Option<&'a Row> {
+    parent.downcast_ref::<Record>().map(|record| &record.0)
 }
 
 fn row_from_args(args: &async_graphql::dynamic::ObjectAccessor<'_>) -> Row {
@@ -177,10 +181,31 @@ fn graphql_error(shared: &Shared, error: Error, path: Option<QueryPathNode<'_>>)
 
 fn object_field(shared: &Arc<Shared>, plan: FieldPlan) -> Field {
     let field_def = plan.field.clone();
+    let simple_leaf = plan.simple
+        && !field_def.ty.is_list()
+        && shared
+            .document
+            .get(field_def.ty.base())
+            .is_none_or(|ty| matches!(ty.kind, Kind::Scalar | Kind::Enum { .. }));
     let plan = Arc::new(plan);
     let resolver_shared = Arc::clone(shared);
 
     let mut field = Field::new(field_def.name.clone(), field_def.ty.to_dynamic(), move |ctx| {
+        // A stored leaf needs no async work. Return it before boxing the full resolver.
+        if simple_leaf
+            && let Resolver::Attribute(attribute) = &plan.resolver
+            && ctx.data_opt::<Context>().is_some()
+        {
+            let json = resolve::attribute_value(row_from_parent(ctx.parent_value), attribute);
+            return match to_field_value(&resolver_shared, &plan.field.ty, json, Some(&plan.model.name)) {
+                Ok(value) => FieldFuture::Value(value),
+                Err(error) => {
+                    let error = graphql_error(&resolver_shared, error, ctx.path_node);
+                    FieldFuture::Future(Box::pin(std::future::ready(Err(error))))
+                }
+            };
+        }
+
         let plan = Arc::clone(&plan);
         let shared = Arc::clone(&resolver_shared);
 
@@ -189,7 +214,7 @@ fn object_field(shared: &Arc<Shared>, plan: FieldPlan) -> Field {
                 .data::<Context>()
                 .map_err(|_| async_graphql::Error::new("Internal server error"))?;
             let loader = ctx.data::<DataLoader<BatchLoader>>().ok();
-            let root = ctx.parent_value.downcast_ref::<Record>().map(|record| &record.0);
+            let root = row_from_parent(ctx.parent_value);
             let mut args = row_from_args(&ctx.args);
             if plan.tracks_missing_variables {
                 omit_undefined(ctx.ctx, &mut args, &plan, &shared.document);
