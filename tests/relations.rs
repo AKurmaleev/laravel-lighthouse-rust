@@ -1076,6 +1076,7 @@ fn page_builder(batching: &'static str) -> laravel::foundation::ApplicationBuild
             ranked: [Post!]! @hasMany(type: PAGINATOR) @orderBy(column: "votes", direction: DESC)
             simple: [Post!]! @hasMany(type: SIMPLE) @orderBy(column: "votes", direction: DESC)
             sorted(orderBy: _ @orderBy(columns: ["title", "votes"])): [Post!]! @hasMany(type: SIMPLE)
+            filtered(ids: [ID!] @in(key: "id")): [Post!]! @hasMany(type: PAGINATOR) @orderBy(column: "id")
         }
         type Post { id: ID! }
         "#,
@@ -1504,6 +1505,49 @@ async fn paginated_has_many_keeps_json_filter_errors_local_to_the_parent() {
     assert_eq!(actual["data"]["users"][0]["id"], "1");
     assert_eq!(actual["data"]["users"][1], json!(null));
     assert_eq!(actual["data"]["users"][2]["id"], "3");
+}
+
+#[laravel::test]
+async fn paginated_has_many_accepts_filters_too_large_to_bind_twice() {
+    let batched = page_app("true").await;
+    let unbatched = page_app("false").await;
+    for app in [&batched, &unbatched] {
+        app.scope(async || {
+            add_users_through(12).await?;
+            db::default_connection()?
+                .query("CREATE INDEX by_user ON posts(user_id, id)")
+                .statement()
+                .await?;
+            Ok::<_, laravel::Error>(())
+        })
+        .await
+        .unwrap();
+    }
+    let query = "query ($ids: [ID!]) {
+        users { filtered(ids: $ids, first: 1) { data { id } paginatorInfo { total } } }
+    }";
+    batched
+        .graphql_with(query, json!({ "ids": ["1"] }))
+        .await
+        .assert_graphql_ok();
+    let reads = count_reads(&batched).await;
+
+    // The batch binds the filter for both the count and the page. 20,000 values still fit in the
+    // separate per-parent statements, but not twice in one.
+    for (count, shared) in [(10_000, true), (20_000, false)] {
+        let ids: Vec<_> = (1..=count).map(|id: u32| id.to_string()).collect();
+        let actual = batched.graphql_with(query, json!({ "ids": ids })).await;
+        actual.assert_graphql_ok();
+        let batched_reads = reads.swap(0, Ordering::Relaxed);
+        let expected = unbatched.graphql_with(query, json!({ "ids": ids })).await;
+        expected.assert_graphql_ok();
+        assert_eq!(actual.json(), expected.json(), "{count} values");
+        if shared {
+            assert_eq!(batched_reads, 3, "users + layout + one page query");
+        } else {
+            assert!(batched_reads > 12, "{batched_reads} reads for {count} values");
+        }
+    }
 }
 
 #[laravel::test]

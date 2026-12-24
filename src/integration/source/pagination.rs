@@ -9,6 +9,9 @@ use crate::query::{Partition, PartitionPage, QuerySpec};
 // Parent index, row number, total and ambiguity flag precede the model columns.
 const MODEL_START: usize = 4;
 
+// SQLite's default limit on the bound values of one statement.
+const MAX_BINDINGS: usize = 32_766;
+
 // Only simple, quoted identifiers and fixed directions enter raw SQL.
 fn simple_column(column: &str) -> bool {
     !column.is_empty() && column.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
@@ -301,6 +304,18 @@ async fn load(
                 *key = text.into();
             }
         }
+    }
+
+    // A batched statement can bind the filters twice, for the count and for the page. The separate
+    // per-parent statements bind them once, so use those when the batch would exceed the limit.
+    // The keys are bound as one value, so their contents don't change the number of bindings.
+    if page_query(&query, &tables, &partition, "[]", plan)
+        .to_sql()?
+        .bindings()
+        .len()
+        > MAX_BINDINGS
+    {
+        return Ok(None);
     }
 
     if plan != Plan::Seek || capacity == 1 {
