@@ -1053,6 +1053,62 @@ async fn omitted_builder_variables_preserve_schema_defaults_and_explicit_null() 
 }
 
 #[laravel::test]
+async fn omitted_variables_keep_defaults_of_negated_and_range_filters() {
+    let schema = common::lighthouse().schema_sdl(
+        r#"
+        type Query {
+            notIn(exclude: [ID!] = [1, 3] @notIn(key: "id")): [Post!]! @all @orderBy(column: "id")
+            notNull(flag: Boolean = true @whereNotNull(key: "body")): [Post!]! @all @orderBy(column: "id")
+            between(range: [Int!] = [2, 3] @whereBetween(key: "id")): [Post!]! @all @orderBy(column: "id")
+            notBetween(range: [Int!] = [2, 3] @whereNotBetween(key: "id")): [Post!]! @all @orderBy(column: "id")
+        }
+        type Post { id: ID! }
+        "#,
+    );
+    let provider = laravel_lighthouse::LighthouseServiceProvider::new(schema).model::<common::Post>();
+    let app = common::app_from(common::configure_with(provider)).await;
+    let query = "query ($exclude: [ID!], $flag: Boolean, $in: [Int!], $out: [Int!]) {
+        notIn(exclude: $exclude) { id }
+        notNull(flag: $flag) { id }
+        between(range: $in) { id }
+        notBetween(range: $out) { id }
+    }";
+    let paths = ["data.notIn", "data.notNull", "data.between", "data.notBetween"];
+    let defaults: [&[&str]; 4] = [&["2", "4"], &["1", "3", "4"], &["2", "3"], &["1", "4"]];
+
+    let absent = app
+        .graphql("{ notIn { id } notNull { id } between { id } notBetween { id } }")
+        .await;
+    absent.assert_graphql_ok();
+    let omitted = app.graphql_with(query, json!({})).await;
+    omitted.assert_graphql_ok();
+    for (path, expected) in paths.into_iter().zip(defaults) {
+        assert_eq!(ids(&absent, path), expected, "{path} without the argument");
+        assert_eq!(ids(&omitted, path), expected, "{path} with an omitted variable");
+    }
+
+    let explicit_null = app
+        .graphql_with(query, json!({ "exclude": null, "flag": null, "in": null, "out": null }))
+        .await;
+    explicit_null.assert_graphql_ok();
+    for path in paths {
+        assert_eq!(ids(&explicit_null, path), ["1", "2", "3", "4"], "{path} with null");
+    }
+
+    let supplied = app
+        .graphql_with(
+            query,
+            json!({ "exclude": ["2"], "flag": false, "in": [1, 2], "out": [1, 2] }),
+        )
+        .await;
+    supplied.assert_graphql_ok();
+    let expected: [&[&str]; 4] = [&["1", "3", "4"], &["2"], &["1", "2"], &["3", "4"]];
+    for (path, expected) in paths.into_iter().zip(expected) {
+        assert_eq!(ids(&supplied, path), expected, "{path} with a value");
+    }
+}
+
+#[laravel::test]
 async fn between_null_like_key_limit_and_date_clauses() {
     let app = common::app().await;
 

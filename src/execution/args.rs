@@ -759,10 +759,12 @@ pub(super) fn tracks_omission(def: &InputValueDef) -> bool {
 
     // These directives ignore null, but an omitted variable keeps the schema default.
     def.default.is_some()
-        && def
-            .directives()
-            .iter()
-            .any(|d| matches!(d.name.as_str(), "in" | "like" | "whereNull" | "limit"))
+        && def.directives().iter().any(|d| {
+            matches!(
+                d.name.as_str(),
+                "in" | "notIn" | "like" | "whereNull" | "whereNotNull" | "whereBetween" | "whereNotBetween" | "limit"
+            )
+        })
 }
 
 /// Whether any argument (or nested input field) carries a builder directive.
