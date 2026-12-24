@@ -4,6 +4,13 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project follows
 [Semantic Versioning](https://semver.org/) (0.x releases may change the API between minor versions).
 
+## [0.13.2] - 2026-12-25
+
+### Changed
+
+- Accept Laravel Rust 0.5 as well as 0.4 (`laravel-rust = ">=0.4, <0.6"`). No code changes; the package builds
+  and its tests pass on 0.5.
+
 ## [0.13.1] - 2026-12-23
 
 ### Fixed
