@@ -4,6 +4,13 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project follows
 [Semantic Versioning](https://semver.org/) (0.x releases may change the API between minor versions).
 
+## [Unreleased]
+
+### Changed
+
+- On SQLite, paginated `@hasMany` fields can now batch pages and totals across parents.
+  Custom data sources keep the per-parent queries unless they implement `DataSource::select_partitioned`.
+
 ## [0.13.2] - 2026-12-25
 
 ### Changed

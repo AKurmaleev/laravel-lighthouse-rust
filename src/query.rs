@@ -3,6 +3,8 @@
 
 use serde_json::Value as Json;
 
+use crate::datasource::Row;
+
 pub(crate) const JSON_LENGTH_PREFIX: &str = "JsonLength";
 
 /// A comparison operator, as `@where(operator: "...")` names it.
@@ -282,6 +284,34 @@ impl QuerySpec {
         self.limit = Some(limit);
         self
     }
+}
+
+/// How [`select_partitioned`](crate::DataSource::select_partitioned) pages each key of a column.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct Partition {
+    /// The column on the related table that points to the parent.
+    pub column: String,
+    /// The parent keys to match.
+    pub keys: Vec<Json>,
+    /// How many matching rows to skip per key.
+    pub offset: u64,
+    /// How many rows to fetch per key, including any extra row needed to detect a next page.
+    pub limit: u64,
+    /// Whether to count all matching rows per key, even when the requested page is empty.
+    /// If false, the last requested row only indicates whether there is another page.
+    pub include_total: bool,
+}
+
+/// One key's page, in the order specified by the query.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PartitionPage {
+    /// The matching parent key.
+    pub key: Json,
+    /// The rows after applying the per-key offset and limit.
+    pub rows: Vec<Row>,
+    /// The number of matches before paging, or zero when [`Partition::include_total`] is false.
+    pub total: u64,
 }
 
 /// An aggregate function, as `@aggregate(function: ...)` and `@count` use.

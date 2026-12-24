@@ -1,5 +1,6 @@
 //! The [`DataSource`] on the framework's query builder, validation, hashing and rate limiter.
 
+mod pagination;
 mod writes;
 
 pub(super) use writes::ModelWrites;
@@ -17,7 +18,9 @@ use serde_json::{Map, Value as Json};
 
 use crate::datasource::{DataSource, Mutation, MutationOutput, Row};
 use crate::error::{Error, Result};
-use crate::query::{Aggregate, Condition, DatePart, Operator, QuerySpec, TextPosition, Trashed};
+use crate::query::{
+    Aggregate, Condition, DatePart, Operator, Partition, PartitionPage, QuerySpec, TextPosition, Trashed,
+};
 use crate::registry::ModelInfo;
 use crate::rules::{FieldRules, RuleSpec, ValueKind};
 
@@ -711,6 +714,20 @@ impl DataSource for LaravelSource {
             let tables = self.tables(&[&query]).await;
             let rows: Vec<DynRow> = builder(&query, &tables, true).get().await.map_err(internal)?;
             Ok(rows.into_iter().map(|row| row.0).collect())
+        })
+    }
+
+    fn select_partitioned(
+        &self,
+        query: QuerySpec,
+        partition: Partition,
+    ) -> BoxFuture<'_, Result<Option<Vec<PartitionPage>>>> {
+        Box::pin(async move {
+            if db::default_connection().map_err(internal)?.driver() != db::Driver::Sqlite {
+                return Ok(None);
+            }
+
+            pagination::select(self, query, partition).await
         })
     }
 
