@@ -6,10 +6,37 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- On SQLite, paginated `@hasMany` fields can batch their pages and totals across parents, for `PAGINATOR`, `SIMPLE`
+  and `CONNECTION`. Queries that cannot be batched, including those whose filters have too many bound values for
+  one statement, still load each parent separately.
+- `DataSource::select_partitioned`, `query::Partition` and `query::PartitionPage` let a custom data source batch
+  these pages. The default implementation returns `Ok(None)`, which keeps the per-parent queries.
+
 ### Changed
 
-- On SQLite, paginated `@hasMany` fields can now batch pages and totals across parents.
-  Custom data sources keep the per-parent queries unless they implement `DataSource::select_partitioned`.
+- An omitted variable with no default now skips `@scope`, and the `@eq`, `@neq` and `@where` filters of a custom
+  resolver that enhances the builder, instead of passing or filtering by `null` (fixes
+  [#70](https://github.com/ozkanozcan/laravel-lighthouse-rust/issues/70)). A query that returned nothing for an
+  omitted variable can now return every row, the same as leaving the argument out. Do not rely on an optional
+  `@scope` or `@eq` argument for access control.
+- Simple scalar and enum attribute fields no longer allocate the full resolver.
+
+### Fixed
+
+- An omitted variable now takes the schema default on `@in`, `@notIn`, `@like`, `@limit`, `@whereNull`,
+  `@whereNotNull`, `@whereBetween` and `@whereNotBetween`, and on a comparison filter that lifts a scope next to a
+  `@whereKey` argument.
+- Relation, count and aggregate fields inside an open transaction no longer fail with "transaction open in another
+  task". They skip the request loader there. When field middleware replaces the data source, they now read from
+  the replacement, not the original source.
+
+### Thanks
+
+- [@paulfbusch](https://github.com/paulfbusch) for paginated relation batching ([#71](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/71)), the omitted variable
+  fix ([#75](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/75)), the lighter attribute fields ([#73](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/73)) and more PHP Lighthouse compatibility cases
+  ([#72](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/72), [#76](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/76)).
 
 ## [0.13.2] - 2026-12-25
 
