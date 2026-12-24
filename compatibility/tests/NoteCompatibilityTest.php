@@ -7,6 +7,7 @@ use LogicException;
 use Nuwave\Lighthouse\GlobalId\GlobalIdServiceProvider;
 use Nuwave\Lighthouse\LighthouseServiceProvider;
 use Nuwave\Lighthouse\OrderBy\OrderByServiceProvider;
+use Nuwave\Lighthouse\Pagination\PaginationServiceProvider;
 use Nuwave\Lighthouse\SoftDeletes\SoftDeletesServiceProvider;
 use Nuwave\Lighthouse\Testing\MakesGraphQLRequests;
 use Orchestra\Testbench\TestCase;
@@ -34,6 +35,7 @@ final class NoteCompatibilityTest extends TestCase
             MutationCases::forceDeletes(),
             FilterCases::all(),
             ModelReadCases::all(),
+            PaginationCases::all(),
         ];
 
         foreach ($providers as $cases) {
@@ -55,6 +57,7 @@ final class NoteCompatibilityTest extends TestCase
             LighthouseServiceProvider::class,
             GlobalIdServiceProvider::class,
             OrderByServiceProvider::class,
+            PaginationServiceProvider::class,
             SoftDeletesServiceProvider::class,
         ];
     }
@@ -78,6 +81,7 @@ final class NoteCompatibilityTest extends TestCase
      * @param  array<string, mixed>|null  $rustData
      */
     #[DataProviderExternal(ModelReadCases::class, 'all')]
+    #[DataProviderExternal(PaginationCases::class, 'all')]
     #[TestDox('$_dataName')]
     public function test_model_read(
         array $request,

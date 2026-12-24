@@ -21,6 +21,18 @@ type Query {
     sumNoteIds(pattern: String @like(key: "title")): Int
         @aggregate(model: "Note", column: "id", function: SUM)
 
+    notePages(pattern: String @like(key: "title")): [Note!]!
+        @paginate
+        @orderBy(column: "id", direction: DESC)
+
+    simpleNotes(pattern: String @like(key: "title")): [Note!]!
+        @paginate(type: SIMPLE)
+        @orderBy(column: "id", direction: DESC)
+
+    relayNotes(pattern: String @like(key: "title")): [Note!]!
+        @paginate(type: CONNECTION)
+        @orderBy(column: "id", direction: DESC)
+
     notesWithComments: [Note!]!
         @all
         @orderBy(column: "id", direction: ASC)

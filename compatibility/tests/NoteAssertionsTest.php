@@ -141,6 +141,22 @@ final class NoteAssertionsTest extends TestCase
         NoteAssertions::assertRead('Rust', $result, ['findNote' => null], self::FIND_ERROR);
     }
 
+    public function test_read_rejects_the_wrong_total_despite_matching_ids(): void
+    {
+        $result = $this->withNotes([]);
+        $result->body->data = (object) ['notePages' => (object) [
+            'data' => [(object) ['id' => '22']],
+            'paginatorInfo' => (object) ['total' => 3],
+        ]];
+
+        $this->expectException(AssertionFailedError::class);
+        $this->expectExceptionMessage('GraphQL response');
+        NoteAssertions::assertRead('Rust', $result, ['notePages' => [
+            'data' => [['id' => '22']],
+            'paginatorInfo' => ['total' => 1],
+        ]]);
+    }
+
     public function test_a_failed_find_must_leave_all_rows_unchanged(): void
     {
         $result = $this->failedFind();
