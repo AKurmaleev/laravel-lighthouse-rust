@@ -14,7 +14,7 @@ composer test
 ```
 
 After setup, repeat `composer test`. Use `composer test -- --filter test_filter`
-for read queries or `composer test -- --filter restore` for restores. PHPUnit runs
+for filters or `composer test -- --filter restore` for restores. PHPUnit runs
 the Rust adapter once for the full batch even when filtering the report.
 Cargo rebuilds changed code.
 
@@ -24,9 +24,21 @@ and GraphQL request.
 
 ## What the tests check
 
-The [read queries](tests/FilterCases.php) compare ordered IDs and labels and check
-that every note stays unchanged. Two queries check that `@orderBy` sorts each
-note's comments by descending ID with and without `@lazyLoad`.
+All reads check that every note stays unchanged, even when a query returns an error.
+Run `composer test -- --filter test_model_read` for the following two groups.
+
+- [Model queries](tests/ModelReadCases.php) compare `@find`, `@first`, `@count` and
+  `@aggregate` with zero, one and two matches. With two matches, `@find` returns
+  `null` and an error while `@first` returns the note with the higher ID.
+  When no rows match or only soft-deleted notes match, the model's `SUM`
+  returns `0` in PHP and `null` in Rust.
+- [Pagination](tests/PaginationCases.php) checks descending IDs and page metadata
+  for `PAGINATOR`, `SIMPLE` and `CONNECTION` on the first and next pages and with
+  filters matching one or no notes. The connection cases also check cursors.
+
+The [filter queries](tests/FilterCases.php) compare ordered IDs and labels.
+Two queries check that `@orderBy` sorts each note's comments by descending ID
+with and without `@lazyLoad`.
 
 The filter cases cover omitted variables, explicit nulls,
 defaults, combined filters and single values passed to list arguments.
@@ -54,9 +66,11 @@ PHP selects rows by title alone. Rust rejects the mutation and leaves every row
 unchanged. Passing `null` or `[]` selects no rows on either side.
 Run `composer test -- --filter 'by title'` to compare these cases.
 
-Give each case a unique name across all providers. Specify the request and
-the expected notes for a query. For a mutation, list the ordered response IDs
-as strings. Use `deleted` for all IDs that should be soft-deleted afterwards,
+Give each case a unique name across all providers. Specify the request and the
+expected `notes` for a filter or `data` for a model read. Use `error` for an
+expected GraphQL error and `rustData` for a known response difference.
+For a mutation, list the ordered response IDs as strings. Use `deleted`
+for all IDs that should be soft-deleted afterwards,
 including previously deleted rows, or `removed` for IDs physically removed by
 `@forceDelete`. Use `rustDeleted`, `rustRemoved` or `rustError` for a known
 mutation difference and explain it in the case name. Remove the separate

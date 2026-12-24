@@ -10,6 +10,29 @@ type Comment {
 }
 
 type Query {
+    findNote(pattern: String @like(key: "title")): Note @find
+
+    firstNote(pattern: String @like(key: "title")): Note
+        @first
+        @orderBy(column: "id", direction: DESC)
+
+    countNotes(pattern: String @like(key: "title")): Int! @count(model: "Note")
+
+    sumNoteIds(pattern: String @like(key: "title")): Int
+        @aggregate(model: "Note", column: "id", function: SUM)
+
+    notePages(pattern: String @like(key: "title")): [Note!]!
+        @paginate
+        @orderBy(column: "id", direction: DESC)
+
+    simpleNotes(pattern: String @like(key: "title")): [Note!]!
+        @paginate(type: SIMPLE)
+        @orderBy(column: "id", direction: DESC)
+
+    relayNotes(pattern: String @like(key: "title")): [Note!]!
+        @paginate(type: CONNECTION)
+        @orderBy(column: "id", direction: DESC)
+
     notesWithComments: [Note!]!
         @all
         @orderBy(column: "id", direction: ASC)

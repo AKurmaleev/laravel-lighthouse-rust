@@ -17,7 +17,7 @@ final class NoteAssertions
     public static function assertMutation(string $engine, stdClass $result, array $ids, array $deleted): void
     {
         $notes = array_map(static fn (string $id): array => ['id' => $id], $ids);
-        self::assertResponse($engine, $result, $notes);
+        self::assertResponse($engine, $result, ['notes' => $notes]);
 
         $before = self::assertInitialState($engine, $result->before);
         $after = self::assertRows("$engine after", $result->after);
@@ -43,7 +43,7 @@ final class NoteAssertions
     public static function assertForceDelete(string $engine, stdClass $result, array $ids, array $removed): void
     {
         $notes = array_map(static fn (string $id): array => ['id' => $id], $ids);
-        self::assertResponse($engine, $result, $notes);
+        self::assertResponse($engine, $result, ['notes' => $notes]);
 
         self::assertInitialState($engine, $result->before);
         $remaining = array_column($result->before, null, 'id');
@@ -57,26 +57,42 @@ final class NoteAssertions
 
     public static function assertRejectedMutation(string $engine, stdClass $result, string $message): void
     {
+        self::assertErrorResponse($engine, $result, ['notes' => null], $message);
+        self::assertInitialState($engine, $result->before);
+        self::assertSameRows($result->before, $result->after, "$engine changed notes during a rejected mutation");
+    }
+
+    /** @param  array<string, mixed>  $expected  Expected data for a single root field. */
+    private static function assertErrorResponse(string $engine, stdClass $result, array $expected, string $message): void
+    {
         Assert::assertSame(200, $result->status, "$engine HTTP status");
 
         $data = $result->body->data ?? null;
         Assert::assertInstanceOf(stdClass::class, $data, "$engine GraphQL data shape");
-        Assert::assertSame(['notes' => null], get_object_vars($data), "$engine GraphQL data fields");
+        Assert::assertSame($expected, get_object_vars($data), "$engine GraphQL data fields");
 
         $errors = $result->body->errors ?? null;
         Assert::assertIsArray($errors, "$engine GraphQL errors");
         Assert::assertCount(1, $errors, "$engine GraphQL error count");
         Assert::assertSame($message, $errors[0]->message ?? null, "$engine GraphQL error message");
-        Assert::assertSame(['notes'], $errors[0]->path ?? null, "$engine GraphQL error path");
-
-        self::assertInitialState($engine, $result->before);
-        self::assertSameRows($result->before, $result->after, "$engine changed notes during a rejected mutation");
+        Assert::assertSame([array_key_first($expected)], $errors[0]->path ?? null, "$engine GraphQL error path");
     }
 
     /** @param  list<array{id: string, label: ?string}>  $notes */
     public static function assertFilter(string $engine, stdClass $result, array $notes): void
     {
-        self::assertResponse($engine, $result, $notes);
+        self::assertRead($engine, $result, ['notes' => $notes]);
+    }
+
+    /** @param  array<string, mixed>  $data */
+    public static function assertRead(string $engine, stdClass $result, array $data, ?string $error = null): void
+    {
+        if ($error === null) {
+            self::assertResponse($engine, $result, $data);
+        } else {
+            self::assertErrorResponse($engine, $result, $data, $error);
+        }
+
         self::assertInitialState($engine, $result->before);
         self::assertSameRows($result->before, $result->after, "$engine changed notes during a read");
     }
@@ -90,12 +106,12 @@ final class NoteAssertions
         Assert::assertSame(array_map(get_object_vars(...), $expected), array_map(get_object_vars(...), $actual), $message);
     }
 
-    /** @param  list<array{id: string, label?: ?string, comments?: list<array{id: string}>}>  $notes */
-    private static function assertResponse(string $engine, stdClass $result, array $notes): void
+    /** @param  array<string, mixed>  $data */
+    private static function assertResponse(string $engine, stdClass $result, array $data): void
     {
         Assert::assertSame(200, $result->status, "$engine HTTP status");
         Assert::assertSame(
-            json_encode(['data' => ['notes' => $notes]], JSON_THROW_ON_ERROR | JSON_PRETTY_PRINT),
+            json_encode(['data' => $data], JSON_THROW_ON_ERROR | JSON_PRETTY_PRINT),
             json_encode($result->body, JSON_THROW_ON_ERROR | JSON_PRETTY_PRINT),
             "$engine GraphQL response",
         );
