@@ -1182,7 +1182,7 @@ pub(crate) fn plan_field(
         }
     }
 
-    // Keep comparison filters on model reads separate from mutation inputs and custom resolvers.
+    // Keep model reads separate from mutation inputs and custom resolvers.
     let model_read = matches!(
         resolver,
         Resolver::All
@@ -1195,8 +1195,7 @@ pub(crate) fn plan_field(
             | Resolver::MorphTo(_)
     );
     let has_where_key = where_key && (model_read || deletes);
-    let tracks_missing_variables =
-        has_where_key || (model_read && field.args.iter().any(super::args::is_comparison_or_spread));
+    let tracks_missing_variables = has_where_key || (model_read && field.args.iter().any(super::args::tracks_omission));
 
     Ok(FieldPlan {
         argument_builders,

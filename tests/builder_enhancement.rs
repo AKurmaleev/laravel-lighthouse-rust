@@ -1651,8 +1651,11 @@ async fn enhancement_preserves_prepared_spread_rename_and_immutable_scope_argume
     let lighthouse = enhancement_lighthouse("")
         .schema_sdl(
             r#"
-            type Query { report(input: ReportFilter! @spread): Report @field(resolver: "Report") }
+            type Query {
+                report(input: ReportFilter! @spread, options: Options = {marker: true} @spread): Report @field(resolver: "Report")
+            }
             input ReportFilter { requested: String! @eq(key: "title") @rename(attribute: "title") }
+            input Options { marker: Boolean }
             type Report { rows: [Post!]! total: Int! } type Post { id: ID! }
         "#,
         )
@@ -1673,7 +1676,9 @@ async fn enhancement_preserves_prepared_spread_rename_and_immutable_scope_argume
     let app = common::app_from(common::configure_with(provider)).await;
     let response = app
         .graphql_with(
-            "query($filter: ReportFilter!) { aliased: report(input: $filter) { rows { id } total } }",
+            "query($filter: ReportFilter!, $options: Options) {
+                aliased: report(input: $filter, options: $options) { rows { id } total }
+            }",
             json!({"filter":{"requested":"Rust tips"}}),
         )
         .await;
@@ -1756,6 +1761,21 @@ async fn enhancement_values_preserve_null_omission_defaults_and_bound_json() {
         .assert_graphql_ok()
         .assert_json_path("data.report", json!({"rows":[{"id":id}],"total":1}));
     }
+
+    let query = "query ($missing: Any, $body: Any, $text: String) {
+        omitted: report(body: $missing) { rows { id } total }
+        explicit: report(body: $body) { rows { id } total }
+        defaulted(body: $text) { rows { id } total }
+    }";
+    app.graphql_with(query, json!({"body": null}))
+        .await
+        .assert_graphql_ok()
+        .assert_json_path(
+            "data.omitted",
+            json!({"rows":[{"id":"1"},{"id":"2"},{"id":"5"}],"total":3}),
+        )
+        .assert_json_path("data.explicit", json!({"rows":[{"id":"2"}],"total":1}))
+        .assert_json_path("data.defaulted", json!({"rows":[{"id":"1"}],"total":1}));
 }
 
 #[laravel::test]

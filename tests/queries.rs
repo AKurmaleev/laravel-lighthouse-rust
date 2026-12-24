@@ -997,6 +997,62 @@ async fn omitted_filter_variables_differ_from_explicit_null() {
 }
 
 #[laravel::test]
+async fn omitted_builder_variables_preserve_schema_defaults_and_explicit_null() {
+    let schema = common::lighthouse().schema_sdl(
+        r#"
+        type Query {
+            scoped(status: String @scope(name: "status")): [Post!]! @all @orderBy(column: "id")
+            inIds(ids: [ID!] = [1, 3] @in(key: "id")): [Post!]! @all @orderBy(column: "id")
+            likeTitle(pattern: String = "Rust%" @like(key: "title")): [Post!]! @all @orderBy(column: "id")
+            nullBody(isNull: Boolean = true @whereNull(key: "body")): [Post!]! @all @orderBy(column: "id")
+            limited(take: Int = 2 @limit): [Post!]! @all @orderBy(column: "id")
+            byPublication(published: Boolean = false @eq @withoutGlobalScopes(names: ["SoftDeletingScope"])): [Post!]!
+                @all @orderBy(column: "id")
+        }
+        type Post { id: ID! }
+        "#,
+    );
+    let provider = laravel_lighthouse::LighthouseServiceProvider::new(schema).model::<common::Post>();
+    let app = common::app_from(common::configure_with(provider)).await;
+    let query = r#"query (
+        $status: String, $ids: [ID!], $pattern: String, $isNull: Boolean, $take: Int,
+        $defaultPattern: String = "GraphQL%", $published: Boolean
+    ) {
+        scoped(status: $status) { id }
+        inIds(ids: $ids) { id }
+        likeTitle(pattern: $pattern) { id }
+        nullBody(isNull: $isNull) { id }
+        limited(take: $take) { id }
+        variableDefault: likeTitle(pattern: $defaultPattern) { id }
+        byPublication(published: $published) { id }
+    }"#;
+
+    let omitted = app.graphql_with(query, json!({})).await;
+    omitted.assert_graphql_ok();
+    assert_eq!(ids(&omitted, "data.scoped"), ["1", "2", "3", "4"]);
+    assert_eq!(ids(&omitted, "data.inIds"), ["1", "3"]);
+    assert_eq!(ids(&omitted, "data.likeTitle"), ["1"]);
+    assert_eq!(ids(&omitted, "data.nullBody"), ["2"]);
+    assert_eq!(ids(&omitted, "data.limited"), ["1", "2"]);
+    assert_eq!(ids(&omitted, "data.variableDefault"), ["3"]);
+    assert_eq!(ids(&omitted, "data.byPublication"), ["2", "4"]);
+
+    let explicit_null = app
+        .graphql_with(
+            query,
+            json!({ "status": null, "ids": null, "pattern": null, "isNull": null, "take": null, "published": null }),
+        )
+        .await;
+    explicit_null.assert_graphql_ok();
+    assert!(ids(&explicit_null, "data.scoped").is_empty());
+    assert!(ids(&explicit_null, "data.byPublication").is_empty());
+    for path in ["data.inIds", "data.likeTitle", "data.nullBody", "data.limited"] {
+        assert_eq!(ids(&explicit_null, path), ["1", "2", "3", "4"], "{path}");
+    }
+    assert_eq!(ids(&explicit_null, "data.variableDefault"), ["3"]);
+}
+
+#[laravel::test]
 async fn between_null_like_key_limit_and_date_clauses() {
     let app = common::app().await;
 

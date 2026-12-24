@@ -107,16 +107,15 @@ final class NoteCompatibilityTest extends TestCase
     /**
      * @param  array{query: string, variables: array}  $request
      * @param  list<array{id: string, label: ?string, comments?: list<array{id: string}>}>  $notes
-     * @param  list<array{id: string, label: ?string, comments?: list<array{id: string}>}>|null  $rustNotes
      */
     #[DataProviderExternal(FilterCases::class, 'all')]
     #[TestDox('$_dataName')]
-    public function test_filter(array $request, array $notes, ?array $rustNotes = null): void
+    public function test_filter(array $request, array $notes): void
     {
         [$php, $rust] = $this->runCase($request);
 
         NoteAssertions::assertFilter('PHP', $php, $notes);
-        NoteAssertions::assertFilter('Rust', $rust, $rustNotes ?? $notes);
+        NoteAssertions::assertFilter('Rust', $rust, $notes);
     }
 
     /**

@@ -1096,11 +1096,18 @@ async fn nested_where_key_does_not_enable_scope_removal() {
             .global_scope("Post", "visible", |query| {
                 query.where_eq("user_id", json!(1));
             })
+            .scope("Post", "others", |query, _| {
+                query.where_eq("user_id", json!(2));
+            })
             .schema_sdl(
                 r#"
                 input Settings { all: Boolean @withoutGlobalScopes(names: ["visible"]) }
                 input Filter { ids: [ID!] @whereKey, settings: Settings = {all: true} @spread }
-                input Comparison { id: ID @eq, settings: Settings = {all: true} @spread }
+                input Comparison {
+                    id: ID @eq
+                    settings: Settings = {all: true} @spread
+                    others: Boolean = true @scope @withoutGlobalScopes(names: ["visible"])
+                }
                 type Query {
                     nested(filter: Filter): [Post!]! @all
                     spread(filter: Filter @spread): [Post!]! @all
@@ -1130,15 +1137,16 @@ async fn nested_where_key_does_not_enable_scope_removal() {
     let response = run(
         &graphql,
         source(),
-        "query ($id: ID, $settings: Settings, $filter: Comparison) {
-            omitted: posts(filter: {id: $id, settings: $settings}) { id }
+        "query ($id: ID, $settings: Settings, $filter: Comparison, $others: Boolean) {
+            omitted: posts(filter: {id: $id, settings: $settings, others: $others}) { id }
+            requested: posts(filter: {others: true}) { id }
             defaulted: posts(filter: $filter) { id }
         }",
     )
     .await;
     assert_eq!(
         response,
-        json!({"data": {"omitted": [{"id":"1"}, {"id":"2"}], "defaulted": [{"id":"2"}]}})
+        json!({"data": {"omitted": [{"id":"1"}, {"id":"2"}], "requested": [{"id":"3"}], "defaulted": [{"id":"2"}]}})
     );
 }
 
