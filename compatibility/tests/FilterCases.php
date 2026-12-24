@@ -8,7 +8,6 @@ final class FilterCases
      * @return array<string, array{
      *     request: array{query: string, variables: array},
      *     notes: list<array{id: string, label: ?string, comments?: list<array{id: string}>}>,
-     *     rustNotes?: list<array{id: string, label: ?string, comments?: list<array{id: string}>}>
      * }>
      */
     public static function all(): array
@@ -167,27 +166,21 @@ final class FilterCases
             ),
 
             '@scope skips an absent argument' => $case('{ notes: scopedNotes { id label } }', [], $all),
-            '@scope with an omitted variable skips the filter in PHP and matches null in Rust' => $case(
-                $scopedNotes, [], $all,
-            ) + ['rustNotes' => [$unlabeled]],
+            '@scope skips the filter with an omitted variable' => $case($scopedNotes, [], $all),
             '@scope with explicit null selects unlabeled notes' => $case($scopedNotes, ['label' => null], [$unlabeled]),
             '@scope matches the given label' => $case($scopedNotes, ['label' => 'blue'], [$blue]),
 
             '@in uses the schema default without an argument' => $case(
                 '{ notes: notesByIds { id label } }', [], [$blue],
             ),
-            '@in with an omitted variable uses the schema default in PHP and no filter in Rust' => $case(
-                $notesByIds, [], [$blue],
-            ) + ['rustNotes' => $all],
+            '@in uses the schema default with an omitted variable' => $case($notesByIds, [], [$blue]),
             '@in with explicit null clears the schema default' => $case($notesByIds, ['ids' => null], $all),
             '@in overrides the schema default with the given IDs' => $case($notesByIds, ['ids' => ['44']], [$green]),
 
             '@like uses the schema default without an argument' => $case(
                 '{ notes: notesByTitle { id label } }', [], [$unlabeled, $blue],
             ),
-            '@like with an omitted variable uses the schema default in PHP and no filter in Rust' => $case(
-                $notesByTitle, [], [$unlabeled, $blue],
-            ) + ['rustNotes' => $all],
+            '@like uses the schema default with an omitted variable' => $case($notesByTitle, [], [$unlabeled, $blue]),
             '@like with explicit null clears the schema default' => $case($notesByTitle, ['pattern' => null], $all),
             '@like overrides the schema default with the given pattern' => $case(
                 $notesByTitle, ['pattern' => 'Control%'], [$green],
@@ -196,25 +189,19 @@ final class FilterCases
             '@whereNull uses the schema default without an argument' => $case(
                 '{ notes: notesByNullLabel { id label } }', [], [$unlabeled],
             ),
-            '@whereNull with an omitted variable uses the schema default in PHP and no filter in Rust' => $case(
-                $notesByNullLabel, [], [$unlabeled],
-            ) + ['rustNotes' => $all],
+            '@whereNull uses the schema default with an omitted variable' => $case($notesByNullLabel, [], [$unlabeled]),
             '@whereNull with explicit null clears the schema default' => $case($notesByNullLabel, ['isNull' => null], $all),
             '@whereNull overrides the schema default with false' => $case($notesByNullLabel, ['isNull' => false], $labeled),
 
             '@limit uses the schema default without an argument' => $case(
                 '{ notes: limitedNotes { id label } }', [], [$unlabeled, $blue],
             ),
-            '@limit with an omitted variable uses the schema default in PHP and no limit in Rust' => $case(
-                $limitedNotes, [], [$unlabeled, $blue],
-            ) + ['rustNotes' => $all],
+            '@limit uses the schema default with an omitted variable' => $case($limitedNotes, [], [$unlabeled, $blue]),
             '@limit with explicit null clears the schema default' => $case($limitedNotes, ['take' => null], $all),
             '@limit overrides the schema default with the given count' => $case($limitedNotes, ['take' => 1], [$unlabeled]),
 
             'A custom resolver skips @eq without an argument' => $case('{ notes: noteReport { id label } }', [], $all),
-            'A custom resolver with an omitted variable skips @eq in PHP and matches null in Rust' => $case(
-                $noteReport, [], $all,
-            ) + ['rustNotes' => [$unlabeled]],
+            'A custom resolver skips @eq with an omitted variable' => $case($noteReport, [], $all),
             'A custom resolver applies @eq to explicit null' => $case($noteReport, ['label' => null], [$unlabeled]),
             'A custom resolver applies @eq to the given label' => $case($noteReport, ['label' => 'blue'], [$blue]),
         ];

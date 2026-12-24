@@ -108,28 +108,29 @@ fn omit_undefined(ctx: &async_graphql::Context<'_>, args: &mut Row, plan: &Field
         literal: &Value,
         row: &mut Row,
         missing: &HashSet<Name>,
+        allow_spread_default: bool,
     ) {
-        if !args::is_comparison_or_spread(def) {
+        if !args::tracks_omission(def) {
             return;
         }
         let Some(value) = row.get_mut(&def.name) else { return };
-        if def.has_directive("spread")
+        let spread = def.has_directive("spread");
+        if spread
             && let Value::Object(input) = literal
             && let Json::Object(values) = value
             && let Some(fields) = args::input_fields(document, &def.ty)
         {
             for field in fields {
                 if let Some(raw) = input.get(field.name.as_str()) {
-                    // Only traverse nested spreads. Applying their object defaults here
-                    // could enable unrelated directives such as @withoutGlobalScopes.
-                    if field.has_directive("spread") && !matches!(raw, Value::Object(_)) {
-                        continue;
-                    }
-                    restore_filter(document, field, raw, values, missing);
+                    restore_filter(document, field, raw, values, missing, false);
                 }
             }
-        } else if !supplied(Some(literal), value, missing) {
-            if let Some(default) = &def.default {
+        } else if (!spread || allow_spread_default) && !supplied(Some(literal), value, missing) {
+            // Preserve comparison defaults even when the argument also controls a scope.
+            // Other filters must not implicitly disable global or soft-delete scopes.
+            if let Some(default) = &def.default
+                && (!args::overrides_scopes(def) || args::is_comparison_or_spread(def))
+            {
                 *value = to_json(default.clone());
             } else {
                 row.remove(&def.name);
@@ -148,9 +149,12 @@ fn omit_undefined(ctx: &async_graphql::Context<'_>, args: &mut Row, plan: &Field
         return;
     }
 
+    // Only model reads restore a whole top-level spread. Other spread defaults can
+    // inject unrelated resolver arguments or enable directives such as @withoutGlobalScopes.
+    let allow_spread_default = !matches!(plan.resolver, plan::Resolver::Custom(_));
     for def in &plan.field.args {
         if let Some(raw) = argument(&def.name) {
-            restore_filter(document, def, raw, args, &missing.0);
+            restore_filter(document, def, raw, args, &missing.0, allow_spread_default);
         }
     }
 }
@@ -303,6 +307,8 @@ impl GraphQL {
         let enhancement = {
             for plan in &mut plans {
                 plan.enhancement = enhancement::supported(&document, &lighthouse, plan);
+                // A custom query can apply @eq through ResolveInfo::enhance_builder.
+                plan.tracks_missing_variables |= plan.enhancement && plan.field.args.iter().any(args::tracks_omission);
             }
             Arc::new(enhancement::State::new(&document, &lighthouse))
         };

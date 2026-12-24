@@ -46,6 +46,11 @@ pub(crate) fn has_where_key(document: &Document, defs: &[InputValueDef], parent:
     contains(document, defs, parent, &mut std::collections::HashSet::new())
 }
 
+/// Whether this input can override global or soft-delete scopes.
+pub(super) fn overrides_scopes(def: &InputValueDef) -> bool {
+    def.has_directive("withoutGlobalScopes") || def.has_directive("trashed")
+}
+
 /// The dynamic schema leaves input field defaults and singleton lists to the resolver.
 /// Coerce them before ID conversion, validation and builder directives run.
 pub(crate) fn coerce_filters<'a>(
@@ -57,10 +62,7 @@ pub(crate) fn coerce_filters<'a>(
 ) -> Result<()> {
     for def in defs {
         // A filter default must never start a write or opt out of an existing scope.
-        if def.has_directive("withoutGlobalScopes")
-            || def.has_directive("trashed")
-            || parent.is_some_and(|ty| super::nested::is_write(document, ty, def))
-        {
+        if overrides_scopes(def) || parent.is_some_and(|ty| super::nested::is_write(document, ty, def)) {
             if !expanding.is_empty() {
                 args.remove(&def.name);
             }
@@ -747,6 +749,20 @@ pub(super) fn is_comparison_or_spread(def: &InputValueDef) -> bool {
     def.directives()
         .iter()
         .any(|d| matches!(d.name.as_str(), "eq" | "neq" | "where" | "spread"))
+}
+
+/// Read filters that distinguish omission from null.
+pub(super) fn tracks_omission(def: &InputValueDef) -> bool {
+    if is_comparison_or_spread(def) || def.has_directive("scope") {
+        return true;
+    }
+
+    // These directives ignore null, but an omitted variable keeps the schema default.
+    def.default.is_some()
+        && def
+            .directives()
+            .iter()
+            .any(|d| matches!(d.name.as_str(), "in" | "like" | "whereNull" | "limit"))
 }
 
 /// Whether any argument (or nested input field) carries a builder directive.
