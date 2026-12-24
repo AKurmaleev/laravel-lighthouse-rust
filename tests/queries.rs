@@ -1109,6 +1109,34 @@ async fn omitted_variables_keep_defaults_of_negated_and_range_filters() {
 }
 
 #[laravel::test]
+async fn where_key_fields_keep_scope_overriding_defaults_for_omitted_variables() {
+    let schema = common::lighthouse().schema_sdl(
+        r#"
+        type Query {
+            keyed(
+                id: ID @whereKey
+                published: Boolean = false @eq @withoutGlobalScopes(names: ["SoftDeletingScope"])
+            ): [Post!]! @all @orderBy(column: "id")
+        }
+        type Post { id: ID! }
+        "#,
+    );
+    let provider = laravel_lighthouse::LighthouseServiceProvider::new(schema).model::<common::Post>();
+    let app = common::app_from(common::configure_with(provider)).await;
+    let query = "query ($published: Boolean) { keyed(published: $published) { id } }";
+
+    let absent = app.graphql("{ keyed { id } }").await;
+    absent.assert_graphql_ok();
+    assert_eq!(ids(&absent, "data.keyed"), ["2", "4"]);
+    let omitted = app.graphql_with(query, json!({})).await;
+    omitted.assert_graphql_ok();
+    assert_eq!(ids(&omitted, "data.keyed"), ["2", "4"]);
+    let explicit_null = app.graphql_with(query, json!({ "published": null })).await;
+    explicit_null.assert_graphql_ok();
+    assert!(ids(&explicit_null, "data.keyed").is_empty());
+}
+
+#[laravel::test]
 async fn between_null_like_key_limit_and_date_clauses() {
     let app = common::app().await;
 

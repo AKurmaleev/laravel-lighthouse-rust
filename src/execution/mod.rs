@@ -150,6 +150,17 @@ fn omit_undefined(ctx: &async_graphql::Context<'_>, args: &mut Row, plan: &Field
     if plan.has_where_key {
         // Key filters apply defaults recursively in coerce_filters.
         args.retain(|name, value| supplied(argument(name), value, &missing.0));
+        // It skips scope-overriding arguments, so restore their comparison defaults here.
+        for def in &plan.field.args {
+            if args::overrides_scopes(def)
+                && args::is_comparison_or_spread(def)
+                && argument(&def.name).is_some()
+                && !args.contains_key(&def.name)
+                && let Some(default) = &def.default
+            {
+                args.insert(def.name.clone(), to_json(default.clone()));
+            }
+        }
         return;
     }
 
