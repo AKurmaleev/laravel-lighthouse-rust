@@ -8,6 +8,8 @@ use stdClass;
 
 final class NoteAssertionsTest extends TestCase
 {
+    private const FIND_ERROR = 'The query returned more than one result.';
+
     private const MISSING_KEY_ERROR = 'Provide a key for this mutation.';
 
     public function test_rejects_an_unexpected_response_id(): void
@@ -119,6 +121,36 @@ final class NoteAssertionsTest extends TestCase
         NoteAssertions::assertFilter('Rust', $result, []);
     }
 
+    public function test_read_rejects_zero_when_sum_is_null(): void
+    {
+        $result = $this->withNotes([]);
+        $result->body->data = (object) ['sumNoteIds' => 0];
+
+        $this->expectException(AssertionFailedError::class);
+        $this->expectExceptionMessage('GraphQL response');
+        NoteAssertions::assertRead('Rust', $result, ['sumNoteIds' => null]);
+    }
+
+    public function test_read_rejects_an_incorrect_find_error_path(): void
+    {
+        $result = $this->failedFind();
+        $result->body->errors[0]->path = ['otherField'];
+
+        $this->expectException(AssertionFailedError::class);
+        $this->expectExceptionMessage('GraphQL error path');
+        NoteAssertions::assertRead('Rust', $result, ['findNote' => null], self::FIND_ERROR);
+    }
+
+    public function test_a_failed_find_must_leave_all_rows_unchanged(): void
+    {
+        $result = $this->failedFind();
+        $result->after[0]->title = 'Changed despite read failure';
+
+        $this->expectException(AssertionFailedError::class);
+        $this->expectExceptionMessage('changed notes during a read');
+        NoteAssertions::assertRead('Rust', $result, ['findNote' => null], self::FIND_ERROR);
+    }
+
     public function test_a_rejected_mutation_requires_an_explicit_null_result(): void
     {
         $result = $this->rejectedMutation();
@@ -173,6 +205,15 @@ final class NoteAssertionsTest extends TestCase
     {
         $result = $this->withNotes([['id' => '22']]);
         $result->after[1]->deleted_at = '2026-01-02 12:00:00';
+
+        return $result;
+    }
+
+    private function failedFind(): stdClass
+    {
+        $result = $this->withNotes([]);
+        $result->body->data = (object) ['findNote' => null];
+        $result->body->errors = [(object) ['message' => self::FIND_ERROR, 'path' => ['findNote']]];
 
         return $result;
     }

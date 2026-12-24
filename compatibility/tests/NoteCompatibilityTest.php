@@ -29,7 +29,12 @@ final class NoteCompatibilityTest extends TestCase
         parent::setUpBeforeClass();
 
         $requests = [];
-        $providers = [MutationCases::softDeletesAndRestores(), MutationCases::forceDeletes(), FilterCases::all()];
+        $providers = [
+            MutationCases::softDeletesAndRestores(),
+            MutationCases::forceDeletes(),
+            FilterCases::all(),
+            ModelReadCases::all(),
+        ];
 
         foreach ($providers as $cases) {
             foreach ($cases as $name => $case) {
@@ -65,6 +70,25 @@ final class NoteCompatibilityTest extends TestCase
             'lighthouse.validation_cache.enable' => false,
             'lighthouse.namespaces.models' => [__NAMESPACE__],
         ]);
+    }
+
+    /**
+     * @param  array{query: string, variables: array}  $request
+     * @param  array<string, mixed>  $data
+     * @param  array<string, mixed>|null  $rustData
+     */
+    #[DataProviderExternal(ModelReadCases::class, 'all')]
+    #[TestDox('$_dataName')]
+    public function test_model_read(
+        array $request,
+        array $data,
+        ?array $rustData = null,
+        ?string $error = null,
+    ): void {
+        [$php, $rust] = $this->runCase($request);
+
+        NoteAssertions::assertRead('PHP', $php, $data, $error);
+        NoteAssertions::assertRead('Rust', $rust, $rustData ?? $data, $error);
     }
 
     #[DataProviderExternal(MutationCases::class, 'softDeletesAndRestores')]

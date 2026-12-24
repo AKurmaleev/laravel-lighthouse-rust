@@ -10,6 +10,17 @@ type Comment {
 }
 
 type Query {
+    findNote(pattern: String @like(key: "title")): Note @find
+
+    firstNote(pattern: String @like(key: "title")): Note
+        @first
+        @orderBy(column: "id", direction: DESC)
+
+    countNotes(pattern: String @like(key: "title")): Int! @count(model: "Note")
+
+    sumNoteIds(pattern: String @like(key: "title")): Int
+        @aggregate(model: "Note", column: "id", function: SUM)
+
     notesWithComments: [Note!]!
         @all
         @orderBy(column: "id", direction: ASC)
