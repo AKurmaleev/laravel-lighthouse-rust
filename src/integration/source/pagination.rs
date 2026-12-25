@@ -1,10 +1,12 @@
 //! Per-parent pagination for SQLite. The builder still applies all model predicates and binds the values.
 
+mod via;
+
 use ::laravel::Result;
 use ::laravel::db::{self, Builder, col};
 
 use super::{DynRow, LaravelSource, Tables, builder, decode_column, internal, text_key_value};
-use crate::query::{Partition, PartitionPage, QuerySpec};
+use crate::query::{HasPivot, Partition, PartitionPage, QuerySpec};
 
 // Parent index, row number, total and ambiguity flag precede the model columns.
 const MODEL_START: usize = 4;
@@ -60,14 +62,17 @@ fn supports_order(query: &QuerySpec, primary: Option<&str>, indexes: &[Vec<(Opti
 // Inspect once per batch. A long-lived source can outlive a schema change or see
 // a temporary table shadowing the original. Views and virtual columns may evaluate
 // expressions outside the requested page, even on a row fetched only to detect ties.
+fn rowid_table(table: &str) -> Builder {
+    db::table(db::raw!("pragma_table_list({table})")).select([db::raw!(
+        "count(*) = 1 and max(type) = 'table' and max(wr) = 0 and not exists \
+        (select 1 from pragma_table_xinfo({table}) where hidden = 2 or name = '_rowid_' collate nocase)"
+    )])
+}
+
 async fn page_plan(query: &QuerySpec, foreign: &str) -> Result<Option<Plan>> {
     let table = query.table.as_str();
-    let info = db::table(db::raw!("pragma_table_list({table})"))
-        .select((
-            db::raw!(
-                "count(*) = 1 and max(type) = 'table' and max(wr) = 0 and not exists \
-                (select 1 from pragma_table_xinfo({table}) where hidden = 2 or name = '_rowid_' collate nocase)"
-            ),
+    let info = rowid_table(table)
+        .add_select((
             // Only complete indexes beginning with the foreign key. An explicit COLLATE
             // can override the column's collation, leaving a full scan for every parent.
             db::raw!(
@@ -246,37 +251,22 @@ fn page_query(query: &QuerySpec, tables: &Tables, partition: &Partition, keys: &
 
 pub(super) async fn select(
     source: &LaravelSource,
-    query: QuerySpec,
+    mut query: QuerySpec,
+    pivot: Option<HasPivot>,
     partition: Partition,
 ) -> crate::error::Result<Option<Vec<PartitionPage>>> {
-    // SQLite uses the generic SQLITE_ERROR for malformed JSON. Repeat the original queries so
-    // only the affected parent reports the error, even if it came from a tie-break retry.
-    let result = load(source, query, partition).await;
-    if let Err(error) = &result
-        && let Some(db::DatabaseError::Database(server)) = error.downcast_ref()
-        && server.message == "malformed JSON"
-    {
+    let connection = db::default_connection().map_err(internal)?;
+    if connection.driver() != db::Driver::Sqlite {
         return Ok(None);
     }
-    result.map_err(internal)
-}
-
-async fn load(
-    source: &LaravelSource,
-    mut query: QuerySpec,
-    mut partition: Partition,
-) -> Result<Option<Vec<PartitionPage>>> {
     // The per-parent count never evaluates the requested sort columns.
     if partition.limit == 0 {
         query.orders.clear();
     }
     // When each parent would have its own lookup, skip even the layout check.
-    // Unordered SIMPLE can stop at the lookahead in the original query.
-    let n = partition.keys.len();
-    let capacity = (db::default_connection()?.configuration().max_connections as usize).clamp(1, 8);
-    if n <= capacity
+    let capacity = (connection.configuration().max_connections as usize).clamp(1, 8);
+    if partition.keys.len() <= capacity
         || partition.offset.saturating_add(partition.limit) >= i64::MAX as u64
-        || (!partition.include_total && query.orders.is_empty())
         || !simple_column(&query.table)
         || query.table.eq_ignore_ascii_case("parents")
         || !simple_column(&partition.column)
@@ -289,6 +279,40 @@ async fn load(
     {
         return Ok(None);
     }
+    let result = match pivot {
+        Some(pivot) => via::load(source, query, pivot, partition).await,
+        // An unordered SIMPLE lookup can stop at the lookahead.
+        None if !partition.include_total && query.orders.is_empty() => return Ok(None),
+        None => load(source, query, partition, capacity).await,
+    };
+    // SQLite uses the generic SQLITE_ERROR for malformed JSON. Repeat the original queries so
+    // only the affected parent reports the error, even if it came from a tie-break retry.
+    if let Err(error) = &result
+        && let Some(db::DatabaseError::Database(server)) = error.downcast_ref()
+        && server.message == "malformed JSON"
+    {
+        return Ok(None);
+    }
+    result.map_err(internal)
+}
+
+fn normalize_keys(tables: &Tables, table: &str, partition: &mut Partition) {
+    if let Some(info) = tables.get(table) {
+        for key in &mut partition.keys {
+            if let Some(text) = text_key_value(&partition.column, key, &info.text_keys) {
+                *key = text.into();
+            }
+        }
+    }
+}
+
+async fn load(
+    source: &LaravelSource,
+    query: QuerySpec,
+    mut partition: Partition,
+    capacity: usize,
+) -> Result<Option<Vec<PartitionPage>>> {
+    let n = partition.keys.len();
     let Some(plan) = page_plan(&query, &partition.column).await? else {
         return Ok(None);
     };
@@ -298,13 +322,7 @@ async fn load(
         return Ok(None);
     }
     let tables = source.tables(&[&query]).await;
-    if let Some(info) = tables.get(&query.table) {
-        for key in &mut partition.keys {
-            if let Some(text) = text_key_value(&partition.column, key, &info.text_keys) {
-                *key = text.into();
-            }
-        }
-    }
+    normalize_keys(&tables, &query.table, &mut partition);
 
     // A batched statement can bind the filters twice, for the count and for the page. The separate
     // per-parent statements bind them once, so use those when the batch would exceed the limit.
