@@ -29,7 +29,9 @@ fn keyed_table(table: &str, key: &str) -> Builder {
 
 // Check both tables in one read. An INTEGER PRIMARY KEY without a separate primary
 // index aliases the rowid, so including it in the order rules out ties between records.
-async fn layout(query: &QuerySpec, pivot: &HasPivot, limit: u64) -> Result<Option<Layout>> {
+async fn layout(query: &QuerySpec, pivot: &HasPivot, partition: &Partition) -> Result<Option<Layout>> {
+    let limit = partition.limit;
+    let key = pivot.related_key.as_str();
     let table = query.table.as_str();
     let links = pivot.query.table.as_str();
     let mut model = keyed_table(table, &pivot.related_key);
@@ -52,6 +54,10 @@ async fn layout(query: &QuerySpec, pivot: &HasPivot, limit: u64) -> Result<Optio
                 and not exists(select 1 from pragma_index_list({table}) where origin = 'pk'))"
             ),
             db::raw!("(select reverse_unordered_selects from pragma_reverse_unordered_selects)"),
+            db::raw!(
+                "exists(select 1 from pragma_index_list({table}) i, pragma_index_info(i.name) f \
+                where i.\"unique\" = 0 and f.seqno = 0 and f.name = {key} collate nocase)"
+            ),
         ))
         .into_query()
         .select()
@@ -60,6 +66,11 @@ async fn layout(query: &QuerySpec, pivot: &HasPivot, limit: u64) -> Result<Optio
         return Ok(None);
     };
     if row.try_get::<i64>(0)? == 0 || row.try_get::<i64>(1)? == 0 {
+        return Ok(None);
+    }
+    // A through key can match many rows per link. Ranking reads all of them, while an indexed
+    // SIMPLE lookup can stop at the extra row.
+    if !partition.include_total && row.try_get::<i64>(6)? != 0 {
         return Ok(None);
     }
     // With no explicit order a single parent's IN list can choose a different index scan.
@@ -169,7 +180,7 @@ pub(super) async fn load(
     {
         return Ok(None);
     }
-    let Some(layout) = layout(&query, &pivot, partition.limit).await? else {
+    let Some(layout) = layout(&query, &pivot, &partition).await? else {
         return Ok(None);
     };
     if partition.limit == 0 {
