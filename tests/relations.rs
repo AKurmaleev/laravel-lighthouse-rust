@@ -567,6 +567,64 @@ async fn repeated_pivot_links_count_as_separate_memberships() {
 }
 
 #[laravel::test]
+async fn paginated_pivots_keep_the_loaders_key_matching_and_index_order() {
+    let lighthouse = common::lighthouse().schema_sdl(
+        r#"
+        type Query { users: [User!]! @all @orderBy(column: "id") }
+        type User {
+            byId: [Role!]! @belongsToMany(type: PAGINATOR, relatedPivotKey: "code") @orderBy(column: "id")
+            byName: [Role!]! @belongsToMany(type: PAGINATOR, relatedPivotKey: "code", relatedKey: "name")
+        }
+        type Role { id: ID! pivot: Membership! }
+        type Membership { role_id: ID! }
+        "#,
+    );
+    let provider = LighthouseServiceProvider::new(lighthouse).model::<common::User>();
+    let (app, unbatched) = pagination_apps(provider, async || add_users_through(12).await).await;
+    let change_both = async |sql: &'static str| {
+        for fixture in [&app, &unbatched] {
+            fixture
+                .scope(async || db::default_connection()?.query(sql).unprepared().await)
+                .await
+                .unwrap();
+        }
+    };
+    change_both("ALTER TABLE role_user ADD COLUMN code TEXT; UPDATE role_user SET code = role_id").await;
+    let query = "{
+        users {
+            byId(first: 1) { data { id pivot { role_id } } paginatorInfo { total } }
+            past: byId(first: 1, page: 9) { data { id } paginatorInfo { total } }
+        }
+    }";
+    assert_same_page(&app, &unbatched, query)
+        .await
+        .assert_json_path("data.users.0.byId.data.0.pivot.role_id", "1")
+        .assert_json_path("data.users.0.past.paginatorInfo.total", 2);
+    assert_batch_reads_at_most(&app, &unbatched, query, 6).await;
+
+    // SQLite can coerce '001' to 1, or miss a blob that the loader decodes as a key.
+    // The per-parent loader also looks up link attributes by their exact column names.
+    for change in [
+        "UPDATE role_user SET code = '001' WHERE role_id = 1",
+        "UPDATE role_user SET code = x'31' WHERE role_id = 1",
+        "UPDATE role_user SET code = role_id; ALTER TABLE role_user RENAME COLUMN code TO Code",
+    ] {
+        change_both(change).await;
+        assert_same_page(&app, &unbatched, query).await;
+    }
+
+    // An index can change the order of a single parent's IN query.
+    change_both(
+        "ALTER TABLE role_user RENAME COLUMN Code TO code;
+         UPDATE role_user SET code = (SELECT name FROM roles WHERE roles.id = role_user.role_id);
+         CREATE INDEX roles_by_name ON roles(name);
+         PRAGMA reverse_unordered_selects = ON;",
+    )
+    .await;
+    assert_same_page(&app, &unbatched, "{ users { byName(first: 1) { data { id } } } }").await;
+}
+
+#[laravel::test]
 async fn relations_are_batched_instead_of_one_query_per_parent() {
     let app = common::app().await;
     let queries = Arc::new(AtomicUsize::new(0));
