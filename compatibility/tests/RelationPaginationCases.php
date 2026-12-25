@@ -137,6 +137,85 @@ final class RelationPaginationCases
             ],
         );
 
+        $cases['@belongsToMany keeps captions and cursor ranges local to each parent'] = $case(
+            'notes',
+            'bookmarkConnection(first: 2) {
+                edges { cursor node { id pivot { caption } } }
+                pageInfo { startCursor endCursor hasNextPage }
+            }',
+            [
+                ['id' => '11', 'page' => [
+                    'edges' => [
+                        ['cursor' => 'MQ==', 'node' => ['id' => '42', 'pivot' => ['caption' => 'follow-up']]],
+                        ['cursor' => 'Mg==', 'node' => ['id' => '41', 'pivot' => ['caption' => 'source']]],
+                    ],
+                    'pageInfo' => ['startCursor' => 'MQ==', 'endCursor' => 'Mg==', 'hasNextPage' => false],
+                ]],
+                ['id' => '22', 'page' => [
+                    'edges' => [
+                        ['cursor' => 'MQ==', 'node' => ['id' => '42', 'pivot' => ['caption' => 'reference']]],
+                    ],
+                    'pageInfo' => ['startCursor' => 'MQ==', 'endCursor' => 'MQ==', 'hasNextPage' => false],
+                ]],
+                ['id' => '44', 'page' => [
+                    'edges' => [],
+                    'pageInfo' => ['startCursor' => null, 'endCursor' => null, 'hasNextPage' => false],
+                ]],
+            ],
+        );
+
+        $cases['@hasMany keeps aliased requests for different pages separate'] = [
+            'request' => ['query' => <<<'GRAPHQL'
+                { notes {
+                    id
+                    first: commentPage(first: 1, page: 1) { data { id } }
+                    second: commentPage(first: 1, page: 2) { data { id } }
+                } }
+                GRAPHQL, 'variables' => []],
+            'data' => ['notes' => [
+                ['id' => '11', 'first' => ['data' => [['id' => '104']]], 'second' => ['data' => [['id' => '101']]]],
+                ['id' => '22', 'first' => ['data' => [['id' => '103']]], 'second' => ['data' => [['id' => '102']]]],
+                ['id' => '44', 'first' => ['data' => []], 'second' => ['data' => []]],
+            ]],
+        ];
+
+        $zero = static fn (string $id, int $total): array => [
+            'id' => $id,
+            'reviewPage' => ['data' => [], 'paginatorInfo' => ['total' => $total, 'count' => 0, 'hasMorePages' => false]],
+            'reviewSimple' => ['data' => [], 'paginatorInfo' => ['count' => 0, 'hasMorePages' => false]],
+            'reviewConnection' => ['edges' => [], 'pageInfo' => [
+                'total' => $total, 'count' => 0, 'hasNextPage' => false, 'startCursor' => null, 'endCursor' => null,
+            ]],
+        ];
+        $cases['@morphMany keeps totals but returns no rows for first zero'] = [
+            'request' => ['query' => <<<'GRAPHQL'
+                { notes {
+                    id
+                    reviewPage(first: 0) { data { id } paginatorInfo { total count hasMorePages } }
+                    reviewSimple(first: 0) { data { id } paginatorInfo { count hasMorePages } }
+                    reviewConnection(first: 0) {
+                        edges { cursor node { id } }
+                        pageInfo { total count hasNextPage startCursor endCursor }
+                    }
+                } }
+                GRAPHQL, 'variables' => []],
+            'data' => ['notes' => [$zero('11', 2), $zero('22', 1), $zero('44', 0)]],
+        ];
+
+        $shared = ['id' => '42', 'notePage' => ['data' => [['id' => '11']], 'paginatorInfo' => ['total' => 2]]];
+        $single = ['id' => '41', 'notePage' => ['data' => [], 'paginatorInfo' => ['total' => 1]]];
+        $cases['@morphToMany paginates the inverse @morphedByMany relation on a shared link'] = $case(
+            'notes',
+            'linkSimple(first: 2) {
+                data { id notePage(first: 1, page: 2) { data { id } paginatorInfo { total } } }
+            }',
+            [
+                ['id' => '11', 'page' => ['data' => [$shared, $single]]],
+                ['id' => '22', 'page' => ['data' => [$shared]]],
+                ['id' => '44', 'page' => ['data' => []]],
+            ],
+        );
+
         return $cases;
     }
 }
