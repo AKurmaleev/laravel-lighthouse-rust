@@ -39,6 +39,7 @@ final class NoteCompatibilityTest extends TestCase
             FilterCases::all(),
             ModelReadCases::all(),
             PaginationCases::all(),
+            RelationPaginationCases::all(),
         ];
 
         foreach ($providers as $cases) {
@@ -96,6 +97,25 @@ final class NoteCompatibilityTest extends TestCase
 
         NoteAssertions::assertRead('PHP', $php, $data, $error);
         NoteAssertions::assertRead('Rust', $rust, $data, $error);
+    }
+
+    /**
+     * @param  array{query: string, variables: array}  $request
+     * @param  array<string, mixed>  $data
+     * @param  list<string|int>|null  $errorPath
+     */
+    #[DataProviderExternal(RelationPaginationCases::class, 'all')]
+    #[TestDox('$_dataName')]
+    public function test_model_read_paginated_relation(
+        array $request,
+        array $data,
+        ?string $error = null,
+        ?array $errorPath = null,
+    ): void {
+        [$php, $rust] = $this->runCase($request);
+
+        NoteAssertions::assertRead('PHP', $php, $data, $error, $errorPath);
+        NoteAssertions::assertRead('Rust', $rust, $data, $error, $errorPath);
     }
 
     #[DataProviderExternal(MutationCases::class, 'softDeletesAndRestores')]

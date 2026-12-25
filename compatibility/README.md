@@ -25,7 +25,7 @@ and GraphQL request.
 ## What the tests check
 
 All reads check that every note stays unchanged, even when a query returns an error.
-Run `composer test -- --filter test_model_read` for the following two groups.
+Run `composer test -- --filter test_model_read` for the following groups.
 
 - [Model queries](tests/ModelReadCases.php) compare `@find`, `@first`, `@count` and
   `@aggregate` with zero, one and two matches. With two matches, `@find` returns
@@ -35,6 +35,19 @@ Run `composer test -- --filter test_model_read` for the following two groups.
 - [Pagination](tests/PaginationCases.php) checks descending IDs and page metadata
   for `PAGINATOR`, `SIMPLE` and `CONNECTION` on the first and next pages and with
   filters matching one or no notes. The connection cases also check cursors.
+  With `first: 0`, paginators and connections keep the total and return
+  `lastPage: 0`. A positive page size with no matches still gives `lastPage: 1`.
+  Zero-sized paginators also keep the requested page, even below page one.
+- [Paginated relations](tests/RelationPaginationCases.php) check the first page,
+  second page and a page past the end for all six relation directives in
+  `PAGINATOR`, `SIMPLE` and `CONNECTION` mode. Each of these queries includes a parent
+  with no matches. Additional cases check filters and ordering across comments,
+  aliases, zero-sized pages, pivot captions and nested inverse relations.
+  With `first: -1`, a nullable parent becomes `null`. The test checks the
+  full `errorPath` to the relation. An empty parent list never resolves it.
+  The fixtures use `note` as the morph type and include a different type with
+  the same ID and a soft-deleted note. Run `composer test -- --filter Many`
+  for these comparisons. Rust integration tests measure SQL reads separately.
 
 The [filter queries](tests/FilterCases.php) compare ordered IDs and labels.
 Two queries check that `@orderBy` sorts each note's comments by descending ID

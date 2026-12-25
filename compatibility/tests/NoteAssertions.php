@@ -64,9 +64,17 @@ final class NoteAssertions
         self::assertSameRows($result->before, $result->after, "$engine changed notes during a rejected mutation");
     }
 
-    /** @param  array<string, mixed>  $expected  Expected data for a single root field. */
-    private static function assertErrorResponse(string $engine, stdClass $result, array $expected, string $message): void
-    {
+    /**
+     * @param  array<string, mixed>  $expected  Expected data for a single root field.
+     * @param  list<string|int>|null  $path
+     */
+    private static function assertErrorResponse(
+        string $engine,
+        stdClass $result,
+        array $expected,
+        string $message,
+        ?array $path = null,
+    ): void {
         Assert::assertSame(200, $result->status, "$engine HTTP status");
 
         $data = $result->body->data ?? null;
@@ -77,7 +85,7 @@ final class NoteAssertions
         Assert::assertIsArray($errors, "$engine GraphQL errors");
         Assert::assertCount(1, $errors, "$engine GraphQL error count");
         Assert::assertSame($message, $errors[0]->message ?? null, "$engine GraphQL error message");
-        Assert::assertSame([array_key_first($expected)], $errors[0]->path ?? null, "$engine GraphQL error path");
+        Assert::assertSame($path ?? [array_key_first($expected)], $errors[0]->path ?? null, "$engine GraphQL error path");
     }
 
     /** @param  list<array{id: string, label: ?string}>  $notes */
@@ -86,13 +94,21 @@ final class NoteAssertions
         self::assertRead($engine, $result, ['notes' => $error === null ? $notes : null], $error);
     }
 
-    /** @param  array<string, mixed>  $data */
-    public static function assertRead(string $engine, stdClass $result, array $data, ?string $error = null): void
-    {
+    /**
+     * @param  array<string, mixed>  $data
+     * @param  list<string|int>|null  $errorPath
+     */
+    public static function assertRead(
+        string $engine,
+        stdClass $result,
+        array $data,
+        ?string $error = null,
+        ?array $errorPath = null,
+    ): void {
         if ($error === null) {
             self::assertResponse($engine, $result, $data);
         } else {
-            self::assertErrorResponse($engine, $result, $data, $error);
+            self::assertErrorResponse($engine, $result, $data, $error, $errorPath);
         }
 
         self::assertInitialState($engine, $result->before);

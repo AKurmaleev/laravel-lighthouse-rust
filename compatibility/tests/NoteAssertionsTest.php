@@ -151,6 +151,17 @@ final class NoteAssertionsTest extends TestCase
         NoteAssertions::assertRead('Rust', $result, ['findNote' => null], self::FIND_ERROR);
     }
 
+    public function test_read_rejects_a_truncated_relation_error_path(): void
+    {
+        $result = $this->withNotes([]);
+        $result->body->data = (object) ['firstNote' => null];
+        $result->body->errors = [(object) ['message' => 'Invalid page size.', 'path' => ['firstNote']]];
+
+        $this->expectException(AssertionFailedError::class);
+        $this->expectExceptionMessage('GraphQL error path');
+        NoteAssertions::assertRead('Rust', $result, ['firstNote' => null], 'Invalid page size.', ['firstNote', 'reviewPage']);
+    }
+
     public function test_read_rejects_the_wrong_total_despite_matching_ids(): void
     {
         $result = $this->withNotes([]);
