@@ -12,65 +12,110 @@ final class RelationPaginationCases
      */
     public static function all(): array
     {
-        $case = static fn (string $selection, array $parents, string $root = 'notes'): array => [
-            'request' => [
-                'query' => "{ $root { id page: $selection } }",
-                'variables' => [],
-            ],
-            'data' => [$root => $parents],
-        ];
-        $paginator = static fn (string $parent, ?array $row, int $total): array => [
-            'id' => $parent,
-            'page' => [
-                'data' => $row === null ? [] : [$row],
-                'paginatorInfo' => ['total' => $total],
-            ],
-        ];
-        $simple = static fn (string $parent, ?string $id, bool $more): array => [
-            'id' => $parent,
-            'page' => [
-                'data' => $id === null ? [] : [['id' => $id]],
-                'paginatorInfo' => ['hasMorePages' => $more],
-            ],
+        // Expected rows in query order for each parent, independent of either engine.
+        $relations = [
+            '@hasMany' => ['notes', 'comment', [
+                11 => [['id' => '104'], ['id' => '101']],
+                22 => [['id' => '103'], ['id' => '102']],
+                44 => [],
+            ]],
+            '@morphMany' => ['notes', 'review', [
+                11 => [['id' => '303'], ['id' => '301']],
+                22 => [['id' => '302']],
+                44 => [],
+            ]],
+            '@hasManyThrough' => ['notes', 'reply', [
+                11 => [['id' => '204'], ['id' => '203'], ['id' => '201']],
+                22 => [['id' => '202']],
+                44 => [],
+            ]],
+            '@belongsToMany' => ['notes', 'bookmark', [
+                11 => [
+                    ['id' => '42', 'pivot' => ['caption' => 'follow-up']],
+                    ['id' => '41', 'pivot' => ['caption' => 'source']],
+                ],
+                22 => [['id' => '42', 'pivot' => ['caption' => 'reference']]],
+                44 => [],
+            ]],
+            '@morphToMany' => ['notes', 'link', [
+                11 => [['id' => '42'], ['id' => '41']],
+                22 => [['id' => '42']],
+                44 => [],
+            ]],
+            '@morphedByMany' => ['links', 'note', [
+                41 => [['id' => '11']],
+                42 => [['id' => '22'], ['id' => '11']],
+                43 => [],
+            ]],
         ];
 
-        return [
-            '@hasMany keeps the second page within each note' => $case(
-                'commentPage(first: 1, page: 2) { data { id } paginatorInfo { total } }',
-                [$paginator('11', ['id' => '101'], 2), $paginator('22', ['id' => '102'], 2), $paginator('44', null, 0)],
-            ),
-            '@morphMany excludes reviews of a different type with the same ID' => $case(
-                'reviews(first: 1) { data { id } paginatorInfo { hasMorePages } }',
-                [$simple('11', '303', true), $simple('22', '302', false), $simple('44', null, false)],
-            ),
-            '@hasManyThrough counts replies across comments before paging' => $case(
-                'replies(first: 1, page: 3) { data { id } paginatorInfo { total } }',
-                [$paginator('11', ['id' => '201'], 3), $paginator('22', null, 1), $paginator('44', null, 0)],
-            ),
-            '@belongsToMany keeps separate captions for a link shared by two notes' => $case(
-                'bookmarks(first: 1) { data { id pivot { caption } } paginatorInfo { total } }',
-                [
-                    $paginator('11', ['id' => '42', 'pivot' => ['caption' => 'follow-up']], 2),
-                    $paginator('22', ['id' => '42', 'pivot' => ['caption' => 'reference']], 1),
-                    $paginator('44', null, 0),
-                ],
-            ),
-            '@morphToMany continues each connection after the first cursor' => $case(
-                'links(first: 1, after: "MQ==") { edges { cursor node { id } } pageInfo { total } }',
-                [
-                    ['id' => '11', 'page' => [
-                        'edges' => [['cursor' => 'Mg==', 'node' => ['id' => '41']]],
-                        'pageInfo' => ['total' => 2],
-                    ]],
-                    ['id' => '22', 'page' => ['edges' => [], 'pageInfo' => ['total' => 1]]],
-                    ['id' => '44', 'page' => ['edges' => [], 'pageInfo' => ['total' => 0]]],
-                ],
-            ),
-            '@morphedByMany excludes soft-deleted notes and other model types' => $case(
-                'notes(first: 1) { data { id } paginatorInfo { hasMorePages } }',
-                [$simple('41', '11', false), $simple('42', '22', true), $simple('43', null, false)],
-                'links',
-            ),
+        $case = static fn (string $root, string $selection, array $parents): array => [
+            'request' => ['query' => "{ $root { id page: $selection } }", 'variables' => []],
+            'data' => [$root => $parents],
         ];
+        // With first: 1 each page has at most one edge. The longest relation has three rows.
+        $pages = [
+            'first page' => [1, 'null', 'MQ=='],
+            'second page' => [2, '"MQ=="', 'Mg=='],
+            'past the end' => [4, '"Mw=="', null],
+        ];
+
+        $cases = [];
+        foreach ($relations as $directive => [$root, $field, $parents]) {
+            $fields = $directive === '@belongsToMany' ? 'id pivot { caption }' : 'id';
+            foreach ($pages as $label => [$page, $after, $cursor]) {
+                $paginator = $simple = $connection = [];
+                foreach ($parents as $id => $rows) {
+                    $row = $rows[$page - 1] ?? null;
+                    $data = $row === null ? [] : [$row];
+                    $total = count($rows);
+                    $info = ['count' => count($data), 'currentPage' => $page, 'hasMorePages' => $total > $page];
+                    $paginator[] = ['id' => (string) $id, 'page' => [
+                        'data' => $data, 'paginatorInfo' => $info + ['total' => $total],
+                    ]];
+                    $simple[] = ['id' => (string) $id, 'page' => ['data' => $data, 'paginatorInfo' => $info]];
+                    $connection[] = ['id' => (string) $id, 'page' => [
+                        'edges' => $row === null ? [] : [['cursor' => $cursor, 'node' => $row]],
+                        'pageInfo' => [
+                            'total' => $total, 'hasNextPage' => $total > $page, 'hasPreviousPage' => $page > 1,
+                            'startCursor' => $row === null ? null : $cursor,
+                            'endCursor' => $row === null ? null : $cursor,
+                        ],
+                    ]];
+                }
+
+                $args = "first: 1, page: $page";
+                $cases["$directive PAGINATOR $label"] = $case(
+                    $root,
+                    "{$field}Page($args) { data { $fields } paginatorInfo { count currentPage hasMorePages total } }",
+                    $paginator,
+                );
+                $cases["$directive SIMPLE $label"] = $case(
+                    $root,
+                    "{$field}Simple($args) { data { $fields } paginatorInfo { count currentPage hasMorePages } }",
+                    $simple,
+                );
+                $cases["$directive CONNECTION $label"] = $case(
+                    $root,
+                    "{$field}Connection(first: 1, after: $after) {
+                        edges { cursor node { $fields } }
+                        pageInfo { total hasNextPage hasPreviousPage startCursor endCursor }
+                    }",
+                    $connection,
+                );
+            }
+        }
+
+        $cases['@hasManyThrough counts replies across comments before paging'] = $case(
+            'notes',
+            'replyPage(first: 1, page: 3) { data { id } paginatorInfo { total hasMorePages } }',
+            [
+                ['id' => '11', 'page' => ['data' => [['id' => '201']], 'paginatorInfo' => ['total' => 3, 'hasMorePages' => false]]],
+                ['id' => '22', 'page' => ['data' => [], 'paginatorInfo' => ['total' => 1, 'hasMorePages' => false]]],
+                ['id' => '44', 'page' => ['data' => [], 'paginatorInfo' => ['total' => 0, 'hasMorePages' => false]]],
+            ],
+        );
+
+        return $cases;
     }
 }

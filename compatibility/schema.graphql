@@ -4,10 +4,20 @@ type Note {
     label: String
     comments: [Comment!]! @hasMany @orderBy(column: "id", direction: DESC)
     commentPage: [Comment!]! @hasMany(relation: "comments", type: PAGINATOR) @orderBy(column: "id", direction: DESC)
-    reviews: [Review!]! @morphMany(type: SIMPLE) @orderBy(column: "id", direction: DESC)
-    replies: [Reply!]! @hasManyThrough(through: "Comment", type: PAGINATOR) @orderBy(column: "position", direction: DESC)
-    bookmarks: [Link!]! @belongsToMany(type: PAGINATOR) @orderBy(column: "id", direction: DESC)
-    links: [Link!]! @morphToMany(type: CONNECTION) @orderBy(column: "id", direction: DESC)
+    commentSimple: [Comment!]! @hasMany(relation: "comments", type: SIMPLE) @orderBy(column: "id", direction: DESC)
+    commentConnection: [Comment!]! @hasMany(relation: "comments", type: CONNECTION) @orderBy(column: "id", direction: DESC)
+    reviewPage: [Review!]! @morphMany(relation: "reviews", type: PAGINATOR) @orderBy(column: "id", direction: DESC)
+    reviewSimple: [Review!]! @morphMany(relation: "reviews", type: SIMPLE) @orderBy(column: "id", direction: DESC)
+    reviewConnection: [Review!]! @morphMany(relation: "reviews", type: CONNECTION) @orderBy(column: "id", direction: DESC)
+    replyPage: [Reply!]! @hasManyThrough(relation: "replies", through: "Comment", type: PAGINATOR) @orderBy(column: "position", direction: DESC)
+    replySimple: [Reply!]! @hasManyThrough(relation: "replies", through: "Comment", type: SIMPLE) @orderBy(column: "position", direction: DESC)
+    replyConnection: [Reply!]! @hasManyThrough(relation: "replies", through: "Comment", type: CONNECTION) @orderBy(column: "position", direction: DESC)
+    bookmarkPage: [Link!]! @belongsToMany(relation: "bookmarks", type: PAGINATOR) @orderBy(column: "id", direction: DESC)
+    bookmarkSimple: [Link!]! @belongsToMany(relation: "bookmarks", type: SIMPLE) @orderBy(column: "id", direction: DESC)
+    bookmarkConnection: [Link!]! @belongsToMany(relation: "bookmarks", type: CONNECTION) @orderBy(column: "id", direction: DESC)
+    linkPage: [Link!]! @morphToMany(relation: "links", type: PAGINATOR) @orderBy(column: "id", direction: DESC)
+    linkSimple: [Link!]! @morphToMany(relation: "links", type: SIMPLE) @orderBy(column: "id", direction: DESC)
+    linkConnection: [Link!]! @morphToMany(relation: "links", type: CONNECTION) @orderBy(column: "id", direction: DESC)
 }
 
 type Comment {
@@ -25,7 +35,9 @@ type Reply {
 type Link {
     id: ID!
     pivot: Bookmark
-    notes: [Note!]! @morphedByMany(type: SIMPLE) @orderBy(column: "id", direction: DESC)
+    notePage: [Note!]! @morphedByMany(relation: "notes", type: PAGINATOR) @orderBy(column: "id", direction: DESC)
+    noteSimple: [Note!]! @morphedByMany(relation: "notes", type: SIMPLE) @orderBy(column: "id", direction: DESC)
+    noteConnection: [Note!]! @morphedByMany(relation: "notes", type: CONNECTION) @orderBy(column: "id", direction: DESC)
 }
 
 type Bookmark {
