@@ -37,6 +37,7 @@ Run `composer test -- --filter test_model_read` for the following groups.
   filters matching one or no notes. The connection cases also check cursors.
   With `first: 0`, paginators and connections keep the total and return
   `lastPage: 0`. A positive page size with no matches still gives `lastPage: 1`.
+  Zero-sized paginators also keep the requested page, even below page one.
 - [Paginated relations](tests/RelationPaginationCases.php) check the first page,
   second page and a page past the end for all six relation directives in
   `PAGINATOR`, `SIMPLE` and `CONNECTION` mode. Each query includes a parent

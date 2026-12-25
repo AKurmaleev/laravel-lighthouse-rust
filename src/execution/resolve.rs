@@ -1356,16 +1356,21 @@ fn paginate_rows(
     let first_item = (count > 0).then_some(offset + 1);
     let last_item = first_item.map(|first_item| first_item + count - 1);
     let last_page = if first == 0 { 0 } else { total.div_ceil(first).max(1) };
-    let has_more = match pagination.kind {
-        PaginationKind::Simple => simple_more,
-        _ => page < last_page,
+    let (current_page, has_more) = match (pagination.kind, first) {
+        (PaginationKind::Paginator | PaginationKind::Simple, 0) => {
+            // Lighthouse keeps the supplied page here. Only a negative page precedes page zero.
+            let requested = arg_i64(args, "page").unwrap_or(1);
+            (Json::from(requested), requested < 0)
+        }
+        (PaginationKind::Simple, _) => (Json::from(page), simple_more),
+        _ => (Json::from(page), page < last_page),
     };
 
     Ok(match pagination.kind {
         PaginationKind::Paginator => json!({
             "paginatorInfo": {
                 "count": count,
-                "currentPage": page,
+                "currentPage": current_page,
                 "firstItem": first_item,
                 "hasMorePages": has_more,
                 "lastItem": last_item,
@@ -1378,7 +1383,7 @@ fn paginate_rows(
         PaginationKind::Simple => json!({
             "paginatorInfo": {
                 "count": count,
-                "currentPage": page,
+                "currentPage": current_page,
                 "firstItem": first_item,
                 "lastItem": last_item,
                 "perPage": first,
@@ -1406,7 +1411,7 @@ fn paginate_rows(
                     "endCursor": last_item.map(encode_cursor),
                     "total": total,
                     "count": count,
-                    "currentPage": page,
+                    "currentPage": current_page,
                     "lastPage": last_page,
                 },
                 "edges": edges,

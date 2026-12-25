@@ -83,6 +83,14 @@ final class PaginationCases
                 'data' => [],
                 'paginatorInfo' => $zeroInfo + ['total' => 0],
             ]),
+            '@paginate keeps a negative page with first zero' => $case($paginator, ['first' => 0, 'page' => -2], [
+                'data' => [],
+                'paginatorInfo' => array_replace($zeroInfo, ['currentPage' => -2, 'hasMorePages' => true]) + ['total' => 3],
+            ]),
+            '@paginate normalizes a negative page with a positive page size' => $case($paginator, ['page' => -2], [
+                'data' => [['id' => '44'], ['id' => '22']],
+                'paginatorInfo' => $firstInfo + ['lastPage' => 2, 'total' => 3],
+            ]),
 
             'SIMPLE returns the first page' => $case($simple, ['page' => 1], [
                 'data' => [['id' => '44'], ['id' => '22']],

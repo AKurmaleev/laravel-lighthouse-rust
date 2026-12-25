@@ -184,7 +184,7 @@ final class RelationPaginationCases
             'reviewPage' => ['data' => [], 'paginatorInfo' => [
                 'total' => $total, 'count' => 0, 'hasMorePages' => false, 'lastPage' => 0,
             ]],
-            'reviewSimple' => ['data' => [], 'paginatorInfo' => ['count' => 0, 'hasMorePages' => false]],
+            'reviewSimple' => ['data' => [], 'paginatorInfo' => ['count' => 0, 'currentPage' => 0, 'hasMorePages' => false]],
             'reviewConnection' => ['edges' => [], 'pageInfo' => [
                 'total' => $total, 'count' => 0, 'hasNextPage' => false, 'startCursor' => null, 'endCursor' => null,
                 'lastPage' => 0,
@@ -195,7 +195,7 @@ final class RelationPaginationCases
                 { notes {
                     id
                     reviewPage(first: 0) { data { id } paginatorInfo { total count hasMorePages lastPage } }
-                    reviewSimple(first: 0) { data { id } paginatorInfo { count hasMorePages } }
+                    reviewSimple(first: 0, page: 0) { data { id } paginatorInfo { count currentPage hasMorePages } }
                     reviewConnection(first: 0) {
                         edges { cursor node { id } }
                         pageInfo { total count hasNextPage startCursor endCursor lastPage }
