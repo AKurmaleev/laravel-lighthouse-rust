@@ -3,13 +3,16 @@
 namespace Compatibility;
 
 use Illuminate\Support\Facades\DB;
+use Laravel\Scout\ScoutServiceProvider;
 use LogicException;
 use Nuwave\Lighthouse\GlobalId\GlobalIdServiceProvider;
 use Nuwave\Lighthouse\LighthouseServiceProvider;
 use Nuwave\Lighthouse\OrderBy\OrderByServiceProvider;
 use Nuwave\Lighthouse\Pagination\PaginationServiceProvider;
+use Nuwave\Lighthouse\Scout\ScoutServiceProvider as LighthouseScoutServiceProvider;
 use Nuwave\Lighthouse\SoftDeletes\SoftDeletesServiceProvider;
 use Nuwave\Lighthouse\Testing\MakesGraphQLRequests;
+use Nuwave\Lighthouse\WhereConditions\WhereConditionsServiceProvider;
 use Orchestra\Testbench\TestCase;
 use PHPUnit\Framework\Attributes\DataProviderExternal;
 use PHPUnit\Framework\Attributes\TestDox;
@@ -58,7 +61,10 @@ final class NoteCompatibilityTest extends TestCase
             GlobalIdServiceProvider::class,
             OrderByServiceProvider::class,
             PaginationServiceProvider::class,
+            ScoutServiceProvider::class,
+            LighthouseScoutServiceProvider::class,
             SoftDeletesServiceProvider::class,
+            WhereConditionsServiceProvider::class,
         ];
     }
 
@@ -67,6 +73,7 @@ final class NoteCompatibilityTest extends TestCase
         $app['config']->set([
             'database.default' => 'sqlite',
             'database.connections.sqlite' => ['driver' => 'sqlite', 'database' => ':memory:'],
+            'scout.driver' => 'database',
             'lighthouse.schema_path' => __DIR__.'/../schema.graphql',
             'lighthouse.schema_cache.enable' => false,
             'lighthouse.query_cache.enable' => false,
@@ -135,15 +142,20 @@ final class NoteCompatibilityTest extends TestCase
     /**
      * @param  array{query: string, variables: array}  $request
      * @param  list<array{id: string, label: ?string, comments?: list<array{id: string}>}>  $notes
+     * @param  list<array{id: string, label: ?string}>|null  $rustNotes
      */
     #[DataProviderExternal(FilterCases::class, 'all')]
     #[TestDox('$_dataName')]
-    public function test_filter(array $request, array $notes): void
-    {
+    public function test_filter(
+        array $request,
+        array $notes,
+        ?array $rustNotes = null,
+        ?string $phpError = null,
+    ): void {
         [$php, $rust] = $this->runCase($request);
 
-        NoteAssertions::assertFilter('PHP', $php, $notes);
-        NoteAssertions::assertFilter('Rust', $rust, $notes);
+        NoteAssertions::assertFilter('PHP', $php, $notes, $phpError);
+        NoteAssertions::assertFilter('Rust', $rust, $rustNotes ?? $notes);
     }
 
     /**

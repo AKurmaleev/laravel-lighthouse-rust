@@ -92,6 +92,16 @@ final class NoteAssertionsTest extends TestCase
         NoteAssertions::assertMutation('Rust', $result, ['22'], [22, 33, 55, 66]);
     }
 
+    public function test_rejects_changed_tags_after_a_mutation(): void
+    {
+        $result = $this->limitedDelete();
+        $result->after[0]->tags = '["changed"]';
+
+        $this->expectException(AssertionFailedError::class);
+        $this->expectExceptionMessage('changed tags');
+        NoteAssertions::assertMutation('Rust', $result, ['22'], [22, 33, 55, 66]);
+    }
+
     public function test_rejects_a_missing_label_when_null_is_expected(): void
     {
         $result = $this->withNotes([['id' => '11']]);
@@ -256,6 +266,7 @@ final class NoteAssertionsTest extends TestCase
                 'title' => "Note $id",
                 'label' => $label,
                 'deleted_at' => in_array($id, [33, 55, 66], true) ? '2026-01-01 12:00:00' : null,
+                'tags' => '[]',
             ];
         }
 

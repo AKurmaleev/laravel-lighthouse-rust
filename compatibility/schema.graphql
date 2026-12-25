@@ -78,6 +78,30 @@ type Query {
         @all
         @orderBy(column: "id", direction: ASC)
 
+    orderedNotes(orderBy: _ = [{ column: "id", order: DESC }] @orderBy): [Note!]
+        @all
+        @orderBy(column: "id", direction: ASC)
+
+    notesByDeletion(trashed: Trashed = WITH @trashed): [Note!]!
+        @all
+        @orderBy(column: "id", direction: ASC)
+
+    searchedNotes(term: String = "eleven" @search): [Note!]!
+        @all
+        @orderBy(column: "id", direction: ASC)
+
+    notesByTag(tag: String = "rust" @whereJsonContains(key: "tags")): [Note!]!
+        @all
+        @orderBy(column: "id", direction: ASC)
+
+    builtNotes(label: String = "blue" @builder(method: "Compatibility\\Note@scopeTagged")): [Note!]!
+        @all
+        @orderBy(column: "id", direction: ASC)
+
+    filteredNotes(where: _ = { column: "label", operator: EQ, value: "green" } @whereConditions): [Note!]!
+        @all
+        @orderBy(column: "id", direction: ASC)
+
     noteReport(label: String @eq): [Note!]! @field(resolver: "NoteReport")
 }
 

@@ -6,12 +6,19 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
+use Laravel\Scout\Searchable;
 
 final class Note extends Model
 {
+    use Searchable;
     use SoftDeletes;
 
     public $timestamps = false;
+
+    public function toSearchableArray(): array
+    {
+        return ['title' => $this->title];
+    }
 
     public function comments(): HasMany
     {

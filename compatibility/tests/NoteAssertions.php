@@ -22,11 +22,13 @@ final class NoteAssertions
         $before = self::assertInitialState($engine, $result->before);
         $after = self::assertRows("$engine after", $result->after);
         Assert::assertSame($deleted, array_keys($after), "$engine deleted IDs after the mutation");
-        Assert::assertSame(
-            array_column($result->before, 'title', 'id'),
-            array_column($result->after, 'title', 'id'),
-            "$engine changed a note title",
-        );
+        foreach (['title', 'tags'] as $column) {
+            Assert::assertSame(
+                array_column($result->before, $column, 'id'),
+                array_column($result->after, $column, 'id'),
+                "$engine changed $column during the mutation",
+            );
+        }
 
         // Compare existing timestamps exactly. The two apps set new ones independently.
         foreach ($before as $id => $timestamp) {
@@ -79,9 +81,9 @@ final class NoteAssertions
     }
 
     /** @param  list<array{id: string, label: ?string}>  $notes */
-    public static function assertFilter(string $engine, stdClass $result, array $notes): void
+    public static function assertFilter(string $engine, stdClass $result, array $notes, ?string $error = null): void
     {
-        self::assertRead($engine, $result, ['notes' => $notes]);
+        self::assertRead($engine, $result, ['notes' => $error === null ? $notes : null], $error);
     }
 
     /** @param  array<string, mixed>  $data */

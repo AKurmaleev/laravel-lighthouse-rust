@@ -8,6 +8,8 @@
         "ext-pdo_sqlite": "*"
     },
     "require-dev": {
+        "laravel/scout": "^10.0",
+        "mll-lab/graphql-php-scalars": "^6.4.1",
         "nuwave/lighthouse": "6.79.0",
         "orchestra/testbench": "^11.0",
         "phpunit/phpunit": "^12.5",
