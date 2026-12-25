@@ -4,6 +4,44 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project follows
 [Semantic Versioning](https://semver.org/) (0.x releases may change the API between minor versions).
 
+## [Unreleased]
+
+### Added
+
+- On SQLite, paginated `@morphMany`, `@belongsToMany`, `@hasManyThrough`, `@morphToMany` and `@morphedByMany`
+  fields can batch their pages and totals across parents, like `@hasMany`. A parent whose page cannot be batched
+  safely is loaded separately. When parents each have thousands of matching rows, a batched `PAGINATOR` or
+  `CONNECTION` page can be slower than the per-parent queries; `LIGHTHOUSE_BATCHLOAD_RELATIONS=false` turns
+  batching off.
+- `DataSource::select_partitioned_via` and `query::PartitionBatch` let a custom data source batch pivot and
+  through relations. The default implementation returns `Ok(None)`, which keeps the per-parent queries.
+- `ResolveInfo::enhance_builder` runs operators registered with `Lighthouse::where_operator` at non-relation
+  `@whereConditions` leaves. Such a field used to fail with an internal error. The callback may return scalar
+  comparisons and `All`/`Any` groups on model columns; `Not`, raw text and table-qualified columns are rejected.
+
+### Changed
+
+- A model `@aggregate(function: SUM)` with no matching rows returns `0`, as PHP Lighthouse does. An empty
+  relation sum still returns `null`.
+- With `first: 0`, a paginator or connection reports `lastPage: 0` and echoes the requested `currentPage`.
+- An omitted variable with no default no longer calls a `@builder` method with `null`; the builder is skipped,
+  as when the argument is left out. An explicit `null` still reaches the method.
+
+### Fixed
+
+- `@canFind` on a read now checks the policy for soft-deleted rows that the field's `@trashed` argument makes
+  visible. With `findOrFail: false`, such a row was returned without a policy check. With `findOrFail: true`, a
+  denied row now reports "This action is unauthorized." instead of "No query results for model".
+- An omitted variable now takes the schema default on `@orderBy`, `@trashed`, `@search`, `@whereJsonContains`,
+  `@builder`, `@whereConditions` and `@whereHasConditions` when the variable supplies the whole argument. A
+  `@trashed` default of `WITH` or `ONLY` therefore applies to such a read.
+
+### Thanks
+
+- [@paulfbusch](https://github.com/paulfbusch) for batching the remaining paginated relations ([#80](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/80)), the
+  schema defaults ([#79](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/79)), the empty sum ([#78](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/78)) and 61 more PHP Lighthouse comparisons ([#81](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/81)).
+- [@AKurmaleev](https://github.com/AKurmaleev) for registered operators in `enhance_builder` ([#77](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/77)).
+
 ## [0.14.0] - 2026-12-25
 
 ### Added
