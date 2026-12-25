@@ -585,18 +585,45 @@ async fn paginated_relations_do_not_resolve_missing_filter_columns_to_batch_alia
         type Query { users: [User!]! @all }
         type User {
             comments(fk: Int @eq): [Comment!]! @morphMany(type: PAGINATOR)
+            posts(
+                record: Int @eq(key: "__lighthouse_id")
+                parent: Int @eq(key: "__lighthouse_key")
+                position: Int @eq(key: "__LIGHTHOUSE_INDEX")
+            ): [Post!]! @hasMany(type: SIMPLE) @orderBy(column: "id")
             roles(target: Int @eq): [Role!]! @belongsToMany(type: PAGINATOR) @orderBy(column: "id")
         }
         type Comment { id: ID! }
+        type Post { id: ID! }
         type Role { id: ID! }
         "#,
     );
     let provider = LighthouseServiceProvider::new(lighthouse).model::<common::User>();
-    let (batched, unbatched) = pagination_apps(provider, async || add_users_through(12).await).await;
+    let (batched, unbatched) = pagination_apps(provider, async || {
+        add_users_through(12).await?;
+        db::default_connection()?
+            .query("CREATE INDEX posts_by_parent ON posts(user_id, id)")
+            .statement()
+            .await?;
+        Ok(())
+    })
+    .await;
+
+    // All three lookups must work until a missing filter column is supplied.
+    let valid = "{
+        users {
+            comments(first: 1) { data { id } }
+            posts(first: 1) { data { id } }
+            roles(first: 1) { data { id } }
+        }
+    }";
+    assert_same_page(&batched, &unbatched, valid).await;
 
     for query in [
         "{ users { comments(first: 1, fk: 1) { data { id } } } }",
         "{ users { roles(first: 1, target: 1) { data { id } } } }",
+        "{ users { posts(first: 1, record: 1) { data { id } } } }",
+        "{ users { posts(first: 1, parent: 1) { data { id } } } }",
+        "{ users { posts(first: 1, position: 1) { data { id } } } }",
     ] {
         for app in [&batched, &unbatched] {
             app.graphql(query)

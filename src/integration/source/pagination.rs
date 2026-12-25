@@ -339,6 +339,15 @@ async fn load(
     let tables = source.tables(&[&query]).await;
     normalize_keys(&tables, &query.table, &mut partition);
 
+    // A correlated lookup can resolve a missing column to an alias in the outer query.
+    // Check the original SQL before adding those aliases. Bound values are separate.
+    if plan == Plan::Seek && (!query.conditions.is_empty() || !query.orders.is_empty()) {
+        let sql = builder(&query, &tables, true).to_sql()?;
+        if sql.text().to_ascii_lowercase().contains("__lighthouse_") {
+            return Ok(None);
+        }
+    }
+
     // A batched statement can bind the filters twice, for the count and for the page. The separate
     // per-parent statements bind them once, so use those when the batch would exceed the limit.
     // The keys are bound as one value, so their contents don't change the number of bindings.
