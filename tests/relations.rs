@@ -567,6 +567,34 @@ async fn repeated_pivot_links_count_as_separate_memberships() {
 }
 
 #[laravel::test]
+async fn paginated_relations_do_not_resolve_missing_filter_columns_to_batch_aliases() {
+    let lighthouse = common::lighthouse().schema_sdl(
+        r#"
+        type Query { users: [User!]! @all }
+        type User {
+            comments(fk: Int @eq): [Comment!]! @morphMany(type: PAGINATOR)
+            roles(target: Int @eq): [Role!]! @belongsToMany(type: PAGINATOR) @orderBy(column: "id")
+        }
+        type Comment { id: ID! }
+        type Role { id: ID! }
+        "#,
+    );
+    let provider = LighthouseServiceProvider::new(lighthouse).model::<common::User>();
+    let (batched, unbatched) = pagination_apps(provider, async || add_users_through(12).await).await;
+
+    for query in [
+        "{ users { comments(first: 1, fk: 1) { data { id } } } }",
+        "{ users { roles(first: 1, target: 1) { data { id } } } }",
+    ] {
+        for app in [&batched, &unbatched] {
+            app.graphql(query)
+                .await
+                .assert_graphql_error_message("Internal server error");
+        }
+    }
+}
+
+#[laravel::test]
 async fn wide_belongs_to_many_pages_fall_back_when_combined_columns_exceed_sqlite_limit() {
     let lighthouse = common::lighthouse().schema_sdl(
         r#"

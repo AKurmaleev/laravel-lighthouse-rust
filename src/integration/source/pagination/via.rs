@@ -5,7 +5,7 @@ use ::laravel::db::{self, Builder, col};
 use serde_json::Value as Json;
 
 use super::super::{LaravelSource, Tables, builder, decode_column};
-use super::{MAX_BINDINGS, normalize_keys, rowid_table, simple_column};
+use super::{MAX_BINDINGS, filtered_rows, normalize_keys, rowid_table, simple_column};
 use crate::datasource::Row;
 use crate::query::{HasPivot, Partition, PartitionPage, QuerySpec};
 
@@ -104,15 +104,14 @@ fn memberships(
     layout: &Layout,
 ) -> Builder {
     let parents = db::table(db::raw!("json_each({keys})")).select([db::raw!("+value")]);
-    let links = builder(&pivot.query, tables, false)
-        .filter(col(&partition.column).is_in(parents))
-        .select((
-            col("_rowid_").alias("rid"),
-            col(&partition.column).alias("fk"),
-            col(&pivot.related_pivot_key).alias("target"),
-        ));
-    let mut related =
-        builder(query, tables, false).select((col("_rowid_").alias("rid"), col(&pivot.related_key).alias("target")));
+    let links = builder(&pivot.query, tables, false).filter(col(&partition.column).is_in(parents));
+    let links = filtered_rows(links).select((
+        col("_rowid_").alias("rid"),
+        col(&partition.column).alias("fk"),
+        col(&pivot.related_pivot_key).alias("target"),
+    ));
+    let mut related = filtered_rows(builder(query, tables, false))
+        .select((col("_rowid_").alias("rid"), col(&pivot.related_key).alias("target")));
     for (index, order) in query.orders.iter().enumerate() {
         related = related.add_select([col(&order.column).alias(format!("s{index}"))]);
     }

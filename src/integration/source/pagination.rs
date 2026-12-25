@@ -153,12 +153,19 @@ fn indexed(query: &QuerySpec, tables: &Tables, partition: &Partition, keys: &str
     pages.add_select([db::expr(ids).alias("ids")])
 }
 
+// SQLite lets WHERE refer to SELECT aliases. Filter in a separate scope so
+// a missing column cannot silently resolve to a batch alias such as fk or rid.
+fn filtered_rows(query: Builder) -> Builder {
+    let rows = query.select(("*", col("_rowid_").alias("_rowid_")));
+    db::table(db::sub(rows, "filtered"))
+}
+
 // A lookup per parent would repeatedly scan an unindexed table. Group compact rowids
 // instead, and load model columns only for the requested slice.
 fn grouped(query: &QuerySpec, tables: &Tables, partition: &Partition, keys: &str) -> Builder {
     let foreign = &partition.column;
     let values = db::table(db::raw!("json_each({keys})")).select([db::raw!("+value")]);
-    let input = builder(query, tables, false).filter(col(foreign).is_in(values));
+    let input = filtered_rows(builder(query, tables, false).filter(col(foreign).is_in(values)));
     let total = db::raw!("count(*)");
     let groups = if partition.limit > 0 && query.orders.is_empty() && !query.conditions.is_empty() {
         // A filter can change scan order even without an ORDER BY. Record it before grouping.
