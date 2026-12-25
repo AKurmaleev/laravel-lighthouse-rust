@@ -397,3 +397,81 @@ async fn request_injection_values_are_shared_only_within_one_authenticated_http_
         assert!(body[1].get("errors").is_none(), "{body}");
     }
 }
+
+#[laravel::test]
+async fn can_find_checks_the_soft_deleted_rows_that_a_read_can_return() {
+    use laravel_lighthouse::LighthouseServiceProvider;
+
+    let schema = common::lighthouse().schema_sdl(
+        r#"
+        type Query {
+            denied(id: ID @whereKey, mode: Trashed = ONLY @trashed): Post
+                @find @canFind(ability: "deny", find: "id", findOrFail: false)
+            allowed(id: ID @whereKey, mode: Trashed = ONLY @trashed): Post
+                @find @canFind(ability: "allow", find: "id", findOrFail: false)
+            strict(id: ID @whereKey, mode: Trashed = ONLY @trashed): Post
+                @find @canFind(ability: "deny", find: "id")
+            active(id: ID @whereKey): Post @find @canFind(ability: "allow", find: "id", findOrFail: false)
+            activeStrict(id: ID @whereKey): Post @find @canFind(ability: "allow", find: "id")
+        }
+        type Post { id: ID! }
+        "#,
+    );
+    let provider = LighthouseServiceProvider::new(schema)
+        .auth::<common::User>()
+        .model::<common::Post>()
+        .policy::<common::User, common::Post>("deny", |_, _| false)
+        .policy::<common::User, common::Post>("allow", |_, post| post.is_some());
+    let app = common::app_from(common::configure_with(provider)).await;
+    app.scope(async || {
+        laravel::db::default_connection()?
+            .query("UPDATE posts SET deleted_at = '2026-03-01 00:00:00' WHERE id = 2")
+            .statement()
+            .await?;
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+    .unwrap();
+
+    let unauthorized = "This action is unauthorized.";
+    for field in ["denied", "strict", "allowed"] {
+        for (case, query) in [
+            ("absent argument", format!("{{ post: {field}(id: 2) {{ id }} }}")),
+            (
+                "omitted variable",
+                format!("query ($mode: Trashed) {{ post: {field}(id: 2, mode: $mode) {{ id }} }}"),
+            ),
+            (
+                "explicit ONLY",
+                format!("{{ post: {field}(id: 2, mode: ONLY) {{ id }} }}"),
+            ),
+        ] {
+            let result = app.graphql(&query).await.json();
+            if field == "allowed" {
+                assert_eq!(result, json!({ "data": { "post": { "id": "2" } } }), "{field}, {case}");
+            } else {
+                assert_eq!(result["data"]["post"], Value::Null, "{field}, {case}: {result}");
+                assert_eq!(
+                    result["errors"][0]["message"], unauthorized,
+                    "{field}, {case}: {result}"
+                );
+            }
+        }
+    }
+
+    // The policy still applies to a row that is not deleted.
+    app.graphql("{ denied(id: 1, mode: WITH) { id } }")
+        .await
+        .assert_json_path("data.denied", Value::Null)
+        .assert_graphql_error_message(unauthorized);
+
+    // Without @trashed, neither the policy lookup nor the read sees the deleted row.
+    app.graphql("{ active(id: 2) { id } }")
+        .await
+        .assert_graphql_ok()
+        .assert_json_path("data.active", Value::Null);
+    app.graphql("{ activeStrict(id: 2) { id } }")
+        .await
+        .assert_json_path("data.activeStrict", Value::Null)
+        .assert_graphql_error_message("No query results for model [Post] 2");
+}

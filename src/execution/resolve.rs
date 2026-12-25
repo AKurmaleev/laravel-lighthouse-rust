@@ -1495,6 +1495,12 @@ async fn authorize(
                 &builder.without_scopes,
             );
             mutation_visibility(plan, builder, &mut spec);
+        } else if !plan.is_mutation()
+            && model.table == plan.model.table
+            && let Some(trashed) = builder.trashed
+        {
+            // Authorization must see the soft-deleted rows that the read can return.
+            spec.trashed = trashed;
         }
         let rows = context.source().select(spec).await?;
         if can.bool("findOrFail").unwrap_or(true)
