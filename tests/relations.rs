@@ -9,7 +9,53 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use laravel::db;
 use laravel::testing::prelude::*;
-use laravel_lighthouse::{AssertsGraphQL, MakesGraphQLRequests};
+use laravel_lighthouse::{AssertsGraphQL, LighthouseServiceProvider, MakesGraphQLRequests};
+
+async fn pagination_apps(
+    provider: LighthouseServiceProvider,
+    seed: impl AsyncFn() -> laravel::Result<()>,
+) -> (Application, Application) {
+    let make_app = |batching| {
+        common::app_from(common::configure_with(provider.clone()).with_env("LIGHTHOUSE_BATCHLOAD_RELATIONS", batching))
+    };
+    let batched = make_app("true").await;
+    let unbatched = make_app("false").await;
+    for app in [&batched, &unbatched] {
+        app.scope(&seed).await.unwrap();
+    }
+    (batched, unbatched)
+}
+
+async fn assert_same_page(
+    batched: &Application,
+    unbatched: &Application,
+    query: &str,
+) -> laravel::testing::TestResponse {
+    let expected = unbatched.graphql(query).await;
+    let actual = batched.graphql(query).await;
+    assert_eq!(actual.assert_graphql_ok().json(), expected.assert_graphql_ok().json());
+    actual
+}
+
+async fn count_query_reads(app: &Application, query: &str) -> usize {
+    app.graphql(query).await.assert_graphql_ok();
+    let reads = count_reads(app).await;
+    app.graphql(query).await.assert_graphql_ok();
+    reads.swap(0, Ordering::Relaxed)
+}
+
+async fn assert_batch_reads_at_most(batched: &Application, unbatched: &Application, query: &str, budget: usize) {
+    let batched_reads = count_query_reads(batched, query).await;
+    let unbatched_reads = count_query_reads(unbatched, query).await;
+    assert!(
+        batched_reads <= budget,
+        "expected a parent-independent read budget of {budget}, got {batched_reads} batched reads"
+    );
+    assert!(
+        batched_reads < unbatched_reads,
+        "expected relation batching to reduce reads ({batched_reads} batched, {unbatched_reads} unbatched)"
+    );
+}
 
 async fn count_reads(app: &Application) -> Arc<AtomicUsize> {
     let reads = Arc::new(AtomicUsize::new(0));
@@ -557,6 +603,8 @@ async fn explicit_morph_many_paginator_keeps_parent_and_type_scope() {
         type Query {
             post(id: ID! @eq): Post @find
             user(id: ID! @eq): User @find
+            posts: [Post!]! @all @orderBy(column: "id")
+            users: [User!]! @all @orderBy(column: "id")
         }
         type Post {
             id: ID!
@@ -569,13 +617,10 @@ async fn explicit_morph_many_paginator_keeps_parent_and_type_scope() {
         type Comment { id: ID! }
         "#,
     );
-    let app = common::app_from(common::configure_with(
-        laravel_lighthouse::LighthouseServiceProvider::new(lighthouse)
-            .model::<common::Post>()
-            .model::<common::User>(),
-    ))
-    .await;
-    app.scope(async || {
+    let provider = LighthouseServiceProvider::new(lighthouse)
+        .model::<common::Post>()
+        .model::<common::User>();
+    let (app, unbatched) = pagination_apps(provider, async || {
         db::table("comments")
             .insert([
                 laravel::db::values! { id: 3, body: "Second", commentable_id: 1, commentable_type: "post" },
@@ -584,17 +629,21 @@ async fn explicit_morph_many_paginator_keeps_parent_and_type_scope() {
                 laravel::db::values! { id: 6, body: "Other parent", commentable_id: 3, commentable_type: "post" },
             ])
             .await?;
-        Ok::<_, laravel::Error>(())
+        db::default_connection()?
+            .query("CREATE INDEX comments_by_parent ON comments(commentable_id, id)")
+            .statement()
+            .await?;
+        Ok(())
     })
-    .await
-    .expect("the morph pagination fixtures should be inserted");
+    .await;
 
-    app.graphql(
+    assert_same_page(
+        &app,
+        &unbatched,
         "{ post(id: 1) { remarks(first: 1, page: 2) { data { id } paginatorInfo { total currentPage lastPage } } }
            user(id: 1) { remarks(first: 1) { data { id } paginatorInfo { total currentPage lastPage } } } }",
     )
     .await
-    .assert_graphql_ok()
     .assert_json_path(
         "data",
         json!({
@@ -602,6 +651,36 @@ async fn explicit_morph_many_paginator_keeps_parent_and_type_scope() {
             "user": { "remarks": { "data": [{ "id": "5" }], "paginatorInfo": { "total": 1, "currentPage": 1, "lastPage": 1 } } }
         }),
     );
+
+    let query = r#"{
+        posts {
+            id
+            remarks(first: 1) { data { id } paginatorInfo { total } }
+            past: remarks(first: 1, page: 9) { data { id } paginatorInfo { total } }
+        }
+        users { id remarks(first: 1) { data { id } paginatorInfo { total } } }
+    }"#;
+    assert_same_page(&app, &unbatched, query)
+        .await
+        .assert_json_path("data.posts.0.remarks.data", json!([{ "id": "4" }]))
+        .assert_json_path("data.posts.0.remarks.paginatorInfo.total", 3)
+        .assert_json_path("data.posts.0.past.data", json!([]))
+        .assert_json_path("data.posts.1.remarks.paginatorInfo.total", 0)
+        .assert_json_path("data.posts.2.remarks.data", json!([{ "id": "6" }]))
+        .assert_json_path("data.users.0.remarks.data", json!([{ "id": "5" }]))
+        .assert_json_path("data.users.1.remarks.data", json!([{ "id": "2" }]))
+        .assert_json_path("data.users.2.remarks.paginatorInfo.total", 0);
+
+    assert_batch_reads_at_most(
+        &app,
+        &unbatched,
+        r#"{
+            posts { remarks(first: 1) { data { id } } }
+            users { remarks(first: 1) { data { id } } }
+        }"#,
+        8,
+    )
+    .await;
 }
 
 #[laravel::test]
@@ -696,7 +775,7 @@ async fn morph_many_paginator_defaults_and_limits_follow_directive_then_config()
 async fn morph_many_simple_and_connection_pagination_keep_parent_and_type_scope() {
     let lighthouse = common::lighthouse().schema_sdl(
         r#"
-        type Query { post(id: ID! @eq): Post @find }
+        type Query { post(id: ID! @eq): Post @find posts: [Post!]! @all @orderBy(column: "id") }
         type Post {
             id: ID!
             simple: [Comment!]! @morphMany(type: SIMPLE, morphName: "commentable") @orderBy(column: "id", direction: DESC)
@@ -705,11 +784,8 @@ async fn morph_many_simple_and_connection_pagination_keep_parent_and_type_scope(
         type Comment { id: ID! }
         "#,
     );
-    let app = common::app_from(common::configure_with(
-        laravel_lighthouse::LighthouseServiceProvider::new(lighthouse).model::<common::Post>(),
-    ))
-    .await;
-    app.scope(async || {
+    let provider = LighthouseServiceProvider::new(lighthouse).model::<common::Post>();
+    let (app, unbatched) = pagination_apps(provider, async || {
         db::table("comments")
             .insert([
                 laravel::db::values! { id: 3, body: "Second", commentable_id: 1, commentable_type: "post" },
@@ -718,19 +794,23 @@ async fn morph_many_simple_and_connection_pagination_keep_parent_and_type_scope(
                 laravel::db::values! { id: 6, body: "Other parent", commentable_id: 3, commentable_type: "post" },
             ])
             .await?;
-        Ok::<_, laravel::Error>(())
+        db::default_connection()?
+            .query("CREATE INDEX comments_by_parent ON comments(commentable_id, id)")
+            .statement()
+            .await?;
+        Ok(())
     })
-    .await
-    .expect("the morph pagination fixtures should be inserted");
+    .await;
 
-    app.graphql(
+    assert_same_page(
+        &app,
+        &unbatched,
         "{ post(id: 1) {
             simple(first: 2, page: 2) { data { id } paginatorInfo { currentPage hasMorePages } }
             connection(first: 2) { edges { node { id } } pageInfo { total hasNextPage } }
         } }",
     )
     .await
-    .assert_graphql_ok()
     .assert_json_path(
         "data.post",
         json!({
@@ -741,6 +821,24 @@ async fn morph_many_simple_and_connection_pagination_keep_parent_and_type_scope(
             }
         }),
     );
+
+    let query = r#"{
+        posts {
+            id
+            simple(first: 1) { data { id } paginatorInfo { hasMorePages } }
+            connection(first: 1) { edges { node { id } } pageInfo { total hasNextPage } }
+        }
+    }"#;
+    assert_same_page(&app, &unbatched, query)
+        .await
+        .assert_json_path("data.posts.0.simple.data", json!([{ "id": "4" }]))
+        .assert_json_path("data.posts.0.connection.pageInfo.total", 3)
+        .assert_json_path("data.posts.1.simple.data", json!([]))
+        .assert_json_path("data.posts.1.connection.pageInfo.total", 0)
+        .assert_json_path("data.posts.2.simple.data", json!([{ "id": "6" }]))
+        .assert_json_path("data.posts.2.connection.pageInfo.total", 1);
+
+    assert_batch_reads_at_most(&app, &unbatched, query, 8).await;
 }
 
 #[laravel::test]
