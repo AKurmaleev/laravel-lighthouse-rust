@@ -186,21 +186,21 @@ pub(super) async fn load(
     let keep = if partition.limit == 0 {
         col("page.position").eq(1)
     } else if partition.include_total {
-        visible | (col("page.total").le(offset) & col("page.position").eq(1))
+        visible.clone() | (col("page.total").le(offset) & col("page.position").eq(1))
     } else {
-        visible | (col("page.exact").eq(0) & col("page.position").eq(1))
+        visible.clone() | (col("page.exact").eq(0) & col("page.position").eq(1))
     };
-    // Rank narrow records first. Load both full rows only for the requested slice.
+    // Keep placeholder rows for totals, without loading their model or link payloads.
     let keys = keys.as_str();
     let page = db::table(db::raw!("json_each({keys}) as parents"))
         .join(db::sub(members, "page"), col("page.fk").eq(db::raw!("+parents.value")))
         .left_join(
             format!("{} as model", query.table).as_str(),
-            col("model._rowid_").eq(col("page.record")),
+            col("model._rowid_").eq(col("page.record")) & visible.clone(),
         )
-        .join(
+        .left_join(
             format!("{} as links", pivot.query.table).as_str(),
-            col("links._rowid_").eq(col("page.link")),
+            col("links._rowid_").eq(col("page.link")) & visible,
         )
         .filter(keep)
         .select((

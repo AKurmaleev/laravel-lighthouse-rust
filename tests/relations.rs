@@ -682,14 +682,19 @@ async fn paginated_pivots_keep_the_loaders_key_matching_and_index_order() {
     let query = "{
         users {
             byId(first: 1) { data { id pivot { role_id } } paginatorInfo { total } }
+            countOnly: byId(first: 0) { data { id } paginatorInfo { total } }
             past: byId(first: 1, page: 9) { data { id } paginatorInfo { total } }
         }
     }";
     assert_same_page(&app, &unbatched, query)
         .await
         .assert_json_path("data.users.0.byId.data.0.pivot.role_id", "1")
+        .assert_json_path(
+            "data.users.0.countOnly",
+            json!({"data": [], "paginatorInfo": {"total": 2}}),
+        )
         .assert_json_path("data.users.0.past.paginatorInfo.total", 2);
-    assert_batch_reads_at_most(&app, &unbatched, query, 6).await;
+    assert_batch_reads_at_most(&app, &unbatched, query, 8).await;
 
     // SQLite can coerce '001' to 1, or miss a blob that the loader decodes as a key.
     // The per-parent loader also looks up link attributes by their exact column names.
