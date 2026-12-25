@@ -66,9 +66,11 @@ CREATE TABLE linkables (
     linkable_type TEXT NOT NULL,
     link_id INTEGER NOT NULL REFERENCES links(id)
 );
+
+-- Note 22 shares link 41 here, but bookmarks link 42 through link_note.
 INSERT INTO linkables VALUES
     (11, 'note', 41),
     (11, 'note', 42),
-    (22, 'note', 42),
+    (22, 'note', 41),
     (33, 'note', 43),
     (11, 'comment', 43);

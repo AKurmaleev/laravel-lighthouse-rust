@@ -39,12 +39,12 @@ final class RelationPaginationCases
             ]],
             '@morphToMany' => ['notes', 'link', [
                 11 => [['id' => '42'], ['id' => '41']],
-                22 => [['id' => '42']],
+                22 => [['id' => '41']],
                 44 => [],
             ]],
             '@morphedByMany' => ['links', 'note', [
-                41 => [['id' => '11']],
-                42 => [['id' => '22'], ['id' => '11']],
+                41 => [['id' => '22'], ['id' => '11']],
+                42 => [['id' => '11']],
                 43 => [],
             ]],
         ];
@@ -202,15 +202,15 @@ final class RelationPaginationCases
             'data' => ['notes' => [$zero('11', 2), $zero('22', 1), $zero('44', 0)]],
         ];
 
-        $shared = ['id' => '42', 'notePage' => ['data' => [['id' => '11']], 'paginatorInfo' => ['total' => 2]]];
-        $single = ['id' => '41', 'notePage' => ['data' => [], 'paginatorInfo' => ['total' => 1]]];
+        $shared = ['id' => '41', 'notePage' => ['data' => [['id' => '11']], 'paginatorInfo' => ['total' => 2]]];
+        $single = ['id' => '42', 'notePage' => ['data' => [], 'paginatorInfo' => ['total' => 1]]];
         $cases['@morphToMany paginates the inverse @morphedByMany relation on a shared link'] = $case(
             'notes',
             'linkSimple(first: 2) {
                 data { id notePage(first: 1, page: 2) { data { id } paginatorInfo { total } } }
             }',
             [
-                ['id' => '11', 'page' => ['data' => [$shared, $single]]],
+                ['id' => '11', 'page' => ['data' => [$single, $shared]]],
                 ['id' => '22', 'page' => ['data' => [$shared]]],
                 ['id' => '44', 'page' => ['data' => []]],
             ],
