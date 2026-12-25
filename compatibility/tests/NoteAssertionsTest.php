@@ -121,14 +121,14 @@ final class NoteAssertionsTest extends TestCase
         NoteAssertions::assertFilter('Rust', $result, []);
     }
 
-    public function test_read_rejects_zero_when_sum_is_null(): void
+    public function test_read_rejects_null_when_sum_is_zero(): void
     {
         $result = $this->withNotes([]);
-        $result->body->data = (object) ['sumNoteIds' => 0];
+        $result->body->data = (object) ['sumNoteIds' => null];
 
         $this->expectException(AssertionFailedError::class);
         $this->expectExceptionMessage('GraphQL response');
-        NoteAssertions::assertRead('Rust', $result, ['sumNoteIds' => null]);
+        NoteAssertions::assertRead('Rust', $result, ['sumNoteIds' => 0]);
     }
 
     public function test_read_rejects_an_incorrect_find_error_path(): void

@@ -8,7 +8,6 @@ final class ModelReadCases
      * @return array<string, array{
      *     request: array{query: string, variables: array},
      *     data: array<string, mixed>,
-     *     rustData?: array<string, mixed>,
      *     error?: string
      * }>
      */
@@ -44,12 +43,12 @@ final class ModelReadCases
             '@count returns one for a single match' => $case($count, $one, ['countNotes' => 1]),
             '@count includes both matches' => $case($count, $two, ['countNotes' => 2]),
 
-            '@aggregate SUM with only deleted matches (PHP 0, Rust null)' => $case(
+            '@aggregate SUM with only deleted matches returns zero' => $case(
                 $sum, $deleted, ['sumNoteIds' => 0],
-            ) + ['rustData' => ['sumNoteIds' => null]],
-            '@aggregate SUM with no matching title (PHP 0, Rust null)' => $case(
+            ),
+            '@aggregate SUM with no matching title returns zero' => $case(
                 '{ sumNoteIds(pattern: "Absent title") }', [], ['sumNoteIds' => 0],
-            ) + ['rustData' => ['sumNoteIds' => null]],
+            ),
             '@aggregate SUM returns the only matching ID' => $case($sum, $one, ['sumNoteIds' => 22]),
             '@aggregate SUM adds both matching IDs' => $case($sum, $two, ['sumNoteIds' => 33]),
             '@aggregate SUM includes all active notes without a filter' => $case(

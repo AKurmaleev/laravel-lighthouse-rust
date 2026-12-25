@@ -40,7 +40,7 @@ type Query {
     builtPosts(minVotes: Int): [Post!]! @all(builder: "MinVotes")
     trimmed(title: String @trim @eq): Post @first
     postCount: Int! @count(model: "Post")
-    voteSum: Int @aggregate(model: "Post", column: "votes", function: SUM)
+    voteSum(user_id: ID @eq): Int @aggregate(model: "Post", column: "votes", function: SUM)
     draftCount: Int! @count(model: "Post") @eq(key: "status", value: "draft")
 
     me: User @auth

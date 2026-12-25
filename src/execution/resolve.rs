@@ -1188,10 +1188,11 @@ async fn aggregate(
             .source()
             .aggregate(spec, function, column.to_owned(), None)
             .await?;
-        return Ok(normalize_aggregate(
-            function,
-            results.into_iter().next().map(|(_, value)| value),
-        ));
+        let value = results.into_iter().next().map(|(_, value)| value);
+        return Ok(match (function, value) {
+            (Aggregate::Sum, None | Some(Json::Null)) => Json::from(0),
+            (function, value) => normalize_aggregate(function, value),
+        });
     };
 
     let Some(value) = parent_value(root, relation) else {

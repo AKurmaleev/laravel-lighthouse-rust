@@ -1559,6 +1559,17 @@ async fn trim_count_aggregate_and_field_level_eq() {
 }
 
 #[laravel::test]
+async fn empty_model_sum_returns_zero_and_empty_relation_sum_stays_null() {
+    let app = common::app().await;
+
+    // Both sums refer to the same user, who has no posts.
+    app.graphql("{ voteSum(user_id: 3) user(id: 3) { totalVotes } }")
+        .await
+        .assert_graphql_ok()
+        .assert_json_path("data", json!({ "voteSum": 0, "user": { "totalVotes": null } }));
+}
+
+#[laravel::test]
 async fn custom_resolvers_and_hidden_fields() {
     let app = common::app().await;
 

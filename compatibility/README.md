@@ -31,7 +31,7 @@ Run `composer test -- --filter test_model_read` for the following two groups.
   `@aggregate` with zero, one and two matches. With two matches, `@find` returns
   `null` and an error while `@first` returns the note with the higher ID.
   When no rows match or only soft-deleted notes match, the model's `SUM`
-  returns `0` in PHP and `null` in Rust.
+  returns `0` in both PHP and Rust.
 - [Pagination](tests/PaginationCases.php) checks descending IDs and page metadata
   for `PAGINATOR`, `SIMPLE` and `CONNECTION` on the first and next pages and with
   filters matching one or no notes. The connection cases also check cursors.
@@ -68,7 +68,7 @@ Run `composer test -- --filter 'by title'` to compare these cases.
 
 Give each case a unique name across all providers. Specify the request and the
 expected `notes` for a filter or `data` for a model read. Use `error` for an
-expected GraphQL error and `rustData` for a known response difference.
+expected GraphQL error.
 For a mutation, list the ordered response IDs as strings. Use `deleted`
 for all IDs that should be soft-deleted afterwards,
 including previously deleted rows, or `removed` for IDs physically removed by
