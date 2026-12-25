@@ -407,6 +407,7 @@ async fn key_mutations() -> Application {
                 where: _ @whereConditions(columns: ["id"]), patch: Patch @update(relation: "user"), related: Related @spread
             ): [Post!] @delete @orderBy(column: "id")
             archiveDrafts(ids: [ID!] @whereKey): [Post!]! @delete @where(key: "status", value: "draft")
+            archiveWithTrashedDefault(ids: [ID!] @whereKey, trashed: Trashed = ONLY @trashed): [Post!]! @delete
             validated(filters: [[Selection!]!]!): [Post!] @delete
             limited(window: Window!): [Post!] @delete @orderBy(column: "votes", direction: DESC) @canQuery(ability: "first")
             published(ids: [ID!]! @whereKey, options: Options @spread): [Post!] @delete @canFind(ability: "published", find: "ids")
@@ -491,6 +492,30 @@ async fn where_key_distinguishes_empty_and_omitted_selections_on_writes() {
         .await
         .assert_graphql_ok()
         .assert_json_path("data.posts", json!([{"id":"1"}, {"id":"3"}, {"id":"4"}]));
+}
+
+#[laravel::test]
+async fn where_key_delete_does_not_apply_trashed_default_to_missing_variable() {
+    let app = key_mutations().await;
+    let response = app
+        .graphql_with(
+            r#"mutation ($trashed: Trashed) {
+                archived: archive(ids: [2]) { id }
+                guarded: archiveWithTrashedDefault(ids: [1, 2], trashed: $trashed) { id }
+            }"#,
+            json!({}),
+        )
+        .await;
+    response.assert_graphql_ok().assert_json_path(
+        "data",
+        json!({ "archived": [{ "id": "2" }], "guarded": [{ "id": "1" }] }),
+    );
+
+    app.graphql("{ posts { id } }")
+        .await
+        .assert_graphql_ok()
+        .assert_json_path("data.posts", json!([{ "id": "3" }, { "id": "4" }]));
+    app.assert_database_count("posts", 4).await;
 }
 
 #[laravel::test]

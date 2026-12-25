@@ -211,9 +211,9 @@ final class FilterCases
             '@orderBy uses the schema default without an argument' => $case(
                 '{ notes: orderedNotes { id label } }', [], [$green, $blue, $unlabeled],
             ),
-            '@orderBy with an omitted variable sorts by descending ID in PHP and ascending ID in Rust' => $case(
+            '@orderBy uses the schema default with an omitted variable' => $case(
                 $orderedNotes, [], [$green, $blue, $unlabeled],
-            ) + ['rustNotes' => $all],
+            ),
             '@orderBy with explicit null errors in PHP and keeps the fixed order in Rust' => $case(
                 $orderedNotes, ['order' => null], $all,
             ) + ['phpError' => 'Internal server error'],
@@ -224,18 +224,14 @@ final class FilterCases
             '@trashed uses the schema default without an argument' => $case(
                 '{ notes: notesByDeletion { id label } }', [], $withTrashed,
             ),
-            '@trashed with an omitted variable includes deleted notes in PHP and returns active notes in Rust' => $case(
-                $notesByDeletion, [], $withTrashed,
-            ) + ['rustNotes' => $all],
+            '@trashed uses the schema default with an omitted variable' => $case($notesByDeletion, [], $withTrashed),
             '@trashed with explicit null returns active notes' => $case($notesByDeletion, ['trashed' => null], $all),
             '@trashed returns only deleted notes when given ONLY' => $case($notesByDeletion, ['trashed' => 'ONLY'], $onlyTrashed),
 
             '@search uses the schema default without an argument' => $case(
                 '{ notes: searchedNotes { id label } }', [], [$unlabeled],
             ),
-            '@search with an omitted variable searches for eleven in PHP and returns active notes in Rust' => $case(
-                $searchedNotes, [], [$unlabeled],
-            ) + ['rustNotes' => $all],
+            '@search uses the schema default with an omitted variable' => $case($searchedNotes, [], [$unlabeled]),
             '@search with explicit null skips the search' => $case($searchedNotes, ['term' => null], $all),
             '@search overrides the schema default with the given term' => $case(
                 $searchedNotes, ['term' => 'forty'], [$green],
@@ -244,9 +240,9 @@ final class FilterCases
             '@whereJsonContains uses the schema default without an argument' => $case(
                 '{ notes: notesByTag { id label } }', [], [$unlabeled],
             ),
-            '@whereJsonContains with an omitted variable filters by tag in PHP and returns active notes in Rust' => $case(
+            '@whereJsonContains uses the schema default with an omitted variable' => $case(
                 $notesByTag, [], [$unlabeled],
-            ) + ['rustNotes' => $all],
+            ),
             '@whereJsonContains with explicit null matches no notes in PHP and all active notes in Rust' => $case(
                 $notesByTag, ['tag' => null], [],
             ) + ['rustNotes' => $all],
@@ -257,18 +253,14 @@ final class FilterCases
             '@builder receives the schema default without an argument' => $case(
                 '{ notes: builtNotes { id label } }', [], [$blue],
             ),
-            '@builder with an omitted variable receives blue in PHP and null in Rust' => $case(
-                $builtNotes, [], [$blue],
-            ) + ['rustNotes' => [$unlabeled]],
+            '@builder receives the schema default with an omitted variable' => $case($builtNotes, [], [$blue]),
             '@builder receives explicit null' => $case($builtNotes, ['label' => null], [$unlabeled]),
             '@builder receives the supplied label' => $case($builtNotes, ['label' => 'green'], [$green]),
 
             '@whereConditions uses the schema default without an argument' => $case(
                 '{ notes: filteredNotes { id label } }', [], [$green],
             ),
-            '@whereConditions with an omitted variable filters by label in PHP and returns active notes in Rust' => $case(
-                $filteredNotes, [], [$green],
-            ) + ['rustNotes' => $all],
+            '@whereConditions uses the schema default with an omitted variable' => $case($filteredNotes, [], [$green]),
             '@whereConditions with explicit null clears the schema default' => $case(
                 $filteredNotes, ['where' => null], $all,
             ),
