@@ -441,11 +441,8 @@ async fn paginated_belongs_to_many_keeps_each_parents_pivot() {
         type Membership { label: String! }
         "#,
     );
-    let app = common::app_from(common::configure_with(
-        laravel_lighthouse::LighthouseServiceProvider::new(lighthouse).model::<common::User>(),
-    ))
-    .await;
-    app.scope(async || {
+    let provider = LighthouseServiceProvider::new(lighthouse).model::<common::User>();
+    let (app, unbatched) = pagination_apps(provider, async || {
         let db = db::default_connection()?;
         db.query("ALTER TABLE role_user ADD COLUMN label TEXT")
             .statement()
@@ -453,25 +450,21 @@ async fn paginated_belongs_to_many_keeps_each_parents_pivot() {
         db.query("UPDATE role_user SET label = 'link-' || user_id || '-' || role_id")
             .statement()
             .await?;
-        Ok::<_, laravel::Error>(())
+        add_users_through(12).await?;
+        Ok(())
     })
-    .await
-    .unwrap();
+    .await;
 
-    let response = app
-        .graphql(
-            "{
-            users {
-                roles { id pivot { label } }
-                paged(first: 1) { data { id pivot { label } } paginatorInfo { total } }
-                second: paged(first: 1, page: 2) { data { id pivot { label } } }
-                simple(first: 1) { data { id pivot { label } } paginatorInfo { hasMorePages } }
-                connection(first: 1) { edges { node { id pivot { label } } } }
-            }
-        }",
-        )
-        .await;
-    response.assert_graphql_ok();
+    let query = r#"{
+        users {
+            roles { id pivot { label } }
+            paged(first: 1) { data { id pivot { label } } paginatorInfo { total } }
+            second: paged(first: 1, page: 2) { data { id pivot { label } } }
+            simple(first: 1) { data { id pivot { label } } paginatorInfo { hasMorePages } }
+            connection(first: 1) { edges { node { id pivot { label } } } }
+        }
+    }"#;
+    let response = assert_same_page(&app, &unbatched, query).await;
     let body = response.json();
     let users = &body["data"]["users"];
     // Both users have role 2, but the membership is different.
@@ -488,14 +481,29 @@ async fn paginated_belongs_to_many_keeps_each_parents_pivot() {
         assert_eq!(&users[i]["connection"]["edges"][0]["node"], first);
     }
     assert_eq!(users[2]["paged"]["data"], json!([]));
+
+    assert_batch_reads_at_most(
+        &app,
+        &unbatched,
+        r#"{
+            users {
+                paged(first: 1) { data { id } }
+                simple(first: 1) { data { id } }
+                connection(first: 1) { edges { node { id } } }
+            }
+        }"#,
+        8,
+    )
+    .await;
 }
 
 #[laravel::test]
 async fn repeated_pivot_links_count_as_separate_memberships() {
     let lighthouse = common::lighthouse().schema_sdl(
         r#"
-        type Query { user(id: ID! @eq): User @find }
+        type Query { user(id: ID! @eq): User @find users: [User!]! @all @orderBy(column: "id") }
         type User {
+            id: ID!
             roles: [Role!]! @belongsToMany(type: PAGINATOR, table: "memberships",
                 foreignPivotKey: "member", relatedPivotKey: "role", relatedKey: "name")
             simple: [Role!]! @belongsToMany(type: SIMPLE, table: "memberships",
@@ -505,11 +513,8 @@ async fn repeated_pivot_links_count_as_separate_memberships() {
         type Membership { label: String! }
         "#,
     );
-    let app = common::app_from(common::configure_with(
-        laravel_lighthouse::LighthouseServiceProvider::new(lighthouse).model::<common::User>(),
-    ))
-    .await;
-    app.scope(async || {
+    let provider = LighthouseServiceProvider::new(lighthouse).model::<common::User>();
+    let (app, unbatched) = pagination_apps(provider, async || {
         let db = db::default_connection()?;
         db.query("CREATE TABLE memberships (member INTEGER, role TEXT, label TEXT)")
             .statement()
@@ -517,22 +522,18 @@ async fn repeated_pivot_links_count_as_separate_memberships() {
         db.query("INSERT INTO memberships VALUES (1, 'editor', 'a'), (1, 'editor', 'b'), (1, 'absent', 'c')")
             .statement()
             .await?;
-        Ok::<_, laravel::Error>(())
+        add_users_through(12).await?;
+        Ok(())
     })
-    .await
-    .unwrap();
+    .await;
 
-    let response = app
-        .graphql(
-            "{ user(id: 1) {
+    let query = "{ user(id: 1) {
             first: roles(first: 1) { data { pivot { label } } paginatorInfo { total } }
             next: roles(first: 1, page: 2) { data { pivot { label } } }
             simple(first: 0) { data { name } paginatorInfo { hasMorePages } }
-        } }",
-        )
-        .await;
+        } }";
+    let response = assert_same_page(&app, &unbatched, query).await;
     response
-        .assert_graphql_ok()
         .assert_json_path("data.user.first.paginatorInfo.total", 2)
         .assert_json_path(
             "data.user.simple",
@@ -546,6 +547,23 @@ async fn repeated_pivot_links_count_as_separate_memberships() {
     });
     labels.sort_unstable();
     assert_eq!(labels, ["a", "b"]);
+
+    let list_query = r#"{
+        users {
+            id
+            roles(first: 1) { data { name pivot { label } } paginatorInfo { total } }
+            past: roles(first: 1, page: 9) { data { name } paginatorInfo { total } }
+        }
+    }"#;
+    assert_same_page(&app, &unbatched, list_query)
+        .await
+        .assert_json_path("data.users.0.roles.paginatorInfo.total", 2)
+        .assert_json_path("data.users.0.past.data", json!([]))
+        .assert_json_path("data.users.0.past.paginatorInfo.total", 2)
+        .assert_json_path("data.users.1.roles.paginatorInfo.total", 0)
+        .assert_json_path("data.users.2.past.paginatorInfo.total", 0);
+
+    assert_batch_reads_at_most(&app, &unbatched, list_query, 6).await;
 }
 
 #[laravel::test]
@@ -848,6 +866,8 @@ async fn paginated_morph_to_many_and_inverse_keep_the_right_pivot_rows() {
         type Query {
             post(id: ID! @eq): Post @find
             tag(id: ID! @eq): Tag @find
+            posts: [Post!]! @all @orderBy(column: "id")
+            tags: [Tag!]! @all @orderBy(column: "id")
         }
         type Post {
             id: ID!
@@ -866,11 +886,8 @@ async fn paginated_morph_to_many_and_inverse_keep_the_right_pivot_rows() {
         type Taggable { tag_id: ID! taggable_id: ID! }
         "#,
     );
-    let app = common::app_from(common::configure_with(
-        laravel_lighthouse::LighthouseServiceProvider::new(lighthouse).model::<common::Post>(),
-    ))
-    .await;
-    app.scope(async || {
+    let provider = LighthouseServiceProvider::new(lighthouse).model::<common::Post>();
+    let (app, unbatched) = pagination_apps(provider, async || {
         // Same keys, different morph type. Tag 3 is excluded by the global scope.
         db::table("taggables")
             .insert([
@@ -881,14 +898,15 @@ async fn paginated_morph_to_many_and_inverse_keep_the_right_pivot_rows() {
                 laravel::db::values! { tag_id: 2, taggable_id: 2, taggable_type: "post" },
             ])
             .await?;
-        Ok::<_, laravel::Error>(())
+        Ok(())
     })
-    .await
-    .unwrap();
+    .await;
 
     let tag = json!({"id": "2", "pivot": {"tag_id": "2", "taggable_id": "3"}});
     let post = json!({"id": "3", "pivot": {"tag_id": "1", "taggable_id": "3"}});
-    app.graphql(
+    assert_same_page(
+        &app,
+        &unbatched,
         r#"{
             post(id: 3) {
                 paged(page: 2) { data { id pivot { tag_id taggable_id } } paginatorInfo { total } }
@@ -903,7 +921,6 @@ async fn paginated_morph_to_many_and_inverse_keep_the_right_pivot_rows() {
         }"#,
     )
     .await
-    .assert_graphql_ok()
     .assert_json_path(
         "data",
         json!({
@@ -919,6 +936,32 @@ async fn paginated_morph_to_many_and_inverse_keep_the_right_pivot_rows() {
             }
         }),
     );
+
+    let query = r#"{
+        posts {
+            id
+            paged(first: 1) { data { id pivot { tag_id taggable_id } } paginatorInfo { total } }
+            simple(first: 1) { data { id } paginatorInfo { hasMorePages } }
+            connection(first: 1) { edges { node { id } } pageInfo { total hasNextPage } }
+        }
+        tags {
+            id
+            paged(first: 1) { data { id pivot { tag_id taggable_id } } paginatorInfo { total } }
+            simple(first: 1) { data { id } paginatorInfo { hasMorePages } }
+            connection(first: 1) { edges { node { id } } pageInfo { total hasNextPage } }
+            past: paged(first: 1, page: 9) { data { id } paginatorInfo { total } }
+        }
+    }"#;
+    let response = assert_same_page(&app, &unbatched, query).await;
+    response
+        .assert_json_path("data.posts.1.paged.paginatorInfo.total", 2)
+        .assert_json_path("data.posts.1.simple.paginatorInfo.hasMorePages", true)
+        .assert_json_path("data.posts.2.paged.paginatorInfo.total", 2)
+        .assert_json_path("data.tags.1.paged.paginatorInfo.total", 3)
+        .assert_json_path("data.tags.1.past.data", json!([]));
+    assert_eq!(response.json()["data"]["tags"].as_array().unwrap().len(), 2);
+
+    assert_batch_reads_at_most(&app, &unbatched, query, 17).await;
 
     let empty = json!({"data": [], "paginatorInfo": {"hasMorePages": false}});
     app.graphql(
@@ -952,8 +995,12 @@ async fn paginated_morph_to_many_and_inverse_keep_the_right_pivot_rows() {
 async fn paginated_has_many_through_applies_the_parent_and_scope_before_paging() {
     let lighthouse = common::lighthouse().schema_sdl(
         r#"
-        type Query { country(id: ID! @eq): Country @find }
+        type Query {
+            country(id: ID! @eq): Country @find
+            countries: [Country!]! @all @orderBy(column: "id")
+        }
         type Country {
+            id: ID!
             paged: [Post!]! @hasManyThrough(through: "User", scopes: ["published"], type: PAGINATOR, defaultCount: 1, maxCount: 2)
                 @orderBy(column: "id", direction: DESC)
             simple: [Post!]! @hasManyThrough(through: "User", scopes: ["published"], type: SIMPLE)
@@ -961,16 +1008,14 @@ async fn paginated_has_many_through_applies_the_parent_and_scope_before_paging()
             connection: [Post!]! @hasManyThrough(through: "User", scopes: ["published"], type: CONNECTION)
                 @orderBy(column: "id", direction: DESC)
         }
-        type Post { id: ID! }
+        type Post { id: ID! pivot: User! }
+        type User { id: ID! country_id: ID! }
         "#,
     );
-    let app = common::app_from(common::configure_with(
-        laravel_lighthouse::LighthouseServiceProvider::new(lighthouse)
-            .model::<common::User>()
-            .model::<common::Post>(),
-    ))
-    .await;
-    app.scope(async || {
+    let provider = LighthouseServiceProvider::new(lighthouse)
+        .model::<common::User>()
+        .model::<common::Post>();
+    let (app, unbatched) = pagination_apps(provider, async || {
         // User 3 has no country. User 2 now has two published posts in country 1.
         db::table("posts")
             .insert([
@@ -978,24 +1023,53 @@ async fn paginated_has_many_through_applies_the_parent_and_scope_before_paging()
                 laravel::db::values! { id: 6, user_id: 2, title: "Another post", published: true },
             ])
             .await?;
-        Ok::<_, laravel::Error>(())
+        db::table("countries")
+            .insert(
+                (2..=40)
+                    .map(|id| db::values! { id: id, name: format!("Country {id}") })
+                    .collect::<Vec<_>>(),
+            )
+            .await?;
+        db::table("users")
+            .insert([
+                db::values! { name: "Fourth", email: "fourth@example.test", password: "x", country_id: 2 },
+                db::values! { name: "Fifth", email: "fifth@example.test", password: "x", country_id: 3 },
+            ])
+            .await?;
+        db::table("posts")
+            .insert([
+                db::values! { id: 7, user_id: 4, title: "Second country", published: true },
+                db::values! { id: 8, user_id: 5, title: "Third country", published: false },
+            ])
+            .await?;
+        db::table("posts")
+            .insert(
+                db::values! { user_id: 4, title: "Deleted post", published: true, deleted_at: "2025-01-01 00:00:00" },
+            )
+            .await?;
+        Ok(())
     })
-    .await
-    .unwrap();
+    .await;
 
-    app.graphql(
-        "{ country(id: 1) {
-            paged(page: 2) { data { id } paginatorInfo { total currentPage } }
-            simple(first: 2, page: 2) { data { id } paginatorInfo { hasMorePages } }
-            connection(first: 2) { edges { node { id } } pageInfo { total hasNextPage } }
-        } }",
+    assert_same_page(
+        &app,
+        &unbatched,
+        r#"{
+            country(id: 1) {
+                paged(page: 2) { data { id pivot { id country_id } } paginatorInfo { total currentPage } }
+                simple(first: 2, page: 2) { data { id } paginatorInfo { hasMorePages } }
+                connection(first: 2) { edges { node { id } } pageInfo { total hasNextPage } }
+            }
+        }"#,
     )
     .await
-    .assert_graphql_ok()
     .assert_json_path(
         "data.country",
         json!({
-            "paged": {"data": [{"id": "3"}], "paginatorInfo": {"total": 3, "currentPage": 2}},
+            "paged": {
+                "data": [{"id": "3", "pivot": {"id": "2", "country_id": "1"}}],
+                "paginatorInfo": {"total": 3, "currentPage": 2}
+            },
             "simple": {"data": [{"id": "1"}], "paginatorInfo": {"hasMorePages": false}},
             "connection": {
                 "edges": [{"node": {"id": "6"}}, {"node": {"id": "3"}}],
@@ -1006,6 +1080,30 @@ async fn paginated_has_many_through_applies_the_parent_and_scope_before_paging()
     app.graphql("{ country(id: 1) { paged(first: 3) { data { id } } } }")
         .await
         .assert_graphql_error_message("Maximum number of 2 requested items exceeded, got 3. Fetch smaller chunks.");
+
+    let query = r#"{
+        countries {
+            id
+            paged(first: 1) { data { id pivot { id country_id } } paginatorInfo { total } }
+            simple(first: 1) { data { id } paginatorInfo { hasMorePages } }
+            connection(first: 1) { edges { node { id } } pageInfo { total hasNextPage } }
+        }
+    }"#;
+    assert_same_page(&app, &unbatched, query)
+        .await
+        .assert_json_path("data.countries.0.paged.paginatorInfo.total", 3)
+        .assert_json_path(
+            "data.countries.0.paged.data",
+            json!([{ "id": "6", "pivot": { "id": "2", "country_id": "1" } }]),
+        )
+        .assert_json_path(
+            "data.countries.1.paged.data",
+            json!([{ "id": "7", "pivot": { "id": "4", "country_id": "2" } }]),
+        )
+        .assert_json_path("data.countries.2.paged.paginatorInfo.total", 0)
+        .assert_json_path("data.countries.2.connection.pageInfo.total", 0);
+
+    assert_batch_reads_at_most(&app, &unbatched, query, 8).await;
 }
 
 #[laravel::test]
