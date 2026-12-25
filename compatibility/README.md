@@ -35,6 +35,8 @@ Run `composer test -- --filter test_model_read` for the following groups.
 - [Pagination](tests/PaginationCases.php) checks descending IDs and page metadata
   for `PAGINATOR`, `SIMPLE` and `CONNECTION` on the first and next pages and with
   filters matching one or no notes. The connection cases also check cursors.
+  With `first: 0`, paginators and connections keep the total and return
+  `lastPage: 0`. A positive page size with no matches still gives `lastPage: 1`.
 - [Paginated relations](tests/RelationPaginationCases.php) check the first page,
   second page and a page past the end for all six relation directives in
   `PAGINATOR`, `SIMPLE` and `CONNECTION` mode. Each query includes a parent

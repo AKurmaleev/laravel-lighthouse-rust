@@ -1355,10 +1355,10 @@ fn paginate_rows(
     let count = u64::try_from(rows.len()).unwrap_or(0);
     let first_item = (count > 0).then_some(offset + 1);
     let last_item = first_item.map(|first_item| first_item + count - 1);
-    let last_page = if first == 0 { 1 } else { total.div_ceil(first).max(1) };
+    let last_page = if first == 0 { 0 } else { total.div_ceil(first).max(1) };
     let has_more = match pagination.kind {
         PaginationKind::Simple => simple_more,
-        _ => first > 0 && page < last_page,
+        _ => page < last_page,
     };
 
     Ok(match pagination.kind {

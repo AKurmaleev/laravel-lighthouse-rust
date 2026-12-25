@@ -449,7 +449,7 @@ async fn paginate_resolver_zero_invokes_then_normalizes_existing_styles() {
             (
                 "{ users(first: 0, after: \"Mg==\") { edges { node { id } } pageInfo { total count currentPage lastPage hasNextPage hasPreviousPage startCursor endCursor } } }",
                 json!({"first": 0, "after": "Mg=="}),
-                json!({"edges": [], "pageInfo": {"total": 9, "count": 0, "currentPage": 1, "lastPage": 1,
+                json!({"edges": [], "pageInfo": {"total": 9, "count": 0, "currentPage": 1, "lastPage": 0,
                     "hasNextPage": false, "hasPreviousPage": false, "startCursor": null, "endCursor": null}}),
             )
         } else if style == "SIMPLE" {
@@ -463,7 +463,7 @@ async fn paginate_resolver_zero_invokes_then_normalizes_existing_styles() {
             (
                 "{ users(first: 0, page: 0) { data { id } paginatorInfo { total count currentPage lastPage firstItem lastItem perPage hasMorePages } } }",
                 json!({"first": 0, "page": 0}),
-                json!({"data": [], "paginatorInfo": {"total": 9, "count": 0, "currentPage": 1, "lastPage": 1,
+                json!({"data": [], "paginatorInfo": {"total": 9, "count": 0, "currentPage": 1, "lastPage": 0,
                     "firstItem": null, "lastItem": null, "perPage": 0, "hasMorePages": false}}),
             )
         };

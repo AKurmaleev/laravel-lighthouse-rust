@@ -181,21 +181,24 @@ final class RelationPaginationCases
 
         $zero = static fn (string $id, int $total): array => [
             'id' => $id,
-            'reviewPage' => ['data' => [], 'paginatorInfo' => ['total' => $total, 'count' => 0, 'hasMorePages' => false]],
+            'reviewPage' => ['data' => [], 'paginatorInfo' => [
+                'total' => $total, 'count' => 0, 'hasMorePages' => false, 'lastPage' => 0,
+            ]],
             'reviewSimple' => ['data' => [], 'paginatorInfo' => ['count' => 0, 'hasMorePages' => false]],
             'reviewConnection' => ['edges' => [], 'pageInfo' => [
                 'total' => $total, 'count' => 0, 'hasNextPage' => false, 'startCursor' => null, 'endCursor' => null,
+                'lastPage' => 0,
             ]],
         ];
         $cases['@morphMany keeps totals but returns no rows for first zero'] = [
             'request' => ['query' => <<<'GRAPHQL'
                 { notes {
                     id
-                    reviewPage(first: 0) { data { id } paginatorInfo { total count hasMorePages } }
+                    reviewPage(first: 0) { data { id } paginatorInfo { total count hasMorePages lastPage } }
                     reviewSimple(first: 0) { data { id } paginatorInfo { count hasMorePages } }
                     reviewConnection(first: 0) {
                         edges { cursor node { id } }
-                        pageInfo { total count hasNextPage startCursor endCursor }
+                        pageInfo { total count hasNextPage startCursor endCursor lastPage }
                     }
                 } }
                 GRAPHQL, 'variables' => []],

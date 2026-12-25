@@ -13,8 +13,8 @@ final class PaginationCases
     public static function all(): array
     {
         $paginator = <<<'GRAPHQL'
-            query ($page: Int!, $pattern: String) {
-                page: notePages(first: 2, page: $page, pattern: $pattern) {
+            query ($page: Int!, $pattern: String, $first: Int! = 2) {
+                page: notePages(first: $first, page: $page, pattern: $pattern) {
                     data { id }
                     paginatorInfo { count currentPage firstItem lastItem perPage hasMorePages lastPage total }
                 }
@@ -29,8 +29,8 @@ final class PaginationCases
             }
             GRAPHQL;
         $connection = <<<'GRAPHQL'
-            query ($after: String, $pattern: String) {
-                page: relayNotes(first: 2, after: $after, pattern: $pattern) {
+            query ($after: String, $pattern: String, $first: Int! = 2) {
+                page: relayNotes(first: $first, after: $after, pattern: $pattern) {
                     edges { cursor node { id } }
                     pageInfo { hasNextPage hasPreviousPage startCursor endCursor total count currentPage lastPage }
                 }
@@ -56,6 +56,7 @@ final class PaginationCases
         $emptyInfo = [
             'count' => 0, 'currentPage' => 1, 'firstItem' => null, 'lastItem' => null, 'perPage' => 2, 'hasMorePages' => false,
         ];
+        $zeroInfo = array_replace($emptyInfo, ['perPage' => 0]) + ['lastPage' => 0];
 
         return [
             '@paginate returns the first page and total' => $case($paginator, ['page' => 1], [
@@ -73,6 +74,14 @@ final class PaginationCases
             '@paginate excludes deleted notes from the total' => $case($paginator, ['page' => 1] + $deleted, [
                 'data' => [],
                 'paginatorInfo' => $emptyInfo + ['lastPage' => 1, 'total' => 0],
+            ]),
+            '@paginate keeps the total with first zero' => $case($paginator, ['first' => 0, 'page' => 1], [
+                'data' => [],
+                'paginatorInfo' => $zeroInfo + ['total' => 3],
+            ]),
+            '@paginate has zero pages with first zero and no matches' => $case($paginator, ['first' => 0, 'page' => 1] + $deleted, [
+                'data' => [],
+                'paginatorInfo' => $zeroInfo + ['total' => 0],
             ]),
 
             'SIMPLE returns the first page' => $case($simple, ['page' => 1], [
@@ -121,6 +130,13 @@ final class PaginationCases
                 'pageInfo' => [
                     'hasNextPage' => false, 'hasPreviousPage' => false, 'startCursor' => null, 'endCursor' => null,
                     'total' => 0, 'count' => 0, 'currentPage' => 1, 'lastPage' => 1,
+                ],
+            ]),
+            'CONNECTION keeps the total and resets cursors with first zero' => $case($connection, ['first' => 0, 'after' => 'Mg=='], [
+                'edges' => [],
+                'pageInfo' => [
+                    'hasNextPage' => false, 'hasPreviousPage' => false, 'startCursor' => null, 'endCursor' => null,
+                    'total' => 3, 'count' => 0, 'currentPage' => 1, 'lastPage' => 0,
                 ],
             ]),
         ];
