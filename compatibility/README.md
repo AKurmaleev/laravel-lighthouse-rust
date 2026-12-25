@@ -40,9 +40,11 @@ Run `composer test -- --filter test_model_read` for the following groups.
   Zero-sized paginators also keep the requested page, even below page one.
 - [Paginated relations](tests/RelationPaginationCases.php) check the first page,
   second page and a page past the end for all six relation directives in
-  `PAGINATOR`, `SIMPLE` and `CONNECTION` mode. Each query includes a parent
+  `PAGINATOR`, `SIMPLE` and `CONNECTION` mode. Each of these queries includes a parent
   with no matches. Additional cases check filters and ordering across comments,
   aliases, zero-sized pages, pivot captions and nested inverse relations.
+  With `first: -1`, a nullable parent becomes `null`. The test checks the
+  full `errorPath` to the relation. An empty parent list never resolves it.
   The fixtures use `note` as the morph type and include a different type with
   the same ID and a soft-deleted note. Run `composer test -- --filter Many`
   for these comparisons. Rust integration tests measure SQL reads separately.

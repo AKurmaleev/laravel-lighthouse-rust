@@ -7,7 +7,9 @@ final class RelationPaginationCases
     /**
      * @return array<string, array{
      *     request: array{query: string, variables: array},
-     *     data: array<string, mixed>
+     *     data: array<string, mixed>,
+     *     error?: string,
+     *     errorPath?: list<string|int>
      * }>
      */
     public static function all(): array
@@ -218,6 +220,26 @@ final class RelationPaginationCases
                 ['id' => '44', 'page' => ['data' => []]],
             ],
         );
+
+        $cases['@morphMany rejects a negative page size for one nullable parent'] = [
+            'request' => ['query' => <<<'GRAPHQL'
+                { firstNote(pattern: "Active note eleven") {
+                    reviewPage(first: -1) { data { id } }
+                } }
+                GRAPHQL, 'variables' => []],
+            'data' => ['firstNote' => null],
+            'error' => 'Requested pagination amount must be non-negative, got -1.',
+            'errorPath' => ['firstNote', 'reviewPage'],
+        ];
+        $cases['@morphMany does not validate a negative page size without parents'] = [
+            'request' => ['query' => <<<'GRAPHQL'
+                { notes(afterId: 100) {
+                    id
+                    reviewPage(first: -1) { data { id } }
+                } }
+                GRAPHQL, 'variables' => []],
+            'data' => ['notes' => []],
+        ];
 
         return $cases;
     }
