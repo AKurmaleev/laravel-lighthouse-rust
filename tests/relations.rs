@@ -498,6 +498,74 @@ async fn paginated_belongs_to_many_keeps_each_parents_pivot() {
 }
 
 #[laravel::test]
+async fn paginated_pivots_retry_only_the_parent_with_a_visible_tie() {
+    let lighthouse = common::lighthouse().schema_sdl(
+        r#"
+        type Query { users: [User!]! @all @orderBy(column: "id") }
+        type User {
+            roles: [Role!]! @belongsToMany(type: PAGINATOR) @orderBy(column: "name")
+            simple: [Role!]! @belongsToMany(relation: "roles", type: SIMPLE) @orderBy(column: "name")
+        }
+        type Role { id: ID! pivot: Membership! }
+        type Membership { label: String! }
+        "#,
+    );
+    let provider = LighthouseServiceProvider::new(lighthouse).model::<common::User>();
+    let (batched, unbatched) = pagination_apps(provider, async || {
+        add_users_through(100).await?;
+        let sql = "INSERT INTO roles (name) VALUES ('reader'), ('editor');
+                   DELETE FROM role_user;
+                   ALTER TABLE role_user ADD COLUMN label TEXT;
+                   CREATE INDEX by_member ON role_user(user_id, role_id, label DESC);
+                   INSERT INTO role_user (user_id, role_id, label)
+                       SELECT users.id, roles.id, 'original' FROM users CROSS JOIN roles WHERE roles.id <= 3;";
+        db::default_connection()?.query(sql).unprepared().await?;
+        Ok(())
+    })
+    .await;
+
+    let query = "{
+        users { roles(first: 2) { data { id pivot { label } } paginatorInfo { total count hasMorePages } } }
+    }";
+    // User 50's second row ties with the third. First use two different editors,
+    // then two links to the same editor with different pivot data.
+    // Three batch reads plus links, an optional count and the related rows for user 50.
+    for (change, total, budget) in [
+        (
+            "UPDATE role_user SET role_id = 4 WHERE user_id = 50 AND role_id = 3",
+            3,
+            6,
+        ),
+        (
+            "UPDATE role_user SET role_id = 3 WHERE user_id = 50 AND role_id = 4;
+             INSERT INTO role_user VALUES (50, 1, 'second')",
+            4,
+            5,
+        ),
+    ] {
+        for app in [&batched, &unbatched] {
+            app.scope(async || db::default_connection()?.query(change).unprepared().await)
+                .await
+                .unwrap();
+        }
+        assert_same_page(&batched, &unbatched, query)
+            .await
+            .assert_json_path("data.users.49.roles.paginatorInfo.total", total)
+            .assert_json_path("data.users.99.roles.paginatorInfo.total", 3);
+        let reads = count_query_reads(&batched, query).await;
+        assert!(
+            reads <= budget,
+            "expected at most {budget} reads, got {reads} for {change}"
+        );
+
+        // Both editors fall outside the visible SIMPLE page.
+        let simple = "{ users { simple(first: 1) { data { id } paginatorInfo { hasMorePages } } } }";
+        assert_same_page(&batched, &unbatched, simple).await;
+        assert_eq!(count_query_reads(&batched, simple).await, 3);
+    }
+}
+
+#[laravel::test]
 async fn repeated_pivot_links_count_as_separate_memberships() {
     let lighthouse = common::lighthouse().schema_sdl(
         r#"
@@ -751,15 +819,19 @@ async fn paginated_pivots_keep_the_loaders_key_matching_and_index_order() {
     assert_batch_reads_at_most(&app, &unbatched, query, 8).await;
 
     // SQLite can coerce '001' to 1, or miss a blob that the loader decodes as a key.
-    // The per-parent loader also looks up link attributes by their exact column names.
     for change in [
         "UPDATE role_user SET code = '001' WHERE role_id = 1",
         "UPDATE role_user SET code = x'31' WHERE role_id = 1",
-        "UPDATE role_user SET code = role_id; ALTER TABLE role_user RENAME COLUMN code TO Code",
     ] {
         change_both(change).await;
         assert_same_page(&app, &unbatched, query).await;
+        // Only user 1 needs a retry, including for the count-only and past-end pages.
+        assert_batch_reads_at_most(&app, &unbatched, query, 15).await;
     }
+
+    // Column names, in contrast, affect the whole batch.
+    change_both("UPDATE role_user SET code = role_id; ALTER TABLE role_user RENAME COLUMN code TO Code").await;
+    assert_same_page(&app, &unbatched, query).await;
 
     // An index can change the order of a single parent's IN query.
     change_both(

@@ -13,7 +13,7 @@ use serde_json::{Map, Value as Json};
 use sha2::{Digest, Sha256};
 
 use crate::error::{Error, Result};
-use crate::query::{Aggregate, HasPivot, Partition, PartitionPage, QuerySpec};
+use crate::query::{Aggregate, HasPivot, Partition, PartitionBatch, PartitionPage, QuerySpec};
 use crate::rules::FieldRules;
 
 /// A database row, or any record a resolver returns: column or attribute names mapped to values.
@@ -119,14 +119,14 @@ pub trait DataSource: Send + Sync + 'static {
     /// and attach each link's attributes to its related row as `pivot`. Apply both queries' filters
     /// before paging.
     ///
-    /// Sources that only support direct partitions can use the default `Ok(None)` to keep
-    /// the per-parent queries for indirect relations.
+    /// Return `Ok(None)` to decline the whole query. If only some parents need the original
+    /// queries, list their keys in [`PartitionBatch::retry`]. Other omitted keys have no matches.
     fn select_partitioned_via(
         &self,
         query: QuerySpec,
         pivot: HasPivot,
         partition: Partition,
-    ) -> BoxFuture<'_, Result<Option<Vec<PartitionPage>>>> {
+    ) -> BoxFuture<'_, Result<Option<PartitionBatch>>> {
         let _ = (query, pivot, partition);
         Box::pin(async { Ok(None) })
     }

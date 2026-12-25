@@ -6,7 +6,7 @@ use ::laravel::Result;
 use ::laravel::db::{self, Builder, col};
 
 use super::{DynRow, LaravelSource, Tables, builder, decode_column, internal, text_key_value};
-use crate::query::{HasPivot, Partition, PartitionPage, QuerySpec};
+use crate::query::{HasPivot, Partition, PartitionBatch, PartitionPage, QuerySpec};
 
 // Parent index, row number, total and ambiguity flag precede the model columns.
 const MODEL_START: usize = 4;
@@ -269,7 +269,7 @@ pub(super) async fn select(
     mut query: QuerySpec,
     pivot: Option<HasPivot>,
     partition: Partition,
-) -> crate::error::Result<Option<Vec<PartitionPage>>> {
+) -> crate::error::Result<Option<PartitionBatch>> {
     let connection = db::default_connection().map_err(internal)?;
     if connection.driver() != db::Driver::Sqlite {
         return Ok(None);
@@ -294,7 +294,9 @@ pub(super) async fn select(
         // An unordered SIMPLE lookup can stop at the lookahead. For two keys,
         // even an indexed batch needs two reads including the layout check.
         None if !partition.include_total && (query.orders.is_empty() || partition.keys.len() <= 2) => return Ok(None),
-        None => load(source, query, partition, capacity).await,
+        None => load(source, query, partition, capacity)
+            .await
+            .map(|pages| pages.map(Into::into)),
     };
     // SQLite uses generic errors for malformed JSON and for a combined model/pivot result wider
     // than its column limit. Retry per parent to isolate malformed JSON or use narrower projections.

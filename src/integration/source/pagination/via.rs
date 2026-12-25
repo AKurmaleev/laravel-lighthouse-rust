@@ -7,7 +7,7 @@ use serde_json::Value as Json;
 use super::super::{LaravelSource, Tables, builder, decode_column};
 use super::{MAX_BINDINGS, filtered_rows, normalize_keys, rowid_table, simple_column};
 use crate::datasource::Row;
-use crate::query::{HasPivot, Partition, PartitionPage, QuerySpec};
+use crate::query::{HasPivot, Partition, PartitionBatch, PartitionPage, QuerySpec};
 
 const BOUNDARY: &str = "__lighthouse_link_boundary";
 const MODEL_START: usize = 5;
@@ -162,7 +162,7 @@ pub(super) async fn load(
     mut query: QuerySpec,
     pivot: HasPivot,
     mut partition: Partition,
-) -> Result<Option<Vec<PartitionPage>>> {
+) -> Result<Option<PartitionBatch>> {
     if !simple_column(&pivot.query.table)
         || !simple_column(&pivot.related_pivot_key)
         || !simple_column(&pivot.related_key)
@@ -222,10 +222,10 @@ pub(super) async fn load(
     decode_pages(&rows, &partition)
 }
 
-fn decode_pages(rows: &[db::Row], partition: &Partition) -> Result<Option<Vec<PartitionPage>>> {
-    let mut pages: Vec<PartitionPage> = Vec::new();
+fn decode_pages(rows: &[db::Row], partition: &Partition) -> Result<Option<PartitionBatch>> {
+    let mut batch = PartitionBatch::default();
     let Some(first) = rows.first() else {
-        return Ok(Some(pages));
+        return Ok(Some(batch));
     };
     let columns = first.column_names();
     // Model and link columns may have the same names. Only the separator must be unique.
@@ -236,24 +236,32 @@ fn decode_pages(rows: &[db::Row], partition: &Partition) -> Result<Option<Vec<Pa
     for row in rows {
         let index: usize = row.try_get(0)?;
         let key = &partition.keys[index];
-        let position: u64 = row.try_get(1)?;
-        if row.try_get::<i64>(4)? == 0 {
-            return Ok(None);
+        // Rows are contiguous by parent. A later tie invalidates any earlier rows of this page.
+        if batch.retry.last() == Some(key) {
+            continue;
         }
-        let page = match pages.last_mut() {
+        let position: u64 = row.try_get(1)?;
+        let visible = partition.limit != 0 && position > partition.offset;
+        // An inexact join can change totals even off-page. A tie only matters on a
+        // visible row, never on a total placeholder or SIMPLE's extra row.
+        let check_order = visible && (partition.include_total || position < partition.offset + partition.limit);
+        if row.try_get::<i64>(4)? == 0 || (check_order && row.try_get::<i64>(3)? != 0) {
+            if batch.pages.last().is_some_and(|page| &page.key == key) {
+                batch.pages.pop();
+            }
+            batch.retry.push(key.clone());
+            continue;
+        }
+        let page = match batch.pages.last_mut() {
             Some(page) if &page.key == key => page,
-            _ => pages.push_mut(PartitionPage {
+            _ => batch.pages.push_mut(PartitionPage {
                 key: key.clone(),
                 rows: Vec::new(),
                 total: row.try_get(2)?,
             }),
         };
-        if position <= partition.offset || partition.limit == 0 {
+        if !visible {
             continue;
-        }
-        // Ties confined to SIMPLE's lookahead cannot affect the visible page.
-        if (partition.include_total || position < partition.offset + partition.limit) && row.try_get::<i64>(3)? != 0 {
-            return Ok(None);
         }
         let decode = |range: std::ops::Range<usize>| -> Row {
             range.map(|i| (columns[i].to_owned(), decode_column(row, i))).collect()
@@ -262,5 +270,5 @@ fn decode_pages(rows: &[db::Row], partition: &Partition) -> Result<Option<Vec<Pa
         model.insert("pivot".to_owned(), Json::Object(decode(boundary + 1..columns.len())));
         page.rows.push(model);
     }
-    Ok(Some(pages))
+    Ok(Some(batch))
 }

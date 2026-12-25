@@ -13,7 +13,7 @@ use super::plan::{Pivot, Relation};
 use super::value::integer_id;
 use crate::datasource::{Context, DataSource, Row, Spawner};
 use crate::error::Error;
-use crate::query::{Aggregate, Condition, Partition, QuerySpec};
+use crate::query::{Aggregate, Condition, Partition, PartitionBatch, QuerySpec};
 
 /// A key value, normalized so that `1` and `"1"` match.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -80,9 +80,43 @@ impl Hash for RelationKey {
 type PageResult = Result<Option<(Vec<Row>, u64)>, Error>;
 
 #[derive(Default)]
-struct PageBatch {
+struct PendingPages {
     generation: Arc<()>,
     waiters: HashMap<KeyValue, Vec<oneshot::Sender<PageResult>>>,
+}
+
+impl PendingPages {
+    fn send(&mut self, key: &Json, result: PageResult) {
+        if let Some(key) = KeyValue::from_json(key)
+            && let Some(mut waiters) = self.waiters.remove(&key)
+            && let Some(last) = waiters.pop()
+        {
+            for waiter in waiters {
+                drop(waiter.send(result.clone()));
+            }
+            drop(last.send(result));
+        }
+    }
+
+    fn finish(mut self, result: Result<Option<PartitionBatch>, Error>) {
+        let remaining = match result {
+            Ok(Some(batch)) => {
+                for key in batch.retry {
+                    self.send(&key, Ok(None));
+                }
+                for page in batch.pages {
+                    self.send(&page.key, Ok(Some((page.rows, page.total))));
+                }
+                // A supported batch omits parents with no matches.
+                Ok(Some((Vec::new(), 0)))
+            }
+            Ok(None) => Ok(None),
+            Err(error) => Err(error),
+        };
+        for waiter in self.waiters.into_values().flatten() {
+            drop(waiter.send(remaining.clone()));
+        }
+    }
 }
 
 /// A request for an aggregate over the related rows of one parent.
@@ -121,7 +155,7 @@ impl Hash for AggregateKey {
 pub(crate) struct BatchLoader {
     source: Arc<dyn DataSource>,
     spawner: Option<Spawner>,
-    pages: Mutex<HashMap<String, PageBatch>>,
+    pages: Mutex<HashMap<String, PendingPages>>,
 }
 
 fn group_by_batch<'a, K: Clone, B: 'a>(
@@ -354,7 +388,7 @@ impl BatchLoader {
             }
         }
 
-        if let Some(PageBatch { waiters: group, .. }) = ready {
+        if let Some(batch) = ready {
             let source = Arc::clone(&self.source);
             let mut query = query.clone();
             if relation.pivot.is_none()
@@ -367,33 +401,16 @@ impl BatchLoader {
                 join.query.trashed = query.trashed;
                 join
             });
-            partition.keys = group.keys().map(KeyValue::to_json).collect();
+            partition.keys = batch.waiters.keys().map(KeyValue::to_json).collect();
             let load = async move {
                 let result = match via {
                     Some(pivot) => source.select_partitioned_via(query, pivot, partition).await,
-                    None => source.select_partitioned(query, partition).await,
+                    None => source
+                        .select_partitioned(query, partition)
+                        .await
+                        .map(|pages| pages.map(Into::into)),
                 };
-                let mut pages = result.map(|pages| {
-                    pages.map(|pages| {
-                        pages
-                            .into_iter()
-                            .filter_map(|page| Some((KeyValue::from_json(&page.key)?, (page.rows, page.total))))
-                            .collect::<HashMap<_, _>>()
-                    })
-                });
-                for (key, mut waiters) in group {
-                    let result = match &mut pages {
-                        Ok(None) => Ok(None),
-                        Ok(Some(rows)) => Ok(Some(rows.remove(&key).unwrap_or_default())),
-                        Err(error) => Err(error.clone()),
-                    };
-                    if let Some(last) = waiters.pop() {
-                        for waiter in waiters {
-                            drop(waiter.send(result.clone()));
-                        }
-                        drop(last.send(result));
-                    }
-                }
+                batch.finish(result);
             };
             if let Some(spawn) = &self.spawner {
                 spawn(Box::pin(load));
@@ -565,7 +582,28 @@ impl Loader<AggregateKey> for BatchLoader {
 
 #[cfg(test)]
 mod tests {
-    use super::group_by_batch;
+    use super::{KeyValue, PendingPages, group_by_batch, oneshot};
+    use crate::query::{PartitionBatch, PartitionPage};
+
+    #[test]
+    fn a_partial_batch_distinguishes_retries_from_empty_and_past_end_pages() {
+        let mut pending = PendingPages::default();
+        let replies = [1, 2, 2, 3].map(|id| {
+            let (send, receive) = oneshot::channel();
+            pending.waiters.entry(KeyValue::Int(id)).or_default().push(send);
+            receive
+        });
+        pending.finish(Ok(Some(PartitionBatch {
+            pages: vec![PartitionPage {
+                key: 1.into(),
+                rows: Vec::new(),
+                total: 4,
+            }],
+            retry: vec!["2".into()],
+        })));
+        let totals = replies.map(|mut reply| reply.try_recv().unwrap().unwrap().map(|(_, total)| total));
+        assert_eq!(totals, [Some(4), None, None, Some(0)]);
+    }
 
     #[test]
     fn groups_interleaved_keys_in_first_seen_order_with_first_representatives() {

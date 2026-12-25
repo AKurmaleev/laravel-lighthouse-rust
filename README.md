@@ -650,8 +650,9 @@ omits the primary key, the adapter keeps the original queries to avoid sorting t
 
 For `@belongsToMany`, `@hasManyThrough`, `@morphToMany` and `@morphedByMany`, SQLite filters both
 tables before paging the matching links. Two links to the same record count twice and keep their
-own `pivot` attributes. The adapter uses the original queries for the group if the order is ambiguous
-or the join keys could match differently from the per-parent loader.
+own `pivot` attributes. A tie affecting a visible row or a join key that SQLite matches differently
+from the loader triggers the original queries only for that parent. If the table layout itself is
+unsuitable, the whole group uses the original queries.
 
 Views, tables without an accessible rowid and tables with virtual generated columns also use the
 original queries. Fewer queries do not always mean lower latency. Set `LIGHTHOUSE_BATCHLOAD_RELATIONS=false`
@@ -659,7 +660,9 @@ to load each parent separately.
 
 Custom data sources can implement `DataSource::select_partitioned` for direct relations and
 `DataSource::select_partitioned_via` for pivot or through relations independently. Both default to
-`Ok(None)`, which keeps the per-parent queries. Return the same value for unsupported queries.
+`Ok(None)`, which keeps the per-parent queries. For a partially supported pivot batch, return the
+resolved pages in `PartitionBatch::pages` and the keys to load separately in `PartitionBatch::retry`.
+Keys omitted from both lists have no matches.
 Outside a Tokio runtime, provide a spawner with `Context::with_spawner` to enable batching.
 
 ## Custom where conditions

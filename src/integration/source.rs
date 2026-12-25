@@ -19,7 +19,8 @@ use serde_json::{Map, Value as Json};
 use crate::datasource::{DataSource, Mutation, MutationOutput, Row};
 use crate::error::{Error, Result};
 use crate::query::{
-    Aggregate, Condition, DatePart, HasPivot, Operator, Partition, PartitionPage, QuerySpec, TextPosition, Trashed,
+    Aggregate, Condition, DatePart, HasPivot, Operator, Partition, PartitionBatch, PartitionPage, QuerySpec,
+    TextPosition, Trashed,
 };
 use crate::registry::ModelInfo;
 use crate::rules::{FieldRules, RuleSpec, ValueKind};
@@ -722,7 +723,11 @@ impl DataSource for LaravelSource {
         query: QuerySpec,
         partition: Partition,
     ) -> BoxFuture<'_, Result<Option<Vec<PartitionPage>>>> {
-        Box::pin(pagination::select(self, query, None, partition))
+        Box::pin(async move {
+            Ok(pagination::select(self, query, None, partition)
+                .await?
+                .map(|batch| batch.pages))
+        })
     }
 
     fn select_partitioned_via(
@@ -730,7 +735,7 @@ impl DataSource for LaravelSource {
         query: QuerySpec,
         pivot: HasPivot,
         partition: Partition,
-    ) -> BoxFuture<'_, Result<Option<Vec<PartitionPage>>>> {
+    ) -> BoxFuture<'_, Result<Option<PartitionBatch>>> {
         Box::pin(pagination::select(self, query, Some(pivot), partition))
     }
 

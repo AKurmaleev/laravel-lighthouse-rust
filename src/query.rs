@@ -316,6 +316,24 @@ pub struct PartitionPage {
     pub total: u64,
 }
 
+/// Pages through a pivot or intermediate table. Omitted keys have no matches.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct PartitionBatch {
+    /// Parent pages resolved by the source.
+    pub pages: Vec<PartitionPage>,
+    /// Keys the engine must load individually instead of using a batched page.
+    pub retry: Vec<Json>,
+}
+
+impl From<Vec<PartitionPage>> for PartitionBatch {
+    fn from(pages: Vec<PartitionPage>) -> Self {
+        Self {
+            pages,
+            retry: Vec::new(),
+        }
+    }
+}
+
 /// An aggregate function, as `@aggregate(function: ...)` and `@count` use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Aggregate {
