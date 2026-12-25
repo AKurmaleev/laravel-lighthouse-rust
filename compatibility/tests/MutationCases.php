@@ -173,6 +173,18 @@ final class MutationCases
             }
             GRAPHQL;
 
+        $forceDeleteNotesByIds = <<<'GRAPHQL'
+            mutation ForceDeleteNotesByIds($trashed: Trashed) {
+                notes: forceDeleteNotesByIds(ids: [22, 33], trashed: $trashed) { id }
+            }
+            GRAPHQL;
+
+        $forceDeleteFilteredNotes = <<<'GRAPHQL'
+            mutation ForceDeleteFilteredNotes($mode: Trashed, $trashed: Trashed) {
+                notes: forceDeleteFilteredNotes(ids: [22, 33], mode: $mode, trashed: $trashed) { id }
+            }
+            GRAPHQL;
+
         return [
             'Force delete an active note and a soft-deleted note' => [
                 'request' => [
@@ -207,6 +219,62 @@ final class MutationCases
                 'ids' => [],
                 'removed' => [22, 33],
                 'rustRemoved' => [],
+            ],
+
+            '@forceDelete uses the WITHOUT default when trashed is absent' => [
+                'request' => [
+                    'query' => 'mutation { notes: forceDeleteNotesByIds(ids: [22, 33]) { id } }',
+                    'variables' => [],
+                ],
+                'ids' => ['22'],
+                'removed' => [22],
+            ],
+            '@forceDelete uses the WITHOUT default with an omitted variable' => [
+                'request' => ['query' => $forceDeleteNotesByIds, 'variables' => []],
+                'ids' => ['22'],
+                'removed' => [22],
+            ],
+            '@forceDelete with explicit null removes both matching notes' => [
+                'request' => ['query' => $forceDeleteNotesByIds, 'variables' => ['trashed' => null]],
+                'ids' => ['33', '22'],
+                'removed' => [22, 33],
+            ],
+            '@forceDelete removes only the active note for WITHOUT' => [
+                'request' => ['query' => $forceDeleteNotesByIds, 'variables' => ['trashed' => 'WITHOUT']],
+                'ids' => ['22'],
+                'removed' => [22],
+            ],
+            '@forceDelete removes both matching notes for WITH' => [
+                'request' => ['query' => $forceDeleteNotesByIds, 'variables' => ['trashed' => 'WITH']],
+                'ids' => ['33', '22'],
+                'removed' => [22, 33],
+            ],
+            '@forceDelete removes only the soft-deleted note for ONLY' => [
+                'request' => ['query' => $forceDeleteNotesByIds, 'variables' => ['trashed' => 'ONLY']],
+                'ids' => ['33'],
+                'removed' => [33],
+            ],
+            '@forceDelete uses the ONLY default with an omitted variable and no @whereKey' => [
+                'request' => [
+                    'query' => <<<'GRAPHQL'
+                        mutation ($trashed: Trashed) {
+                            notes: forceDeleteNotesByLabel(label: "blue", trashed: $trashed) { id }
+                        }
+                        GRAPHQL,
+                    'variables' => [],
+                ],
+                'ids' => ['33'],
+                'removed' => [33],
+            ],
+            '@forceDelete keeps an explicit ONLY filter alongside the WITH default' => [
+                'request' => ['query' => $forceDeleteFilteredNotes, 'variables' => ['mode' => 'ONLY']],
+                'ids' => ['33'],
+                'removed' => [33],
+            ],
+            '@forceDelete matches nothing when the WITHOUT default and ONLY conflict' => [
+                'request' => ['query' => $forceDeleteFilteredNotes, 'variables' => ['trashed' => 'ONLY']],
+                'ids' => [],
+                'removed' => [],
             ],
         ];
     }

@@ -81,6 +81,13 @@ both return an empty list, but PHP changes both matching rows and Rust changes
 none. For `@forceDelete`, the tests check exactly which rows disappeared and
 that every remaining row stayed unchanged.
 
+When a variable supplying `@trashed` is omitted, `@forceDelete` keeps the
+argument default. The `@whereKey` case uses `WITHOUT` to remove only the active
+note. The label filter uses `ONLY` to remove only the soft-deleted note.
+Explicit `null` on the keyed field removes both matching notes, as does `WITH`.
+With two `@trashed` filters, `WITH` leaves `ONLY` in effect and `WITHOUT`
+combined with `ONLY` matches nothing.
+
 When clients omit `ids` on `deleteNotesByTitle` or `restoreNotesByTitle`,
 PHP selects rows by title alone. Rust rejects the mutation and leaves every row
 unchanged. Passing `null` or `[]` selects no rows on either side.
