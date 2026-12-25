@@ -617,7 +617,10 @@ fn mutation_visibility(plan: &FieldPlan, builder: &BuilderArgs, query: &mut Quer
         Resolver::ForceDelete if builder.conflicting_trashed_filters => {
             query.filter(Condition::is_in(plan.model.key.clone(), Vec::new()));
         }
-        Resolver::ForceDelete if builder.trashed.is_none() => query.trashed = Trashed::With,
+        // Removing SoftDeletingScope does not remove a separate @trashed restriction.
+        Resolver::ForceDelete if builder.trashed.is_none() || query.trashed == Trashed::With => {
+            query.trashed = builder.trashed.unwrap_or(Trashed::With);
+        }
         Resolver::Restore => query.trashed = Trashed::Only,
         _ => {}
     }

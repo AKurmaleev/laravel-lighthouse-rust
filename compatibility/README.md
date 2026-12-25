@@ -85,6 +85,7 @@ When a variable supplying `@trashed` is omitted, `@forceDelete` keeps the
 argument default. The `@whereKey` case uses `WITHOUT` to remove only the active
 note. The label filter uses `ONLY` to remove only the soft-deleted note.
 Explicit `null` on the keyed field removes both matching notes, as does `WITH`.
+Disabling `SoftDeletingScope` leaves both default and explicit `WITHOUT` in effect.
 With two `@trashed` filters, `WITH` leaves `ONLY` in effect and `WITHOUT`
 combined with `ONLY` matches nothing.
 

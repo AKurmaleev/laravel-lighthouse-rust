@@ -414,7 +414,8 @@ async fn key_mutations() -> Application {
             restore(ids: [ID!] @whereKey, status: String @eq): [Post!]! @restore
             purge(ids: [ID!] @whereKey, status: String @eq): [Post!]! @forceDelete
             purgeActive(
-                ids: [ID!] @whereKey, mode: Trashed @trashed, trashed: Trashed = WITHOUT @trashed
+                ids: [ID!] @whereKey, mode: Trashed @trashed, trashed: Trashed = WITHOUT @trashed,
+                unscoped: Boolean @withoutGlobalScopes(names: ["SoftDeletingScope"])
             ): [Post!]! @forceDelete @canFind(ability: "published", find: "ids", findOrFail: false)
             purgeArchived(status: String! @eq, mode: Trashed = ONLY @trashed): [Post!]! @forceDelete
             purgeNote(id: ID, mode: Trashed = WITHOUT @trashed @rename(attribute: "visibility")): Note @forceDelete
@@ -539,6 +540,23 @@ async fn force_delete_uses_the_trashed_default_for_authorization_and_deletion() 
     .await
     .assert_graphql_ok()
     .assert_json_path("data", json!({"archive": [{"id":"2"}], "purgeActive": [{"id":"1"}]}));
+
+    app.assert_database_count("posts", 3).await;
+    app.assert_database_missing("posts", json!({"id": 1})).await;
+}
+
+#[laravel::test]
+async fn force_delete_keeps_without_when_the_soft_delete_scope_is_disabled() {
+    let app = key_mutations().await;
+    app.graphql(
+        "mutation {
+            archive(ids: [2]) { id }
+            purgeActive(ids: [1, 2], trashed: WITHOUT, unscoped: true) { id }
+        }",
+    )
+    .await
+    .assert_graphql_ok()
+    .assert_json_path("data.purgeActive", json!([{"id":"1"}]));
 
     app.assert_database_count("posts", 3).await;
     app.assert_database_missing("posts", json!({"id": 1})).await;

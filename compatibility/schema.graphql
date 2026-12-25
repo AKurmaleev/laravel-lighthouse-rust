@@ -162,9 +162,11 @@ type Mutation {
         @forceDelete
         @orderBy(column: "id", direction: DESC)
 
-    forceDeleteNotesByIds(ids: [ID!]! @whereKey, trashed: Trashed = WITHOUT @trashed): [Note!]!
-        @forceDelete
-        @orderBy(column: "id", direction: DESC)
+    forceDeleteNotesByIds(
+        ids: [ID!]! @whereKey
+        trashed: Trashed = WITHOUT @trashed
+        unscoped: Boolean @withoutGlobalScopes(names: ["Illuminate\\Database\\Eloquent\\SoftDeletingScope"])
+    ): [Note!]! @forceDelete @orderBy(column: "id", direction: DESC)
 
     forceDeleteNotesByLabel(label: String! @eq, trashed: Trashed = ONLY @trashed): [Note!]!
         @forceDelete

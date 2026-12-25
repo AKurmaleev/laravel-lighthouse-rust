@@ -179,6 +179,12 @@ final class MutationCases
             }
             GRAPHQL;
 
+        $forceDeleteWithoutScope = <<<'GRAPHQL'
+            mutation ForceDeleteWithoutScope($trashed: Trashed) {
+                notes: forceDeleteNotesByIds(ids: [22, 33], trashed: $trashed, unscoped: true) { id }
+            }
+            GRAPHQL;
+
         $forceDeleteFilteredNotes = <<<'GRAPHQL'
             mutation ForceDeleteFilteredNotes($mode: Trashed, $trashed: Trashed) {
                 notes: forceDeleteFilteredNotes(ids: [22, 33], mode: $mode, trashed: $trashed) { id }
@@ -253,6 +259,16 @@ final class MutationCases
                 'request' => ['query' => $forceDeleteNotesByIds, 'variables' => ['trashed' => 'ONLY']],
                 'ids' => ['33'],
                 'removed' => [33],
+            ],
+            '@forceDelete keeps the WITHOUT default when SoftDeletingScope is disabled' => [
+                'request' => ['query' => $forceDeleteWithoutScope, 'variables' => []],
+                'ids' => ['22'],
+                'removed' => [22],
+            ],
+            '@forceDelete keeps explicit WITHOUT when SoftDeletingScope is disabled' => [
+                'request' => ['query' => $forceDeleteWithoutScope, 'variables' => ['trashed' => 'WITHOUT']],
+                'ids' => ['22'],
+                'removed' => [22],
             ],
             '@forceDelete uses the ONLY default with an omitted variable and no @whereKey' => [
                 'request' => [
