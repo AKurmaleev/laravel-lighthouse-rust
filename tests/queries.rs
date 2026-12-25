@@ -1217,6 +1217,62 @@ async fn omitted_variable_inside_a_supplied_builder_input_keeps_the_nullable_fie
 }
 
 #[laravel::test]
+async fn omitted_variable_skips_a_builder_method_without_a_default() {
+    let schema = common::lighthouse()
+        .builder_method("byBody", |query, value| {
+            query.where_eq("body", value.clone());
+        })
+        .schema_sdl(
+            r#"
+            type Query {
+                posts(body: String @builder(method: "byBody")): [Post!]! @all @orderBy(column: "id")
+            }
+            type Post { id: ID! }
+            "#,
+        );
+    let provider = laravel_lighthouse::LighthouseServiceProvider::new(schema).model::<common::Post>();
+    let app = common::app_from(common::configure_with(provider)).await;
+    let query = "query ($body: String) { posts(body: $body) { id } }";
+
+    let omitted = app.graphql_with(query, json!({})).await;
+    omitted.assert_graphql_ok();
+    assert_eq!(ids(&omitted, "data.posts"), ["1", "2", "3", "4"]);
+
+    // Only post 2 has no body, so this shows that the method received null.
+    let explicit_null = app.graphql_with(query, json!({ "body": null })).await;
+    explicit_null.assert_graphql_ok();
+    assert_eq!(ids(&explicit_null, "data.posts"), ["2"]);
+}
+
+#[laravel::test]
+async fn omitted_variable_keeps_the_where_has_conditions_default() {
+    let schema = common::lighthouse().schema_sdl(
+        r#"
+        type Query {
+            users(
+                hasPosts: _ = {column: ID, value: 1} @whereHasConditions(relation: "posts", columns: ["id"])
+            ): [User!]! @all @orderBy(column: "id")
+        }
+        type User { id: ID! posts: [Post!]! @hasMany }
+        type Post { id: ID! }
+        "#,
+    );
+    let provider = laravel_lighthouse::LighthouseServiceProvider::new(schema)
+        .model::<common::User>()
+        .model::<common::Post>();
+    let app = common::app_from(common::configure_with(provider)).await;
+    let query = "query ($where: QueryUsersHasPostsWhereHasConditions) { users(hasPosts: $where) { id } }";
+
+    let omitted = app.graphql_with(query, json!({})).await;
+    omitted.assert_graphql_ok();
+    assert_eq!(ids(&omitted, "data.users"), ["1"]);
+
+    let explicit_null = app.graphql_with(query, json!({ "where": null })).await;
+    explicit_null.assert_graphql_ok();
+    assert_eq!(ids(&explicit_null, "data.users"), ["1", "2", "3"]);
+}
+
+#[laravel::test]
 async fn where_key_fields_keep_scope_overriding_defaults_for_omitted_variables() {
     let schema = common::lighthouse().schema_sdl(
         r#"

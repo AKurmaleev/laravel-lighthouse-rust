@@ -753,12 +753,14 @@ pub(super) fn is_comparison_or_spread(def: &InputValueDef) -> bool {
 
 /// Model reads can restore these defaults when a variable supplies the whole argument.
 pub(super) fn tracks_omission(def: &InputValueDef) -> bool {
+    // A builder method receives explicit null, so omission must be tracked even without a default.
     tracks_nested_omission(def)
+        || def.has_directive("builder")
         || (def.default.is_some()
             && def.directives().iter().any(|d| {
                 matches!(
                     d.name.as_str(),
-                    "orderBy" | "trashed" | "search" | "whereJsonContains" | "builder" | "whereConditions"
+                    "orderBy" | "trashed" | "search" | "whereJsonContains" | "whereConditions" | "whereHasConditions"
                 )
             }))
 }
