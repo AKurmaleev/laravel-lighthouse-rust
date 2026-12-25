@@ -32,7 +32,17 @@ fn keyed_table(table: &str, key: &str) -> Builder {
 async fn layout(query: &QuerySpec, pivot: &HasPivot, limit: u64) -> Result<Option<Layout>> {
     let table = query.table.as_str();
     let links = pivot.query.table.as_str();
-    let rows = keyed_table(table, &pivot.related_key)
+    let mut model = keyed_table(table, &pivot.related_key);
+    if limit == 0 && !query.orders.is_empty() {
+        // Even a count-only page runs the ordered query for parents with repeated links.
+        // Leave missing sort columns to the loader so only those parents see an error.
+        let columns = serde_json::to_string(&query.orders.iter().map(|o| &o.column).collect::<Vec<_>>())?;
+        model = model.filter(db::raw!(
+            "not exists(select 1 from json_each({columns}) where value collate nocase \
+            not in (select name from pragma_table_xinfo({table})))"
+        ));
+    }
+    let rows = model
         .add_select((
             db::expr(keyed_table(links, &pivot.related_pivot_key)),
             db::raw!("exists(select 1 from pragma_index_list({table}))"),
@@ -149,7 +159,7 @@ fn memberships(
 
 pub(super) async fn load(
     source: &LaravelSource,
-    query: QuerySpec,
+    mut query: QuerySpec,
     pivot: HasPivot,
     mut partition: Partition,
 ) -> Result<Option<Vec<PartitionPage>>> {
@@ -162,6 +172,9 @@ pub(super) async fn load(
     let Some(layout) = layout(&query, &pivot, partition.limit).await? else {
         return Ok(None);
     };
+    if partition.limit == 0 {
+        query.orders.clear();
+    }
     let tables = source.tables(&[&query, &pivot.query]).await;
     normalize_keys(&tables, &pivot.query.table, &mut partition);
     let keys = serde_json::to_string(&partition.keys)?;

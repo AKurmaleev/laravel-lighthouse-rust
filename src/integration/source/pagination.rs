@@ -266,8 +266,8 @@ pub(super) async fn select(
     if connection.driver() != db::Driver::Sqlite {
         return Ok(None);
     }
-    // The per-parent count never evaluates the requested sort columns.
-    if partition.limit == 0 {
+    // Direct counts never evaluate the requested sort columns.
+    if partition.limit == 0 && pivot.is_none() {
         query.orders.clear();
     }
     // When each parent would have its own lookup, skip even the layout check.

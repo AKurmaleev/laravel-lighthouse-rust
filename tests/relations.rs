@@ -501,13 +501,15 @@ async fn paginated_belongs_to_many_keeps_each_parents_pivot() {
 async fn repeated_pivot_links_count_as_separate_memberships() {
     let lighthouse = common::lighthouse().schema_sdl(
         r#"
-        type Query { user(id: ID! @eq): User @find users: [User!]! @all @orderBy(column: "id") }
+        type Query { user(id: ID! @eq): User @find users: [User]! @all @orderBy(column: "id") }
         type User {
             id: ID!
             roles: [Role!]! @belongsToMany(type: PAGINATOR, table: "memberships",
                 foreignPivotKey: "member", relatedPivotKey: "role", relatedKey: "name")
             simple: [Role!]! @belongsToMany(type: SIMPLE, table: "memberships",
                 foreignPivotKey: "member", relatedPivotKey: "role", relatedKey: "name")
+            invalid: [Role!]! @belongsToMany(type: PAGINATOR, table: "memberships",
+                foreignPivotKey: "member", relatedPivotKey: "role", relatedKey: "name") @orderBy(column: "missing")
         }
         type Role { name: String! pivot: Membership! }
         type Membership { label: String! }
@@ -564,6 +566,16 @@ async fn repeated_pivot_links_count_as_separate_memberships() {
         .assert_json_path("data.users.2.past.paginatorInfo.total", 0);
 
     assert_batch_reads_at_most(&app, &unbatched, list_query, 6).await;
+
+    // Even for first: 0, the original loader sorts rows for parents with repeated links.
+    let zero = "{ users { invalid(first: 0) { data { name } paginatorInfo { total } } } }";
+    for fixture in [&app, &unbatched] {
+        let response = fixture.graphql(zero).await;
+        response.assert_graphql_error_message("Internal server error");
+        response
+            .assert_json_path("data.users.0", json!(null))
+            .assert_json_path("data.users.1.invalid.paginatorInfo.total", 0);
+    }
 }
 
 #[laravel::test]
