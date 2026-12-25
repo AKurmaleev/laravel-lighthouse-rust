@@ -3,13 +3,38 @@ type Note {
     title: String!
     label: String
     comments: [Comment!]! @hasMany @orderBy(column: "id", direction: DESC)
+    commentPage: [Comment!]! @hasMany(relation: "comments", type: PAGINATOR) @orderBy(column: "id", direction: DESC)
+    reviews: [Review!]! @morphMany(type: SIMPLE) @orderBy(column: "id", direction: DESC)
+    replies: [Reply!]! @hasManyThrough(through: "Comment", type: PAGINATOR) @orderBy(column: "position", direction: DESC)
+    bookmarks: [Link!]! @belongsToMany(type: PAGINATOR) @orderBy(column: "id", direction: DESC)
+    links: [Link!]! @morphToMany(type: CONNECTION) @orderBy(column: "id", direction: DESC)
 }
 
 type Comment {
     id: ID!
 }
 
+type Review {
+    id: ID!
+}
+
+type Reply {
+    id: ID!
+}
+
+type Link {
+    id: ID!
+    pivot: Bookmark
+    notes: [Note!]! @morphedByMany(type: SIMPLE) @orderBy(column: "id", direction: DESC)
+}
+
+type Bookmark {
+    caption: String!
+}
+
 type Query {
+    links: [Link!]! @all @orderBy(column: "id", direction: ASC)
+
     findNote(pattern: String @like(key: "title")): Note @find
 
     firstNote(pattern: String @like(key: "title")): Note

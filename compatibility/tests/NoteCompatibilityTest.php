@@ -36,6 +36,7 @@ final class NoteCompatibilityTest extends TestCase
             FilterCases::all(),
             ModelReadCases::all(),
             PaginationCases::all(),
+            RelationPaginationCases::all(),
         ];
 
         foreach ($providers as $cases) {
@@ -83,6 +84,7 @@ final class NoteCompatibilityTest extends TestCase
      */
     #[DataProviderExternal(ModelReadCases::class, 'all')]
     #[DataProviderExternal(PaginationCases::class, 'all')]
+    #[DataProviderExternal(RelationPaginationCases::class, 'all')]
     #[TestDox('$_dataName')]
     public function test_model_read(
         array $request,
