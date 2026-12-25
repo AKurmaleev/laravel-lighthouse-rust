@@ -281,8 +281,9 @@ pub(super) async fn select(
     }
     let result = match pivot {
         Some(pivot) => via::load(source, query, pivot, partition).await,
-        // An unordered SIMPLE lookup can stop at the lookahead.
-        None if !partition.include_total && query.orders.is_empty() => return Ok(None),
+        // An unordered SIMPLE lookup can stop at the lookahead. For two keys,
+        // even an indexed batch needs two reads including the layout check.
+        None if !partition.include_total && (query.orders.is_empty() || partition.keys.len() <= 2) => return Ok(None),
         None => load(source, query, partition, capacity).await,
     };
     // SQLite uses the generic SQLITE_ERROR for malformed JSON. Repeat the original queries so

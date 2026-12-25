@@ -851,7 +851,10 @@ async fn morph_many_paginator_defaults_and_limits_follow_directive_then_config()
 async fn morph_many_simple_and_connection_pagination_keep_parent_and_type_scope() {
     let lighthouse = common::lighthouse().schema_sdl(
         r#"
-        type Query { post(id: ID! @eq): Post @find posts: [Post!]! @all @orderBy(column: "id") }
+        type Query {
+            post(id: ID! @eq): Post @find
+            posts(ids: [ID!] @whereKey): [Post!]! @all @orderBy(column: "id")
+        }
         type Post {
             id: ID!
             simple: [Comment!]! @morphMany(type: SIMPLE, morphName: "commentable") @orderBy(column: "id", direction: DESC)
@@ -870,13 +873,26 @@ async fn morph_many_simple_and_connection_pagination_keep_parent_and_type_scope(
                 laravel::db::values! { id: 6, body: "Other parent", commentable_id: 3, commentable_type: "post" },
             ])
             .await?;
-        db::default_connection()?
-            .query("CREATE INDEX comments_by_parent ON comments(commentable_id, id)")
-            .statement()
-            .await?;
         Ok(())
     })
     .await;
+
+    // Two SIMPLE lookups already cost as little as a layout check plus a page query.
+    let pair = "{ posts(ids: [1, 3]) { simple(first: 1) { data { id } } } }";
+    assert_same_page(&app, &unbatched, pair).await;
+    assert_eq!(count_query_reads(&app, pair).await, 3, "posts and two direct lookups");
+
+    for fixture in [&app, &unbatched] {
+        fixture
+            .scope(async || {
+                db::default_connection()?
+                    .query("CREATE INDEX comments_by_parent ON comments(commentable_id, id)")
+                    .statement()
+                    .await
+            })
+            .await
+            .unwrap();
+    }
 
     assert_same_page(
         &app,
@@ -914,7 +930,7 @@ async fn morph_many_simple_and_connection_pagination_keep_parent_and_type_scope(
         .assert_json_path("data.posts.2.simple.data", json!([{ "id": "6" }]))
         .assert_json_path("data.posts.2.connection.pageInfo.total", 1);
 
-    assert_batch_reads_at_most(&app, &unbatched, query, 8).await;
+    assert_batch_reads_at_most(&app, &unbatched, query, 6).await;
 }
 
 #[laravel::test]
