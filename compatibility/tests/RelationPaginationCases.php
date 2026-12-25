@@ -187,6 +187,8 @@ final class RelationPaginationCases
                 'total' => $total, 'count' => 0, 'hasMorePages' => false, 'lastPage' => 0,
             ]],
             'reviewSimple' => ['data' => [], 'paginatorInfo' => ['count' => 0, 'currentPage' => 0, 'hasMorePages' => false]],
+            // Batched relations use a length-aware paginator even in SIMPLE mode.
+            'beforeZero' => ['paginatorInfo' => ['currentPage' => -2, 'hasMorePages' => true]],
             'reviewConnection' => ['edges' => [], 'pageInfo' => [
                 'total' => $total, 'count' => 0, 'hasNextPage' => false, 'startCursor' => null, 'endCursor' => null,
                 'lastPage' => 0,
@@ -198,6 +200,7 @@ final class RelationPaginationCases
                     id
                     reviewPage(first: 0) { data { id } paginatorInfo { total count hasMorePages lastPage } }
                     reviewSimple(first: 0, page: 0) { data { id } paginatorInfo { count currentPage hasMorePages } }
+                    beforeZero: reviewSimple(first: 0, page: -2) { paginatorInfo { currentPage hasMorePages } }
                     reviewConnection(first: 0) {
                         edges { cursor node { id } }
                         pageInfo { total count hasNextPage startCursor endCursor lastPage }

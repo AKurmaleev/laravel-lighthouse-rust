@@ -108,6 +108,12 @@ final class PaginationCases
                 'data' => [],
                 'paginatorInfo' => $emptyInfo,
             ]),
+            // Lighthouse 6.79 leaves hasMorePages unset on the root ZeroPerPagePaginator.
+            'SIMPLE keeps page zero with first zero' => $case(
+                '{ page: simpleNotes(first: 0, page: 0) { data { id } paginatorInfo { count currentPage perPage } } }',
+                [],
+                ['data' => [], 'paginatorInfo' => ['count' => 0, 'currentPage' => 0, 'perPage' => 0]],
+            ),
 
             'CONNECTION returns edges and cursors for the first page' => $case($connection, [], [
                 'edges' => [
