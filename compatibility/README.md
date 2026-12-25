@@ -35,11 +35,14 @@ Run `composer test -- --filter test_model_read` for the following groups.
 - [Pagination](tests/PaginationCases.php) checks descending IDs and page metadata
   for `PAGINATOR`, `SIMPLE` and `CONNECTION` on the first and next pages and with
   filters matching one or no notes. The connection cases also check cursors.
-- [Paginated relations](tests/RelationPaginationCases.php) compare one query
-  for each of the six relation directives across multiple parents. They cover
-  empty pages, per-parent totals, pivot attributes, morph types and soft deletes.
-  Both test models use `note` as the morph type.
-  The Rust integration tests measure SQL reads separately.
+- [Paginated relations](tests/RelationPaginationCases.php) check the first page,
+  second page and a page past the end for all six relation directives in
+  `PAGINATOR`, `SIMPLE` and `CONNECTION` mode. Each query includes a parent
+  with no matches. Additional cases check filters and ordering across comments,
+  aliases, zero-sized pages, pivot captions and nested inverse relations.
+  The fixtures use `note` as the morph type and include a different type with
+  the same ID and a soft-deleted note. Run `composer test -- --filter Many`
+  for these comparisons. Rust integration tests measure SQL reads separately.
 
 The [filter queries](tests/FilterCases.php) compare ordered IDs and labels.
 Two queries check that `@orderBy` sorts each note's comments by descending ID
