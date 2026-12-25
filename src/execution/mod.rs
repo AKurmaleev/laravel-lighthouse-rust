@@ -19,13 +19,13 @@ use std::sync::Arc;
 
 use async_graphql::dataloader::DataLoader;
 use async_graphql::dynamic::{
-    Enum, EnumItem, Field, FieldFuture, InputObject, InputValue, Interface, InterfaceField, Object, Scalar, Schema,
-    Union,
+    Enum, EnumItem, Field, FieldFuture, FieldValue, InputObject, InputValue, Interface, InterfaceField, Object, Scalar,
+    Schema, Union,
 };
 use async_graphql::{QueryPathNode, Request, Response, SDLExportOptions};
 
 use self::loader::BatchLoader;
-use self::plan::{FieldPlan, plan_field};
+use self::plan::{FieldPlan, Resolver, plan_field};
 use self::resolve::{Call, Shared, run};
 pub use self::value::Record;
 use self::value::{Enums, date_scalar, to_field_value, to_json, valid_date_input};
@@ -70,6 +70,10 @@ fn input_value(def: &InputValueDef) -> InputValue {
     value
 }
 
+fn row_from_parent<'a>(parent: &'a FieldValue<'_>) -> Option<&'a Row> {
+    parent.downcast_ref::<Record>().map(|record| &record.0)
+}
+
 fn row_from_args(args: &async_graphql::dynamic::ObjectAccessor<'_>) -> Row {
     args.as_index_map()
         .iter()
@@ -108,28 +112,29 @@ fn omit_undefined(ctx: &async_graphql::Context<'_>, args: &mut Row, plan: &Field
         literal: &Value,
         row: &mut Row,
         missing: &HashSet<Name>,
+        allow_spread_default: bool,
     ) {
-        if !args::is_comparison_or_spread(def) {
+        if !args::tracks_omission(def) {
             return;
         }
         let Some(value) = row.get_mut(&def.name) else { return };
-        if def.has_directive("spread")
+        let spread = def.has_directive("spread");
+        if spread
             && let Value::Object(input) = literal
             && let Json::Object(values) = value
             && let Some(fields) = args::input_fields(document, &def.ty)
         {
             for field in fields {
                 if let Some(raw) = input.get(field.name.as_str()) {
-                    // Only traverse nested spreads. Applying their object defaults here
-                    // could enable unrelated directives such as @withoutGlobalScopes.
-                    if field.has_directive("spread") && !matches!(raw, Value::Object(_)) {
-                        continue;
-                    }
-                    restore_filter(document, field, raw, values, missing);
+                    restore_filter(document, field, raw, values, missing, false);
                 }
             }
-        } else if !supplied(Some(literal), value, missing) {
-            if let Some(default) = &def.default {
+        } else if (!spread || allow_spread_default) && !supplied(Some(literal), value, missing) {
+            // Preserve comparison defaults even when the argument also controls a scope.
+            // Other filters must not implicitly disable global or soft-delete scopes.
+            if let Some(default) = &def.default
+                && (!args::overrides_scopes(def) || args::is_comparison_or_spread(def))
+            {
                 *value = to_json(default.clone());
             } else {
                 row.remove(&def.name);
@@ -145,12 +150,26 @@ fn omit_undefined(ctx: &async_graphql::Context<'_>, args: &mut Row, plan: &Field
     if plan.has_where_key {
         // Key filters apply defaults recursively in coerce_filters.
         args.retain(|name, value| supplied(argument(name), value, &missing.0));
+        // It skips scope-overriding arguments, so restore their comparison defaults here.
+        for def in &plan.field.args {
+            if args::overrides_scopes(def)
+                && args::is_comparison_or_spread(def)
+                && argument(&def.name).is_some()
+                && !args.contains_key(&def.name)
+                && let Some(default) = &def.default
+            {
+                args.insert(def.name.clone(), to_json(default.clone()));
+            }
+        }
         return;
     }
 
+    // Only model reads restore a whole top-level spread. Other spread defaults can
+    // inject unrelated resolver arguments or enable directives such as @withoutGlobalScopes.
+    let allow_spread_default = !matches!(plan.resolver, plan::Resolver::Custom(_));
     for def in &plan.field.args {
         if let Some(raw) = argument(&def.name) {
-            restore_filter(document, def, raw, args, &missing.0);
+            restore_filter(document, def, raw, args, &missing.0, allow_spread_default);
         }
     }
 }
@@ -173,10 +192,31 @@ fn graphql_error(shared: &Shared, error: Error, path: Option<QueryPathNode<'_>>)
 
 fn object_field(shared: &Arc<Shared>, plan: FieldPlan) -> Field {
     let field_def = plan.field.clone();
+    let simple_leaf = plan.simple
+        && !field_def.ty.is_list()
+        && shared
+            .document
+            .get(field_def.ty.base())
+            .is_none_or(|ty| matches!(ty.kind, Kind::Scalar | Kind::Enum { .. }));
     let plan = Arc::new(plan);
     let resolver_shared = Arc::clone(shared);
 
     let mut field = Field::new(field_def.name.clone(), field_def.ty.to_dynamic(), move |ctx| {
+        // A stored leaf needs no async work. Return it before boxing the full resolver.
+        if simple_leaf
+            && let Resolver::Attribute(attribute) = &plan.resolver
+            && ctx.data_opt::<Context>().is_some()
+        {
+            let json = resolve::attribute_value(row_from_parent(ctx.parent_value), attribute);
+            return match to_field_value(&resolver_shared, &plan.field.ty, json, Some(&plan.model.name)) {
+                Ok(value) => FieldFuture::Value(value),
+                Err(error) => {
+                    let error = graphql_error(&resolver_shared, error, ctx.path_node);
+                    FieldFuture::Future(Box::pin(std::future::ready(Err(error))))
+                }
+            };
+        }
+
         let plan = Arc::clone(&plan);
         let shared = Arc::clone(&resolver_shared);
 
@@ -185,7 +225,7 @@ fn object_field(shared: &Arc<Shared>, plan: FieldPlan) -> Field {
                 .data::<Context>()
                 .map_err(|_| async_graphql::Error::new("Internal server error"))?;
             let loader = ctx.data::<DataLoader<BatchLoader>>().ok();
-            let root = ctx.parent_value.downcast_ref::<Record>().map(|record| &record.0);
+            let root = row_from_parent(ctx.parent_value);
             let mut args = row_from_args(&ctx.args);
             if plan.tracks_missing_variables {
                 omit_undefined(ctx.ctx, &mut args, &plan, &shared.document);
@@ -303,6 +343,8 @@ impl GraphQL {
         let enhancement = {
             for plan in &mut plans {
                 plan.enhancement = enhancement::supported(&document, &lighthouse, plan);
+                // A custom query can apply @eq through ResolveInfo::enhance_builder.
+                plan.tracks_missing_variables |= plan.enhancement && plan.field.args.iter().any(args::tracks_omission);
             }
             Arc::new(enhancement::State::new(&document, &lighthouse))
         };
@@ -467,13 +509,17 @@ impl GraphQL {
             }
         }
 
-        let loader = loader_for(&context);
+        // A core caller may poll the request without a Tokio runtime. In that case even asking
+        // a source to decline a batch would spawn a task before it can return Ok(None).
+        if (context.can_spawn)() && (context.spawner.is_some() || tokio::runtime::Handle::try_current().is_ok()) {
+            request = request.data(loader_for(&context));
+        }
         if self.tracks_missing_variables
             && let Some(missing) = analysis::missing_variables(&mut request)
         {
             request = request.data(missing);
         }
-        self.schema.execute(request.data(context).data(loader)).await
+        self.schema.execute(request.data(context)).await
     }
 
     /// The `Cache-Control` header value for a request, from the `@cacheControl` directives of the fields it selects:
@@ -586,9 +632,7 @@ fn check_type_hooks(document: &Document, lighthouse: &Lighthouse) -> Result<(), 
 
 /// A batch loader that spawns through the context's spawner.
 pub(crate) fn loader_for(context: &Context) -> DataLoader<BatchLoader> {
-    let source = BatchLoader {
-        source: Arc::clone(context.source()),
-    };
+    let source = BatchLoader::new(context);
 
     match context.spawner.clone() {
         Some(spawner) => DataLoader::new(source, move |future| spawner(future)),

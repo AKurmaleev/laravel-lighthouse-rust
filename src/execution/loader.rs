@@ -2,17 +2,18 @@
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use async_graphql::dataloader::Loader;
 use indexmap::IndexMap;
 use serde_json::Value as Json;
+use tokio::sync::oneshot;
 
 use super::plan::{Pivot, Relation};
 use super::value::integer_id;
-use crate::datasource::{DataSource, Row};
+use crate::datasource::{Context, DataSource, Row, Spawner};
 use crate::error::Error;
-use crate::query::{Aggregate, Condition, QuerySpec};
+use crate::query::{Aggregate, Condition, Partition, QuerySpec};
 
 /// A key value, normalized so that `1` and `"1"` match.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -76,6 +77,14 @@ impl Hash for RelationKey {
     }
 }
 
+type PageResult = Result<Option<(Vec<Row>, u64)>, Error>;
+
+#[derive(Default)]
+struct PageBatch {
+    generation: Arc<()>,
+    waiters: HashMap<KeyValue, Vec<oneshot::Sender<PageResult>>>,
+}
+
 /// A request for an aggregate over the related rows of one parent.
 #[derive(Debug, Clone)]
 pub(crate) struct AggregateKey {
@@ -110,7 +119,9 @@ impl Hash for AggregateKey {
 
 /// The loader behind relation and aggregate batching.
 pub(crate) struct BatchLoader {
-    pub(crate) source: Arc<dyn DataSource>,
+    source: Arc<dyn DataSource>,
+    spawner: Option<Spawner>,
+    pages: Mutex<HashMap<String, PageBatch>>,
 }
 
 fn group_by_batch<'a, K: Clone, B: 'a>(
@@ -296,6 +307,86 @@ impl Loader<RelationKey> for BatchLoader {
         }
 
         Ok(out)
+    }
+}
+
+impl BatchLoader {
+    pub(super) fn new(context: &Context) -> Self {
+        Self {
+            source: Arc::clone(context.source()),
+            spawner: context.spawner.clone(),
+            pages: Mutex::default(),
+        }
+    }
+
+    /// Collect keys in the request task before spawning the query. A zero-delay background
+    /// timer can race sibling resolvers on another worker and split one list into many loads.
+    pub(super) async fn page(
+        &self,
+        id: String,
+        value: &KeyValue,
+        query: &QuerySpec,
+        mut partition: Partition,
+    ) -> PageResult {
+        let (send, receive) = oneshot::channel();
+        let mut ready = None;
+        let generation = {
+            let mut pages = self.pages.lock().expect("page queue poisoned");
+            let batch = pages.entry(id.clone()).or_default();
+            batch.waiters.entry(value.clone()).or_default().push(send);
+            let generation = Arc::clone(&batch.generation);
+            if batch.waiters.len() >= 1000 {
+                ready = pages.remove(&id);
+            }
+            generation
+        };
+        if ready.is_none() {
+            tokio::task::yield_now().await;
+            // Any sibling can dispatch if another was cancelled, but a late waiter
+            // must never flush a newer batch for the same relation.
+            let mut pages = self.pages.lock().expect("page queue poisoned");
+            if pages
+                .get(&id)
+                .is_some_and(|batch| Arc::ptr_eq(&batch.generation, &generation))
+            {
+                ready = pages.remove(&id);
+            }
+        }
+
+        if let Some(PageBatch { waiters: group, .. }) = ready {
+            let source = Arc::clone(&self.source);
+            let query = query.clone();
+            partition.keys = group.keys().map(KeyValue::to_json).collect();
+            let load = async move {
+                let mut pages = source.select_partitioned(query, partition).await.map(|pages| {
+                    pages.map(|pages| {
+                        pages
+                            .into_iter()
+                            .filter_map(|page| Some((KeyValue::from_json(&page.key)?, (page.rows, page.total))))
+                            .collect::<HashMap<_, _>>()
+                    })
+                });
+                for (key, mut waiters) in group {
+                    let result = match &mut pages {
+                        Ok(None) => Ok(None),
+                        Ok(Some(rows)) => Ok(Some(rows.remove(&key).unwrap_or_default())),
+                        Err(error) => Err(error.clone()),
+                    };
+                    if let Some(last) = waiters.pop() {
+                        for waiter in waiters {
+                            drop(waiter.send(result.clone()));
+                        }
+                        drop(last.send(result));
+                    }
+                }
+            };
+            if let Some(spawn) = &self.spawner {
+                spawn(Box::pin(load));
+            } else {
+                tokio::spawn(load);
+            }
+        }
+        receive.await.map_err(Error::internal)?
     }
 }
 

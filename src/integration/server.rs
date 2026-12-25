@@ -74,6 +74,9 @@ impl LighthouseServer {
             }))
             .with_user(user)
             .with_ip(request.ip().to_string());
+        // A transaction belongs to its current task. Check at execution time, since the
+        // caller can open one after constructing the context.
+        context.can_spawn = || matches!(::laravel::db::in_transaction(), Ok(false));
         // The context is new, so nothing is attached yet and `with_injection_values` could not fail here.
         context.injection_values = request.extension::<InjectionValues>().cloned();
         Ok(context)

@@ -26,7 +26,7 @@ SOFTWARE.
 use std::sync::{Arc, Mutex};
 
 use futures_util::future::BoxFuture;
-use laravel_lighthouse::query::{Aggregate, Condition, Operator, QuerySpec};
+use laravel_lighthouse::query::{Aggregate, Condition, Operator, Partition, PartitionPage, QuerySpec};
 use laravel_lighthouse::schema::{Directive, Kind, document::EnumValueDef};
 use laravel_lighthouse::{Context, DataSource, GraphQL, Lighthouse, Mutation, MutationOutput, Row, SchemaError};
 use serde_json::{Value, json};
@@ -210,8 +210,333 @@ fn source() -> Arc<Memory> {
     memory
 }
 
+tokio::task_local! { static IN_PAGE_TASK: (); }
+
+struct PageSource(Arc<Memory>, Mutex<Vec<(Partition, bool)>>);
+
+impl DataSource for PageSource {
+    fn select(&self, query: QuerySpec) -> BoxFuture<'_, laravel_lighthouse::Result<Vec<Row>>> {
+        self.0.select(query)
+    }
+
+    fn select_partitioned(
+        &self,
+        _query: QuerySpec,
+        partition: Partition,
+    ) -> BoxFuture<'_, laravel_lighthouse::Result<Option<Vec<PartitionPage>>>> {
+        Box::pin(async move {
+            let offset = partition.offset;
+            self.1
+                .lock()
+                .unwrap()
+                .push((partition, IN_PAGE_TASK.try_with(|_| ()).is_ok()));
+            match offset {
+                1 => Err(laravel_lighthouse::Error::client("partition page failed")),
+                // Return out of key order and omit the parent with no matches.
+                2 => Ok(Some(vec![
+                    PartitionPage {
+                        key: json!(2),
+                        rows: vec![json!({"id": 77}).as_object().unwrap().clone()],
+                        total: 3,
+                    },
+                    PartitionPage {
+                        key: json!(1),
+                        rows: Vec::new(),
+                        total: 1,
+                    },
+                ])),
+                _ => Ok(None),
+            }
+        })
+    }
+
+    fn aggregate(
+        &self,
+        query: QuerySpec,
+        function: Aggregate,
+        column: String,
+        group_by: Option<String>,
+    ) -> BoxFuture<'_, laravel_lighthouse::Result<Vec<(Value, Value)>>> {
+        self.0.aggregate(query, function, column, group_by)
+    }
+
+    fn mutate(&self, mutations: Vec<Mutation>) -> BoxFuture<'_, laravel_lighthouse::Result<Vec<MutationOutput>>> {
+        self.0.mutate(mutations)
+    }
+}
+
 async fn run(graphql: &GraphQL, source: Arc<Memory>, query: &str) -> Value {
     graphql.execute_json(query, Context::new(source)).await
+}
+
+#[test]
+fn paginated_has_many_works_without_a_runtime_or_custom_spawner() {
+    use futures_util::FutureExt;
+
+    // The in-memory source is immediately ready and the caller has no Tokio executor.
+    assert_paginated_has_many_fallback()
+        .now_or_never()
+        .expect("an in-memory query should complete without spawning a task");
+}
+
+#[tokio::test]
+async fn paginated_has_many_falls_back_to_a_source_with_only_select_and_aggregate() {
+    assert_paginated_has_many_fallback().await;
+}
+
+async fn assert_paginated_has_many_fallback() {
+    let graphql = GraphQL::build(Lighthouse::new().schema_sdl(
+        r#"
+        type Query { users: [User!]! @all @orderBy(column: "id") }
+        type User {
+            id: ID!
+            posts: [Post!]! @hasMany(type: PAGINATOR) @orderBy(column: "id")
+            postCount: Int! @count(relation: "posts")
+        }
+        type Post { id: ID! }
+        "#,
+    ))
+    .unwrap();
+
+    let response = run(
+        &graphql,
+        source(),
+        "{ users {
+            id postCount
+            first: posts(first: 1) { data { id } }
+            second: posts(first: 1, page: 2) { data { id } paginatorInfo { total } }
+        } }",
+    )
+    .await;
+
+    assert_eq!(
+        response,
+        json!({ "data": { "users": [
+        { "id": "1", "postCount": 2, "first": { "data": [{ "id": "1" }] },
+          "second": { "data": [{ "id": "2" }], "paginatorInfo": { "total": 2 } } },
+        { "id": "2", "postCount": 1, "first": { "data": [{ "id": "3" }] },
+          "second": { "data": [], "paginatorInfo": { "total": 1 } } }
+    ] } })
+    );
+}
+
+#[tokio::test]
+async fn paginated_has_many_uses_custom_pages_and_preserves_totals_past_the_end() {
+    let graphql = GraphQL::build(Lighthouse::new().schema_sdl(
+        r#"
+        type Query { users: [User!]! @all }
+        type User { posts: [Post!]! @hasMany(type: PAGINATOR) }
+        type Post { id: ID! }
+        "#,
+    ))
+    .unwrap();
+    let users = Memory::with("users", json!([{"id": 1}, {"id": 2}, {"id": 3}, {"id": 2}]));
+    let source = Arc::new(PageSource(users, Mutex::default()));
+    let response = graphql
+        .execute_json(
+            "{ users { posts(first: 1, page: 3) { data { id } paginatorInfo { total } } } }",
+            Context::new(source.clone()),
+        )
+        .await;
+    assert_eq!(
+        response,
+        json!({"data":{"users":[
+            {"posts":{"data":[],"paginatorInfo":{"total":1}}},
+            {"posts":{"data":[{"id":"77"}],"paginatorInfo":{"total":3}}},
+            {"posts":{"data":[],"paginatorInfo":{"total":0}}},
+            {"posts":{"data":[{"id":"77"}],"paginatorInfo":{"total":3}}}
+        ]}})
+    );
+    let calls = source.1.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    let partition = &calls[0].0;
+    assert_eq!(partition.column, "user_id");
+    assert_eq!(
+        (partition.offset, partition.limit, partition.include_total),
+        (2, 1, true)
+    );
+    let mut keys = partition.keys.clone();
+    keys.sort_by_key(Value::as_i64);
+    assert_eq!(keys, [json!(1), json!(2), json!(3)]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn paginated_has_many_collects_siblings_before_spawning_bounded_batches() {
+    let graphql = GraphQL::build(Lighthouse::new().schema_sdl(
+        r#"
+        type Query { users: [User!]! @all }
+        type User { id: ID! posts: [Post!]! @hasMany(type: PAGINATOR) }
+        type Post { id: ID! }
+        "#,
+    ))
+    .unwrap();
+    let query = "{ users { posts(first: 1) { data { id } } } }";
+    for count in [2, 1000, 1001] {
+        let users = (1..=count).map(|id| json!({"id": id})).collect();
+        let source = Arc::new(PageSource(Memory::with("users", Value::Array(users)), Mutex::default()));
+        let context = Context::new(source.clone()).with_spawner(Arc::new(|future| {
+            tokio::spawn(IN_PAGE_TASK.scope((), future));
+        }));
+        let response = graphql.execute_json(query, context).await;
+        assert_eq!(response["data"]["users"].as_array().unwrap().len(), count);
+        let batches = source.1.lock().unwrap();
+        assert_eq!(batches.len(), count.div_ceil(1000));
+        assert!(
+            batches
+                .iter()
+                .all(|(batch, spawned)| *spawned && batch.keys.len() <= 1000)
+        );
+        assert_eq!(batches.iter().map(|(batch, _)| batch.keys.len()).sum::<usize>(), count);
+    }
+}
+
+#[tokio::test]
+async fn paginated_has_many_batches_staggered_siblings() {
+    let graphql = GraphQL::build(
+        Lighthouse::new()
+            .schema_sdl(
+                r#"
+                type Query { users: [User!]! @all }
+                type User { posts: [Post!]! @hasMany(type: PAGINATOR) }
+                type Post { id: ID! }
+                "#,
+            )
+            .field_middleware(|info, next| {
+                Box::pin(async move {
+                    // After 1 dispatches [1, 3], the late waiter for 3 must not flush
+                    // the next batch before 4 has joined 2.
+                    if info.field_name() == "posts" {
+                        let id = info.root.as_ref().unwrap()["id"].as_u64().unwrap();
+                        if id.is_multiple_of(2) {
+                            tokio::task::yield_now().await;
+                        }
+                    }
+                    next.run(info).await
+                })
+            }),
+    )
+    .unwrap();
+    let users = Memory::with("users", json!([{"id": 1}, {"id": 2}, {"id": 3}, {"id": 4}]));
+    let source = Arc::new(PageSource(users, Mutex::default()));
+    let query = "{ users { posts(first: 1, page: 3) { data { id } paginatorInfo { total } } } }";
+    let response = graphql.execute_json(query, Context::new(source.clone())).await;
+    assert_eq!(
+        response,
+        json!({"data":{"users":[
+            {"posts":{"data":[],"paginatorInfo":{"total":1}}},
+            {"posts":{"data":[{"id":"77"}],"paginatorInfo":{"total":3}}},
+            {"posts":{"data":[],"paginatorInfo":{"total":0}}},
+            {"posts":{"data":[],"paginatorInfo":{"total":0}}}
+        ]}})
+    );
+    let batches = source.1.lock().unwrap();
+    assert!(
+        batches.len() <= 2,
+        "expected at most two batches, got {}",
+        batches.len()
+    );
+}
+
+#[tokio::test]
+async fn relations_and_counts_use_the_source_supplied_by_field_middleware() {
+    let graphql = GraphQL::build(lighthouse().field_middleware(|mut info, next| {
+        if matches!(info.field_name(), "posts" | "postCount") {
+            info.context = info
+                .context
+                .with_source(Memory::with("posts", json!([{"id": 91, "user_id": 1}])));
+        }
+        next.run(info)
+    }))
+    .unwrap();
+
+    let response = run(&graphql, source(), "{ users(role: ADMIN) { posts { id } postCount } }").await;
+    assert_eq!(
+        response,
+        json!({"data":{"users":[{"posts":[{"id":"91"}],"postCount":1}]}})
+    );
+}
+
+#[tokio::test]
+async fn paginated_has_many_uses_field_context_source_and_batches_others() {
+    let graphql = GraphQL::build(
+        Lighthouse::new()
+            .schema_sdl(
+                r#"
+                type Query { users: [User!]! @all @orderBy(column: "id") }
+                type User { id: ID! posts: [Post!]! @hasMany(type: PAGINATOR) @orderBy(column: "id") }
+                type Post { id: ID! }
+                "#,
+            )
+            .field_middleware(|mut info, next| {
+                if info.field_name() == "posts" && info.root.as_ref().unwrap()["id"] == 1 {
+                    info.context = info.context.with_source(Memory::with(
+                        "posts",
+                        json!([{"id":11,"user_id":1}, {"id":12,"user_id":1}, {"id":91,"user_id":1}]),
+                    ));
+                }
+                next.run(info)
+            }),
+    )
+    .unwrap();
+    let users = Memory::with("users", json!([{"id": 1}, {"id": 2}, {"id": 3}]));
+    let source = Arc::new(PageSource(users, Mutex::default()));
+    let response = graphql
+        .execute_json(
+            "{ users { id posts(first: 1, page: 3) { data { id } paginatorInfo { total } } } }",
+            Context::new(source.clone()),
+        )
+        .await;
+
+    assert_eq!(
+        response,
+        json!({"data":{"users":[
+            {"id":"1","posts":{"data":[{"id":"91"}],"paginatorInfo":{"total":3}}},
+            {"id":"2","posts":{"data":[{"id":"77"}],"paginatorInfo":{"total":3}}},
+            {"id":"3","posts":{"data":[],"paginatorInfo":{"total":0}}}
+        ]}})
+    );
+    let calls = source.1.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    let mut keys = calls[0].0.keys.clone();
+    keys.sort_by_key(Value::as_i64);
+    assert_eq!(keys, [json!(2), json!(3)]);
+}
+
+#[tokio::test]
+async fn paginated_has_many_keeps_partition_errors_within_their_alias() {
+    // The generated paginator is non-null, so a failed page nulls its nullable parent.
+    let mut lighthouse = Lighthouse::new().schema_sdl(
+        r#"
+        type Query { user: User @first @orderBy(column: "id") }
+        type User { id: ID! posts: [Post!]! @hasMany(type: PAGINATOR) @orderBy(column: "id") }
+        type Post { id: ID! }
+        "#,
+    );
+    let context = Context::new(Arc::new(PageSource(source(), Mutex::default())));
+    let query = "{
+        failed: user { posts(first: 1, page: 2) { data { id } } }
+        fallback: user { posts(first: 1) { data { id } paginatorInfo { total } } }
+    }";
+    let response = GraphQL::build(lighthouse.clone())
+        .unwrap()
+        .execute_json(query, context.clone())
+        .await;
+
+    assert_eq!(
+        response["data"],
+        json!({
+            "failed": null,
+            "fallback": { "posts": { "data": [{ "id": "1" }], "paginatorInfo": { "total": 2 } } }
+        })
+    );
+    assert_eq!(response["errors"].as_array().unwrap().len(), 1);
+    assert_eq!(response["errors"][0]["message"], "partition page failed");
+    assert_eq!(response["errors"][0]["path"], json!(["failed", "posts"]));
+
+    lighthouse.settings_mut().batchload_relations = false;
+    let unbatched = GraphQL::build(lighthouse).unwrap().execute_json(query, context).await;
+    assert_eq!(unbatched["data"]["failed"]["posts"]["data"], json!([{ "id": "2" }]));
+    assert_eq!(unbatched["data"]["fallback"], response["data"]["fallback"]);
 }
 
 #[tokio::test]
@@ -440,6 +765,42 @@ async fn attribute_field_invokes_its_registered_validator() {
         vec![json!("valid@example.com")],
         "an attribute field must invoke its validator exactly once with its arguments"
     );
+}
+
+#[tokio::test]
+async fn attribute_values_and_error_paths_match_with_and_without_middleware() {
+    let schema = r#"
+        type Query { users: [User]! @all }
+        type User { id: ID! name: String! @rename(attribute: "meta.name") role: Role }
+        enum Role { ADMIN @enum(value: "admin") }
+    "#;
+    let users = Memory::with(
+        "users",
+        json!([
+            {"id": 1, "meta": {"name": "nested"}, "meta.name": "literal", "role": "admin"},
+            {"id": 2, "role": "unknown"}
+        ]),
+    );
+
+    for middleware in [false, true] {
+        let mut lighthouse = Lighthouse::new().schema_sdl(schema);
+        if middleware {
+            lighthouse = lighthouse.field_middleware(|info, next| Box::pin(async move { next.run(info).await }));
+        }
+        let graphql = GraphQL::build(lighthouse).unwrap();
+        let response = run(&graphql, users.clone(), "{ people: users { id access: role } }").await;
+        assert_eq!(
+            response["data"],
+            json!({"people": [{"id": "1", "access": "ADMIN"}, {"id": "2", "access": null}]})
+        );
+        assert_eq!(response["errors"].as_array().unwrap().len(), 1);
+        assert_eq!(response["errors"][0]["path"], json!(["people", 1, "access"]));
+
+        let response = run(&graphql, users.clone(), "{ people: users { label: name } }").await;
+        assert_eq!(response["data"], json!({"people": [{"label": "nested"}, null]}));
+        assert_eq!(response["errors"].as_array().unwrap().len(), 1);
+        assert_eq!(response["errors"][0]["path"], json!(["people", 1, "label"]));
+    }
 }
 
 #[tokio::test]
@@ -1096,11 +1457,18 @@ async fn nested_where_key_does_not_enable_scope_removal() {
             .global_scope("Post", "visible", |query| {
                 query.where_eq("user_id", json!(1));
             })
+            .scope("Post", "others", |query, _| {
+                query.where_eq("user_id", json!(2));
+            })
             .schema_sdl(
                 r#"
                 input Settings { all: Boolean @withoutGlobalScopes(names: ["visible"]) }
                 input Filter { ids: [ID!] @whereKey, settings: Settings = {all: true} @spread }
-                input Comparison { id: ID @eq, settings: Settings = {all: true} @spread }
+                input Comparison {
+                    id: ID @eq
+                    settings: Settings = {all: true} @spread
+                    others: Boolean = true @scope @withoutGlobalScopes(names: ["visible"])
+                }
                 type Query {
                     nested(filter: Filter): [Post!]! @all
                     spread(filter: Filter @spread): [Post!]! @all
@@ -1130,15 +1498,16 @@ async fn nested_where_key_does_not_enable_scope_removal() {
     let response = run(
         &graphql,
         source(),
-        "query ($id: ID, $settings: Settings, $filter: Comparison) {
-            omitted: posts(filter: {id: $id, settings: $settings}) { id }
+        "query ($id: ID, $settings: Settings, $filter: Comparison, $others: Boolean) {
+            omitted: posts(filter: {id: $id, settings: $settings, others: $others}) { id }
+            requested: posts(filter: {others: true}) { id }
             defaulted: posts(filter: $filter) { id }
         }",
     )
     .await;
     assert_eq!(
         response,
-        json!({"data": {"omitted": [{"id":"1"}, {"id":"2"}], "defaulted": [{"id":"2"}]}})
+        json!({"data": {"omitted": [{"id":"1"}, {"id":"2"}], "requested": [{"id":"3"}], "defaulted": [{"id":"2"}]}})
     );
 }
 

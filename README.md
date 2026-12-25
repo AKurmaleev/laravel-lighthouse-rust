@@ -11,7 +11,7 @@ Christopher Moore and Benedikt Franke, MIT licensed). It keeps Lighthouse's dire
 types, config keys and error format, so a Lighthouse schema usually works unchanged. Execution runs on
 [async-graphql](https://github.com/async-graphql/async-graphql) (MIT OR Apache-2.0) with its dynamic schema.
 
-> **Beta notice.** Laravel Rust (`laravel-rust` 0.4.x) is in beta and its API may change before 1.0. All framework
+> **Beta notice.** Laravel Rust (`laravel-rust` 0.4.x and 0.5.x) is in beta and its API may change before 1.0. All framework
 > code in this crate lives in the `integration` module behind the `laravel` feature, so a framework change only
 > touches that layer. The schema loader and the directive engine do not depend on the framework.
 
@@ -629,6 +629,32 @@ For example, `comments: [Comment!]! @morphMany(type: PAGINATOR)` returns a `Comm
 `CommentSimplePaginator` and `CONNECTION` a `CommentConnection`. Omitting `type` keeps the plain list.
 Unknown pagination types fail at schema build time.
 
+On SQLite, paginated `@hasMany` fields can batch up to 1,000 parent keys with the same filters, ordering
+and page. A page past the end still reports the parent's total. `SIMPLE` uses one extra row to detect
+the next page. It batches ordered lookups with a suitable foreign-key index and otherwise keeps the
+limited per-parent queries, which can stop at that extra row.
+
+For short pages, index the foreign key followed by the sort columns. The adapter checks the current
+table and indexes once per batch. Indexed lookups can use up to eight page queries, limited by the
+connection pool. Without a foreign-key index the adapter can group matching row IDs in SQLite.
+For `first: 0`, a paginator or connection only counts matches. Small groups and requests inside
+an open Laravel transaction keep the per-parent queries. Transactional reads stay in the calling task.
+
+For predictable pages, end the sort order with a unique column such as `id`. If a tie affects a visible row,
+SQLite can return different rows for an individual parent. The same can happen without an explicit order
+when a table has an index. In these cases the adapter repeats only the affected parent's row query
+and keeps the total from the batch. A tie confined to the extra row fetched by
+`SIMPLE` needs no extra query.
+
+If a foreign-key index cannot serve the requested order and the order omits the primary key, the adapter
+keeps the original queries to avoid sorting twice. Views, tables without an accessible rowid and
+tables with virtual generated columns also use the original queries. Fewer queries do not always
+mean lower latency. Set `LIGHTHOUSE_BATCHLOAD_RELATIONS=false` to load each parent separately.
+
+Custom data sources can implement `DataSource::select_partitioned`. The default returns `Ok(None)`, which
+keeps the per-parent queries. An implementation can also return `Ok(None)` for a query it cannot batch.
+Outside a Tokio runtime, provide a spawner with `Context::with_spawner` to enable batching.
+
 ## Custom where conditions
 
 A single value passed where an argument or input field declares a list is treated as a one-item list at every
@@ -711,15 +737,19 @@ let lighthouse = Lighthouse::new()
 ### Enhancing a caller-owned query
 
 With the `laravel` feature, `ResolveInfo::enhance_builder` supports root `Query` `@field` resolvers with
-flat `@eq`, built-in grouped `@whereConditions` and plain argument `@orderBy` (also through `@spread`),
-explicit registered scopes, global scopes and default soft-delete exclusion.
+flat `@eq`, grouped `@whereConditions` with built-in or registered non-relation leaf operators, and plain
+argument `@orderBy` (also through `@spread`), explicit registered scopes, global scopes and default soft-delete exclusion.
 Register `M` with `LighthouseServiceProvider::model::<M>()` and pass a canonical `M::query()` without aliases,
 replacement/derived or relation sources, unions or prior enhancement; caller joins, filters, ordering and pagination
 remain, with appended comparisons qualified to the canonical table, but arbitrary source changes and prior enhancement
 cannot be detected.
-Explicit scopes receive finalized arguments as a JSON object; callbacks must append only flat comparisons,
-and custom operators/handlers, relation or JSON-specific conditions, field constraints, search/paging directives
-or non-additive callbacks return an internal error rather than executing a query.
+Explicit scopes receive finalized arguments as a JSON object and may append only flat comparisons.
+Registered leaf operators dispatch for each helper call, receiving the optional input value unchanged, including
+opaque JSON data. Their scalar comparisons or nested `All`/`Any` output must use known model columns and supported
+non-relation operations. Callback errors propagate before scopes or reads; earlier callback effects are not rolled
+back, and registration does not establish authorization. Custom whole-tree handlers, HAS/relation or JSON-specific
+conditions, field constraints, search/paging directives and non-additive scope operations remain unsupported
+and return an internal error rather than executing a query.
 
 ```rust
 use laravel::{db::Builder, model::Model};
@@ -783,7 +813,8 @@ Uploads follow the GraphQL multipart request specification: declare
   `.resolver("CreateNote", |info| async move { ... Note::create().title(title).await ... })`.
 - `@hasOneThrough` and `@hasManyThrough` need the `through` model; irregular morph names need `morphName`.
 - `@find` needs at least one argument with a query directive (`@eq`, `@whereKey`, ...).
-- Paginated relations load separately for each parent. Plain relations are batched by default.
+- Plain relations are batched by default. Of the [paginated relations](#paginated-relations), the framework
+  batches only `@hasMany` on SQLite and loads unsupported queries separately for each parent.
 - `@guard` checks the one user type you register; the `with` guard names are reported, not selected.
 - `@throttle(name:)` (named limiters) is not supported. `@upload` ignores `public`, and a multipart request carries at
   most ten files, named `0` to `9`. Nested mutations do not create through relations or `@morphTo` targets.

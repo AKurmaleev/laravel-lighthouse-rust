@@ -57,7 +57,16 @@ async fn main() -> laravel::Result<()> {
 }
 
 fn application() -> Application {
-    let lighthouse = Lighthouse::new().schema_sdl(include_str!("../schema.graphql"));
+    let lighthouse = Lighthouse::new()
+        .schema_sdl(include_str!("../schema.graphql"))
+        .scope("Note", "tagged", |query, value| {
+            query.where_eq("label", value.clone());
+        })
+        .resolver("NoteReport", |info| async move {
+            let query = info.enhance_builder(Note::query().order_by(Note::id), &[])?;
+            let notes = query.get().await.map_err(laravel_lighthouse::Error::internal)?;
+            Ok(serde_json::json!(notes))
+        });
     let provider = LighthouseServiceProvider::new(lighthouse).model::<Note>();
 
     // The test app must never inherit a developer's database settings.

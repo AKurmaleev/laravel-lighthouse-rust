@@ -7,7 +7,7 @@ final class FilterCases
     /**
      * @return array<string, array{
      *     request: array{query: string, variables: array},
-     *     notes: list<array{id: string, label: ?string, comments?: list<array{id: string}>}>
+     *     notes: list<array{id: string, label: ?string, comments?: list<array{id: string}>}>,
      * }>
      */
     public static function all(): array
@@ -43,6 +43,12 @@ final class FilterCases
         $idRange = 'query ($range: NoteIdRange) { notes(idRange: $range) { id label } }';
         $byKey = 'query ($ids: [ID!]) { notes: notesWithLabel(ids: $ids) { id label } }';
         $byTrashed = 'query ($trashed: Trashed = WITH) { notes(trashed: $trashed) { id label } }';
+        $scopedNotes = 'query ($label: String) { notes: scopedNotes(label: $label) { id label } }';
+        $notesByIds = 'query ($ids: [ID!]) { notes: notesByIds(ids: $ids) { id label } }';
+        $notesByTitle = 'query ($pattern: String) { notes: notesByTitle(pattern: $pattern) { id label } }';
+        $notesByNullLabel = 'query ($isNull: Boolean) { notes: notesByNullLabel(isNull: $isNull) { id label } }';
+        $limitedNotes = 'query ($take: Int) { notes: limitedNotes(take: $take) { id label } }';
+        $noteReport = 'query ($label: String) { notes: noteReport(label: $label) { id label } }';
 
         $case = static fn (string $query, array $variables, array $notes): array => [
             'request' => ['query' => $query, 'variables' => $variables],
@@ -158,6 +164,46 @@ final class FilterCases
             '@lazyLoad preserves @orderBy on comments within each note' => $case(
                 '{ notes: notesWithComments { id label comments { id } } }', [], $withComments,
             ),
+
+            '@scope skips an absent argument' => $case('{ notes: scopedNotes { id label } }', [], $all),
+            '@scope skips the filter with an omitted variable' => $case($scopedNotes, [], $all),
+            '@scope with explicit null selects unlabeled notes' => $case($scopedNotes, ['label' => null], [$unlabeled]),
+            '@scope matches the given label' => $case($scopedNotes, ['label' => 'blue'], [$blue]),
+
+            '@in uses the schema default without an argument' => $case(
+                '{ notes: notesByIds { id label } }', [], [$blue],
+            ),
+            '@in uses the schema default with an omitted variable' => $case($notesByIds, [], [$blue]),
+            '@in with explicit null clears the schema default' => $case($notesByIds, ['ids' => null], $all),
+            '@in overrides the schema default with the given IDs' => $case($notesByIds, ['ids' => ['44']], [$green]),
+
+            '@like uses the schema default without an argument' => $case(
+                '{ notes: notesByTitle { id label } }', [], [$unlabeled, $blue],
+            ),
+            '@like uses the schema default with an omitted variable' => $case($notesByTitle, [], [$unlabeled, $blue]),
+            '@like with explicit null clears the schema default' => $case($notesByTitle, ['pattern' => null], $all),
+            '@like overrides the schema default with the given pattern' => $case(
+                $notesByTitle, ['pattern' => 'Control%'], [$green],
+            ),
+
+            '@whereNull uses the schema default without an argument' => $case(
+                '{ notes: notesByNullLabel { id label } }', [], [$unlabeled],
+            ),
+            '@whereNull uses the schema default with an omitted variable' => $case($notesByNullLabel, [], [$unlabeled]),
+            '@whereNull with explicit null clears the schema default' => $case($notesByNullLabel, ['isNull' => null], $all),
+            '@whereNull overrides the schema default with false' => $case($notesByNullLabel, ['isNull' => false], $labeled),
+
+            '@limit uses the schema default without an argument' => $case(
+                '{ notes: limitedNotes { id label } }', [], [$unlabeled, $blue],
+            ),
+            '@limit uses the schema default with an omitted variable' => $case($limitedNotes, [], [$unlabeled, $blue]),
+            '@limit with explicit null clears the schema default' => $case($limitedNotes, ['take' => null], $all),
+            '@limit overrides the schema default with the given count' => $case($limitedNotes, ['take' => 1], [$unlabeled]),
+
+            'A custom resolver skips @eq without an argument' => $case('{ notes: noteReport { id label } }', [], $all),
+            'A custom resolver skips @eq with an omitted variable' => $case($noteReport, [], $all),
+            'A custom resolver applies @eq to explicit null' => $case($noteReport, ['label' => null], [$unlabeled]),
+            'A custom resolver applies @eq to the given label' => $case($noteReport, ['label' => 'blue'], [$blue]),
         ];
     }
 }

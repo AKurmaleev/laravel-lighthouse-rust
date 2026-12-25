@@ -7,6 +7,7 @@ use LogicException;
 use Nuwave\Lighthouse\GlobalId\GlobalIdServiceProvider;
 use Nuwave\Lighthouse\LighthouseServiceProvider;
 use Nuwave\Lighthouse\OrderBy\OrderByServiceProvider;
+use Nuwave\Lighthouse\Pagination\PaginationServiceProvider;
 use Nuwave\Lighthouse\SoftDeletes\SoftDeletesServiceProvider;
 use Nuwave\Lighthouse\Testing\MakesGraphQLRequests;
 use Orchestra\Testbench\TestCase;
@@ -29,7 +30,13 @@ final class NoteCompatibilityTest extends TestCase
         parent::setUpBeforeClass();
 
         $requests = [];
-        $providers = [MutationCases::softDeletesAndRestores(), MutationCases::forceDeletes(), FilterCases::all()];
+        $providers = [
+            MutationCases::softDeletesAndRestores(),
+            MutationCases::forceDeletes(),
+            FilterCases::all(),
+            ModelReadCases::all(),
+            PaginationCases::all(),
+        ];
 
         foreach ($providers as $cases) {
             foreach ($cases as $name => $case) {
@@ -50,6 +57,7 @@ final class NoteCompatibilityTest extends TestCase
             LighthouseServiceProvider::class,
             GlobalIdServiceProvider::class,
             OrderByServiceProvider::class,
+            PaginationServiceProvider::class,
             SoftDeletesServiceProvider::class,
         ];
     }
@@ -64,7 +72,28 @@ final class NoteCompatibilityTest extends TestCase
             'lighthouse.query_cache.enable' => false,
             'lighthouse.validation_cache.enable' => false,
             'lighthouse.namespaces.models' => [__NAMESPACE__],
+            'lighthouse.namespaces.queries' => __NAMESPACE__,
         ]);
+    }
+
+    /**
+     * @param  array{query: string, variables: array}  $request
+     * @param  array<string, mixed>  $data
+     * @param  array<string, mixed>|null  $rustData
+     */
+    #[DataProviderExternal(ModelReadCases::class, 'all')]
+    #[DataProviderExternal(PaginationCases::class, 'all')]
+    #[TestDox('$_dataName')]
+    public function test_model_read(
+        array $request,
+        array $data,
+        ?array $rustData = null,
+        ?string $error = null,
+    ): void {
+        [$php, $rust] = $this->runCase($request);
+
+        NoteAssertions::assertRead('PHP', $php, $data, $error);
+        NoteAssertions::assertRead('Rust', $rust, $rustData ?? $data, $error);
     }
 
     #[DataProviderExternal(MutationCases::class, 'softDeletesAndRestores')]
@@ -139,7 +168,7 @@ final class NoteCompatibilityTest extends TestCase
         // Query the table directly so soft-deleted notes stay visible.
         $notes = DB::table('notes')->orderBy('id');
         $before = $notes->get()->all();
-        $response = $this->graphQL($query, $variables);
+        $response = $this->postGraphQL(['query' => $query, 'variables' => (object) $variables]);
 
         return (object) [
             'status' => $response->getStatusCode(),

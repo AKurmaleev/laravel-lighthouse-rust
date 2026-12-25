@@ -13,7 +13,7 @@ use serde_json::{Map, Value as Json};
 use sha2::{Digest, Sha256};
 
 use crate::error::{Error, Result};
-use crate::query::{Aggregate, QuerySpec};
+use crate::query::{Aggregate, Partition, PartitionPage, QuerySpec};
 use crate::rules::FieldRules;
 
 /// A database row, or any record a resolver returns: column or attribute names mapped to values.
@@ -98,6 +98,21 @@ pub enum MutationOutput {
 pub trait DataSource: Send + Sync + 'static {
     /// Every row the query matches.
     fn select(&self, query: QuerySpec) -> BoxFuture<'_, Result<Vec<Row>>>;
+
+    /// Filter and order the query as for [`Self::select`], then page each partition independently.
+    /// The query has no global limit or offset. Omit keys with no matches, but keep the total for a
+    /// page past the end when requested.
+    ///
+    /// Return `Ok(None)` when the query cannot be batched. The engine then loads each parent separately,
+    /// as it does by default. Errors from executing a supported query propagate to the field.
+    fn select_partitioned(
+        &self,
+        query: QuerySpec,
+        partition: Partition,
+    ) -> BoxFuture<'_, Result<Option<Vec<PartitionPage>>>> {
+        let _ = (query, partition);
+        Box::pin(async { Ok(None) })
+    }
 
     /// An aggregate over the rows the query matches, per value of `group_by` when given.
     ///
@@ -334,6 +349,7 @@ pub struct Context {
     pub(crate) user: Option<AuthUser>,
     pub(crate) ip: Option<String>,
     pub(crate) spawner: Option<Spawner>,
+    pub(crate) can_spawn: fn() -> bool,
     pub(crate) uploads: Vec<Arc<dyn Any + Send + Sync>>,
     pub(crate) injection_values: Option<InjectionValues>,
 }
@@ -346,6 +362,7 @@ impl Context {
             user: None,
             ip: None,
             spawner: None,
+            can_spawn: || true,
             uploads: Vec::new(),
             injection_values: None,
         }
@@ -389,8 +406,8 @@ impl Context {
         self.uploads.get(index)
     }
 
-    /// Set how batch loads run in the background; the default is `tokio::spawn`. Frameworks that keep state in
-    /// task-local context pass their own spawner.
+    /// Set how batch loads run in the background. By default, requests use `tokio::spawn` inside a Tokio
+    /// runtime and run without batching elsewhere. Frameworks with task-local state can pass their own spawner.
     #[must_use]
     pub fn with_spawner(mut self, spawner: Spawner) -> Self {
         self.spawner = Some(spawner);

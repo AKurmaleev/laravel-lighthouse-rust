@@ -3,17 +3,17 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use async_graphql::dataloader::DataLoader;
+use async_graphql::dataloader::{DataLoader, Loader};
 use base64::Engine as _;
 use serde_json::{Map, Value as Json, json};
 
 use super::args::{BuilderArgs, builder_args, collect_rules, finalize, inject, prepare, transform};
 use super::loader::{AggregateBatch, AggregateKey, Batch, BatchLoader, KeyValue, PivotRows, RelationKey, load_related};
-use super::plan::{FieldPlan, ModelRef, MorphTo, Relation, Resolver};
+use super::plan::{FieldPlan, ModelRef, MorphTo, Relation, RelationKind, Resolver};
 use super::value::{Enums, integer_id};
 use crate::datasource::{Context, Mutation, MutationOutput, Row};
 use crate::error::{Error, Result};
-use crate::query::{Aggregate, Condition, QuerySpec, Trashed};
+use crate::query::{Aggregate, Condition, Partition, QuerySpec, Trashed};
 use crate::registry::{GateCheck, Lighthouse, ResolveInfo};
 use crate::schema::Pagination;
 use crate::schema::{Directive, Document, HasDirectives, PaginationKind};
@@ -92,16 +92,18 @@ impl Prepared {
     }
 }
 
+pub(super) fn attribute_value(root: Option<&Row>, attribute: &str) -> Json {
+    root.and_then(|row| path_value(row, attribute))
+        .cloned()
+        .unwrap_or(Json::Null)
+}
+
 /// Resolve a field to JSON, which the caller converts into a GraphQL value of the field's type.
 pub(crate) async fn run(shared: &Shared, plan: &FieldPlan, call: Call<'_>) -> Result<Json> {
     if plan.simple
         && let Resolver::Attribute(attribute) = &plan.resolver
     {
-        return Ok(call
-            .root
-            .and_then(|root| path_value(root, attribute))
-            .cloned()
-            .unwrap_or(Json::Null));
+        return Ok(attribute_value(call.root, attribute));
     }
 
     let context = call.context;
@@ -265,7 +267,16 @@ pub(crate) async fn run(shared: &Shared, plan: &FieldPlan, call: Call<'_>) -> Re
                 parent_type: &plan.parent,
                 field_name: &plan.field.name,
             };
-            finish(shared, plan, call.loader, resolved, prepared.builder(), nested).await
+            // Middleware can replace the source or open a transaction. Only query the transaction
+            // state for resolvers that can use the request loader.
+            let loader = call.loader.filter(|_| {
+                matches!(
+                    plan.resolver,
+                    Resolver::Relation(..) | Resolver::MorphTo(_) | Resolver::Count { .. } | Resolver::Aggregate { .. }
+                ) && Arc::ptr_eq(context.source(), info.context.source())
+                    && (info.context.can_spawn)()
+            });
+            finish(shared, plan, loader, resolved, prepared.builder(), nested).await
         })
     });
     for middleware in plan.middleware.iter().rev() {
@@ -709,10 +720,7 @@ async fn resolve(
     let model = &plan.model;
 
     match &plan.resolver {
-        Resolver::Attribute(attribute) => Ok(root
-            .and_then(|root| path_value(root, attribute))
-            .cloned()
-            .unwrap_or(Json::Null)),
+        Resolver::Attribute(attribute) => Ok(attribute_value(root, attribute)),
         Resolver::Method(name) => {
             let lighthouse = &shared.lighthouse;
             let method = lighthouse
@@ -1056,7 +1064,31 @@ async fn relation_field(
         };
     };
 
+    let loader = loader.filter(|_| shared.lighthouse.settings.batchload_relations);
     if let Some(pagination) = pagination {
+        if relation.kind == RelationKind::HasMany
+            && spec.offset.is_none()
+            && let Some(loader) = loader
+        {
+            let (first, page) = page_args(pagination, final_args)?;
+            let simple = pagination.kind == PaginationKind::Simple;
+            if simple && first == 0 {
+                return paginate_rows(context, Vec::new(), 0, pagination, final_args);
+            }
+
+            let id = format!("{}|{spec:?}|{:?}|{first}|{page}", plan.reference(), pagination.kind);
+            let partition = Partition {
+                column: relation.foreign.clone(),
+                keys: Vec::new(),
+                offset: (page - 1).saturating_mul(first),
+                limit: first + u64::from(simple),
+                include_total: !simple,
+            };
+            if let Some((rows, total)) = loader.loader().page(id, &value, &spec, partition).await? {
+                return paginate_rows(context, rows, total, pagination, final_args);
+            }
+        }
+
         match &relation.pivot {
             None => {
                 spec.filter(Condition::eq(relation.foreign.clone(), value.to_json()));
@@ -1108,7 +1140,7 @@ async fn relation_field(
         return paginate(context, spec, pagination, final_args).await;
     }
 
-    let rows = match loader.filter(|_| shared.lighthouse.settings.batchload_relations) {
+    let rows = match loader {
         Some(loader) => {
             let batch = Arc::new(Batch {
                 id: format!("{}|{spec:?}|{limit:?}", plan.reference()),
@@ -1177,7 +1209,11 @@ async fn aggregate(
 
     let result = match loader {
         Some(loader) => loader.load_one(key).await?,
-        None => super::loader_for(context).load_one(key).await?,
+        // Without a spawner, run the same relation query inline for this parent.
+        None => BatchLoader::new(context)
+            .load(std::slice::from_ref(&key))
+            .await?
+            .remove(&key),
     };
 
     Ok(normalize_aggregate(function, result))
