@@ -2885,3 +2885,64 @@ async fn enhancement_dispatches_nested_registered_leaves_in_order_for_each_query
         .assert_json_path("data.report", json!({"rows":[],"total":0}));
     assert_eq!(reads.load(Ordering::SeqCst), 2);
 }
+
+#[laravel::test]
+async fn enhancement_combines_registered_operators_with_scopes_and_a_caller_join() {
+    use laravel::db::{self, col, values};
+    use laravel_lighthouse::query::{Condition, Operator};
+    use std::sync::Mutex;
+
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let record = |name: &'static str| {
+        let calls = Arc::clone(&calls);
+        move || calls.lock().expect("call order lock").push(name)
+    };
+    let (leaf, scope, global) = (record("leaf"), record("scope"), record("global"));
+    let lighthouse = enhancement_lighthouse(r#"where: _ @whereConditions(columns: ["id"])"#)
+        .where_operator("ANY_ROW", move |_, _| {
+            leaf();
+            // The empty group is always true, so this OR must not narrow the result.
+            Ok(Condition::Any(vec![Condition::eq("id", 1), Condition::All(Vec::new())]))
+        })
+        .scope("Post", "published", move |query, _| {
+            scope();
+            query.where_eq("published", true);
+        })
+        .global_scope("Post", "without_three", move |query| {
+            global();
+            query.filter(Condition::compare("id", Operator::Ne, 3));
+        })
+        .resolver("Report", |info| async move {
+            let query = common::Post::query()
+                .join("users", col("users.id").eq(col("posts.user_id")))
+                .order_by(common::Post::id);
+            let query = info.enhance_builder(query, &["published"])?;
+            let total = query.count().await.map_err(laravel_lighthouse::Error::internal)?;
+            let rows = query.get().await.map_err(laravel_lighthouse::Error::internal)?;
+            Ok(json!({ "rows": rows, "total": total }))
+        });
+    let provider = laravel_lighthouse::LighthouseServiceProvider::new(lighthouse).model::<common::Post>();
+    let app = common::app_from(common::configure_with(provider)).await;
+    // A second visible row shows that the operator matches more than ID 1.
+    app.scope(async || {
+        db::table("posts")
+            .insert(values! { user_id: 2, title: "Joined", votes: 30, published: true, status: "published" })
+            .await
+    })
+    .await
+    .unwrap();
+
+    let filtered = app
+        .graphql("{ report(where: {column: ID, operator: ANY_ROW, value: 1}) { rows { id } total } }")
+        .await;
+    filtered.assert_graphql_ok();
+    let order = std::mem::take(&mut *calls.lock().expect("call order lock"));
+    assert_eq!(order, ["leaf", "scope", "global"]);
+
+    let all = app.graphql("{ report { rows { id } total } }").await;
+    all.assert_graphql_ok().assert_json_path(
+        "data.report",
+        json!({ "rows": [{ "id": "1" }, { "id": "5" }], "total": 2 }),
+    );
+    assert_eq!(filtered.json()["data"], all.json()["data"]);
+}
