@@ -79,21 +79,16 @@ final class NoteCompatibilityTest extends TestCase
     /**
      * @param  array{query: string, variables: array}  $request
      * @param  array<string, mixed>  $data
-     * @param  array<string, mixed>|null  $rustData
      */
     #[DataProviderExternal(ModelReadCases::class, 'all')]
     #[DataProviderExternal(PaginationCases::class, 'all')]
     #[TestDox('$_dataName')]
-    public function test_model_read(
-        array $request,
-        array $data,
-        ?array $rustData = null,
-        ?string $error = null,
-    ): void {
+    public function test_model_read(array $request, array $data, ?string $error = null): void
+    {
         [$php, $rust] = $this->runCase($request);
 
         NoteAssertions::assertRead('PHP', $php, $data, $error);
-        NoteAssertions::assertRead('Rust', $rust, $rustData ?? $data, $error);
+        NoteAssertions::assertRead('Rust', $rust, $data, $error);
     }
 
     #[DataProviderExternal(MutationCases::class, 'softDeletesAndRestores')]
