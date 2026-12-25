@@ -9,7 +9,9 @@ type Note {
     reviewPage: [Review!]! @morphMany(relation: "reviews", type: PAGINATOR) @orderBy(column: "id", direction: DESC)
     reviewSimple: [Review!]! @morphMany(relation: "reviews", type: SIMPLE) @orderBy(column: "id", direction: DESC)
     reviewConnection: [Review!]! @morphMany(relation: "reviews", type: CONNECTION) @orderBy(column: "id", direction: DESC)
-    replyPage: [Reply!]! @hasManyThrough(relation: "replies", through: "Comment", type: PAGINATOR) @orderBy(column: "position", direction: DESC)
+    replyPage(beforePosition: Int @where(key: "position", operator: "<")): [Reply!]!
+        @hasManyThrough(relation: "replies", through: "Comment", type: PAGINATOR)
+        @orderBy(column: "position", direction: DESC)
     replySimple: [Reply!]! @hasManyThrough(relation: "replies", through: "Comment", type: SIMPLE) @orderBy(column: "position", direction: DESC)
     replyConnection: [Reply!]! @hasManyThrough(relation: "replies", through: "Comment", type: CONNECTION) @orderBy(column: "position", direction: DESC)
     bookmarkPage: [Link!]! @belongsToMany(relation: "bookmarks", type: PAGINATOR) @orderBy(column: "id", direction: DESC)

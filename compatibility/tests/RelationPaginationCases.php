@@ -25,7 +25,7 @@ final class RelationPaginationCases
                 44 => [],
             ]],
             '@hasManyThrough' => ['notes', 'reply', [
-                11 => [['id' => '204'], ['id' => '203'], ['id' => '201']],
+                11 => [['id' => '203'], ['id' => '204'], ['id' => '201']],
                 22 => [['id' => '202']],
                 44 => [],
             ]],
@@ -113,6 +113,27 @@ final class RelationPaginationCases
                 ['id' => '11', 'page' => ['data' => [['id' => '201']], 'paginatorInfo' => ['total' => 3, 'hasMorePages' => false]]],
                 ['id' => '22', 'page' => ['data' => [], 'paginatorInfo' => ['total' => 1, 'hasMorePages' => false]]],
                 ['id' => '44', 'page' => ['data' => [], 'paginatorInfo' => ['total' => 0, 'hasMorePages' => false]]],
+            ],
+        );
+
+        $cases['@hasManyThrough applies filters before the offset and total'] = $case(
+            'notes',
+            'replyPage(beforePosition: 4, first: 1, page: 2) { data { id } paginatorInfo { total } }',
+            [
+                ['id' => '11', 'page' => ['data' => [['id' => '201']], 'paginatorInfo' => ['total' => 2]]],
+                ['id' => '22', 'page' => ['data' => [], 'paginatorInfo' => ['total' => 1]]],
+                ['id' => '44', 'page' => ['data' => [], 'paginatorInfo' => ['total' => 0]]],
+            ],
+        );
+        $cases['@hasManyThrough orders a full page across comments and detects the next row'] = $case(
+            'notes',
+            'replySimple(first: 2) { data { id } paginatorInfo { hasMorePages } }',
+            [
+                ['id' => '11', 'page' => [
+                    'data' => [['id' => '203'], ['id' => '204']], 'paginatorInfo' => ['hasMorePages' => true],
+                ]],
+                ['id' => '22', 'page' => ['data' => [['id' => '202']], 'paginatorInfo' => ['hasMorePages' => false]]],
+                ['id' => '44', 'page' => ['data' => [], 'paginatorInfo' => ['hasMorePages' => false]]],
             ],
         );
 

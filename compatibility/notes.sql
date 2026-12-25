@@ -31,7 +31,13 @@ CREATE TABLE replies (
     comment_id INTEGER NOT NULL REFERENCES comments(id) ON DELETE CASCADE,
     position INTEGER NOT NULL
 );
-INSERT INTO replies VALUES (201, 101, 2), (202, 102, 1), (203, 104, 3), (204, 104, 4);
+
+-- Position order crosses comments and differs from ID order for note 11.
+INSERT INTO replies (id, comment_id, position) VALUES
+    (201, 101, 2),
+    (202, 102, 1),
+    (203, 104, 4),
+    (204, 101, 3);
 
 CREATE TABLE reviews (
     id INTEGER PRIMARY KEY,
