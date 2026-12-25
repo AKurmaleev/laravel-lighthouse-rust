@@ -160,6 +160,23 @@ fn omit_undefined(ctx: &async_graphql::Context<'_>, args: &mut Row, plan: &Field
     };
     // Only the raw field still identifies which nulls came from omitted variables.
     let argument = |name: &str| ctx.item.node.get_argument(name).map(|arg| &arg.node);
+
+    if matches!(plan.resolver, Resolver::ForceDelete) {
+        // Authorization and the write must see the same @trashed default, even without @whereKey.
+        for def in &plan.field.args {
+            if let Some(default) = args::trashed_default(def)
+                && let Some(Value::Variable(name)) = argument(&def.name)
+                && missing.0.contains(name)
+            {
+                args.insert(def.name.clone(), to_json(default.clone()));
+            }
+        }
+
+        if !plan.has_where_key {
+            return;
+        }
+    }
+
     let model_read = !plan.is_mutation() && !matches!(plan.resolver, plan::Resolver::Custom(_));
     if plan.has_where_key {
         // Key filters apply defaults recursively in coerce_filters.
