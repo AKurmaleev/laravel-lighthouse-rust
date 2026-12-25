@@ -1109,6 +1109,114 @@ async fn omitted_variables_keep_defaults_of_negated_and_range_filters() {
 }
 
 #[laravel::test]
+async fn omitted_variables_keep_order_search_and_filter_defaults() {
+    let schema = common::lighthouse().schema_sdl(
+        r#"
+        type Query {
+            ordered(by: _ = [{column: ID, order: DESC}] @orderBy(columns: ["id"])): [Post!]! @all @orderBy(column: "id")
+            trashed(mode: Trashed = ONLY @trashed): [Post!]! @all @orderBy(column: "id")
+            keyed(id: ID @whereKey, mode: Trashed = ONLY @trashed): [Post!]! @all
+            searched(term: String = "graphql" @search): [Post!]! @all @orderBy(column: "id")
+            tagged(tag: String = "rust" @whereJsonContains(key: "tags")): [Post!]! @all @orderBy(column: "id")
+            built(min: Int = 10 @builder(method: "minVotes")): [Post!]! @all @orderBy(column: "id")
+            conditioned(where: _ = {column: TITLE, value: "GraphQL 101"} @whereConditions(columns: ["title"])): [Post!]!
+                @all @orderBy(column: "id")
+            nested(filter: Filter @spread): [Post!]! @all @orderBy(column: "id")
+        }
+        input Filter { mode: Trashed = ONLY @trashed }
+        type Post { id: ID! }
+        "#,
+    );
+    let provider = laravel_lighthouse::LighthouseServiceProvider::new(schema)
+        .model::<common::Post>()
+        .searchable(common::Post::search);
+    let app = common::app_from(common::configure_with(provider)).await;
+    app.scope(async || {
+        laravel::db::default_connection()?
+            .query("UPDATE posts SET deleted_at='2026-03-01 00:00:00' WHERE id = 2")
+            .statement()
+            .await?;
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+    .unwrap();
+
+    let query = "query (
+        $order: [QueryOrderedByOrderByClause!], $mode: Trashed, $term: String,
+        $tag: String, $min: Int, $where: QueryConditionedWhereWhereConditions
+    ) {
+        ordered(by: $order) { id }
+        trashed(mode: $mode) { id }
+        keyed(id: 2, mode: $mode) { id }
+        searched(term: $term) { id }
+        tagged(tag: $tag) { id }
+        built(min: $min) { id }
+        conditioned(where: $where) { id }
+        nested(filter: {mode: $mode}) { id }
+    }";
+    let omitted = app.graphql_with(query, json!({})).await;
+    omitted.assert_graphql_ok();
+    assert_eq!(ids(&omitted, "data.ordered"), ["4", "3", "1"]);
+    assert_eq!(ids(&omitted, "data.trashed"), ["2"]);
+    assert_eq!(ids(&omitted, "data.keyed"), ["2"]);
+    assert_eq!(ids(&omitted, "data.searched"), ["3"]);
+    assert_eq!(ids(&omitted, "data.tagged"), ["1"]);
+    assert_eq!(ids(&omitted, "data.built"), ["1", "3"]);
+    assert_eq!(ids(&omitted, "data.conditioned"), ["3"]);
+    // The input field default inside @spread must not lift the soft-delete scope.
+    assert_eq!(ids(&omitted, "data.nested"), ["1", "3", "4"]);
+
+    let nulls = app
+        .graphql_with(
+            query,
+            json!({ "order": null, "mode": null, "term": null, "tag": null, "min": null, "where": null }),
+        )
+        .await;
+    nulls.assert_graphql_ok();
+    assert!(ids(&nulls, "data.keyed").is_empty());
+    for field in [
+        "ordered",
+        "trashed",
+        "searched",
+        "tagged",
+        "built",
+        "conditioned",
+        "nested",
+    ] {
+        assert_eq!(ids(&nulls, &format!("data.{field}")), ["1", "3", "4"], "{field}");
+    }
+}
+
+#[laravel::test]
+async fn omitted_variable_inside_a_supplied_builder_input_keeps_the_nullable_field() {
+    let schema = common::lighthouse()
+        .builder_method("byBody", |query, value| {
+            if let Some(body) = value.get("body") {
+                query.where_eq("body", body.clone());
+            }
+        })
+        .schema_sdl(
+            r#"
+            input Filter { body: String = null }
+            type Query {
+                posts(filter: Filter = {body: "Borrow wisely"} @builder(method: "byBody")): [Post!]! @all
+            }
+            type Post { id: ID! }
+            "#,
+        );
+    let provider = laravel_lighthouse::LighthouseServiceProvider::new(schema).model::<common::Post>();
+    let app = common::app_from(common::configure_with(provider)).await;
+
+    app.graphql_with(
+        "query ($body: String) { posts(filter: {body: $body}) { id } }",
+        json!({}),
+    )
+    .await
+    .assert_graphql_ok()
+    .assert_json_path("data.posts", json!([{ "id": "2" }]));
+}
+
+#[laravel::test]
 async fn where_key_fields_keep_scope_overriding_defaults_for_omitted_variables() {
     let schema = common::lighthouse().schema_sdl(
         r#"

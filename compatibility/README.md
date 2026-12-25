@@ -50,9 +50,16 @@ The [omitted variable cases](https://github.com/ozkanozcan/laravel-lighthouse-ru
 compare an absent argument, a declared variable omitted from the request
 (`variables: {}`), explicit `null` and a supplied value. For an omitted
 variable, both implementations skip `@scope` and the custom resolver's `@eq`
-filter. They keep the schema defaults for `@in`, `@like`, `@whereNull` and
-`@limit`. Run
+filter. They keep the schema defaults for `@in`, `@like`, `@whereNull`, `@limit`,
+`@orderBy`, `@trashed`, `@search`, `@whereJsonContains`, `@builder` and `@whereConditions`.
+The search cases use Laravel Scout and Laravel Rust's database search on SQLite.
+Run
 `composer test -- --filter 'with an omitted variable'` to see them.
+
+Two filters differ with explicit `null`. For `@orderBy`, PHP returns a field error
+and Rust uses the field's fixed order. For `@whereJsonContains`, PHP matches no
+notes in this fixture and Rust skips the filter. These cases use `phpError`
+and `rustNotes`, respectively, to check both responses.
 
 The [mutation cases](tests/MutationCases.php) check the response and every row
 after `@delete`, `@restore` and `@forceDelete` with `@whereKey`. By default,

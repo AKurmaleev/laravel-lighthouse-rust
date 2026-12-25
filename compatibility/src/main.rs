@@ -4,18 +4,23 @@ use laravel::Application;
 use laravel::config::{Env, database::ConnectionConfig};
 use laravel::db;
 use laravel::model::model;
+use laravel::search::Searchable;
 use laravel::time::Timestamp;
+use laravel_lighthouse::query::QuerySpec;
 use laravel_lighthouse::{Lighthouse, LighthouseServiceProvider, MakesGraphQLRequests};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-#[model(table = "notes")]
+#[model(table = "notes", searchable)]
 struct Note {
     id: i64,
+    #[search]
     title: String,
     label: Option<String>,
     deleted_at: Option<Timestamp>,
 }
+
+impl Searchable for Note {}
 
 #[derive(Deserialize)]
 struct Case {
@@ -30,6 +35,7 @@ struct NoteState {
     title: String,
     label: Option<String>,
     deleted_at: Option<String>,
+    tags: String,
 }
 
 #[derive(Serialize)]
@@ -57,17 +63,21 @@ async fn main() -> laravel::Result<()> {
 }
 
 fn application() -> Application {
+    let tagged = |query: &mut QuerySpec, value: &Value| {
+        query.where_eq("label", value.clone());
+    };
     let lighthouse = Lighthouse::new()
         .schema_sdl(include_str!("../schema.graphql"))
-        .scope("Note", "tagged", |query, value| {
-            query.where_eq("label", value.clone());
-        })
+        .scope("Note", "tagged", tagged)
+        .builder_method("Compatibility\\Note@scopeTagged", tagged)
         .resolver("NoteReport", |info| async move {
             let query = info.enhance_builder(Note::query().order_by(Note::id), &[])?;
             let notes = query.get().await.map_err(laravel_lighthouse::Error::internal)?;
             Ok(serde_json::json!(notes))
         });
-    let provider = LighthouseServiceProvider::new(lighthouse).model::<Note>();
+    let provider = LighthouseServiceProvider::new(lighthouse)
+        .model::<Note>()
+        .searchable(Note::search);
 
     // The test app must never inherit a developer's database settings.
     let env = Env::from_iter([

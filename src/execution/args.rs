@@ -751,8 +751,20 @@ pub(super) fn is_comparison_or_spread(def: &InputValueDef) -> bool {
         .any(|d| matches!(d.name.as_str(), "eq" | "neq" | "where" | "spread"))
 }
 
-/// Read filters that distinguish omission from null.
+/// Model reads can restore these defaults when a variable supplies the whole argument.
 pub(super) fn tracks_omission(def: &InputValueDef) -> bool {
+    tracks_nested_omission(def)
+        || (def.default.is_some()
+            && def.directives().iter().any(|d| {
+                matches!(
+                    d.name.as_str(),
+                    "orderBy" | "trashed" | "search" | "whereJsonContains" | "builder" | "whereConditions"
+                )
+            }))
+}
+
+/// Filters that also distinguish omission from null inside supplied inputs.
+pub(super) fn tracks_nested_omission(def: &InputValueDef) -> bool {
     if is_comparison_or_spread(def) || def.has_directive("scope") {
         return true;
     }

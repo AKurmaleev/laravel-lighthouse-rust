@@ -106,15 +106,30 @@ fn omit_undefined(ctx: &async_graphql::Context<'_>, args: &mut Row, plan: &Field
         true
     }
 
+    // Only a direct argument on a model read may opt into deleted rows by default.
+    // A nested @spread or a write must not acquire that override.
+    fn restore_scope_default(def: &InputValueDef, direct_model_read: bool) -> bool {
+        args::is_comparison_or_spread(def)
+            || (direct_model_read && def.has_directive("trashed") && !def.has_directive("withoutGlobalScopes"))
+    }
+
     fn restore_filter(
         document: &Document,
         def: &InputValueDef,
         literal: &Value,
         row: &mut Row,
         missing: &HashSet<Name>,
-        allow_spread_default: bool,
+        direct_model_read: bool,
     ) {
-        if !args::tracks_omission(def) {
+        let can_restore = !args::overrides_scopes(def) || restore_scope_default(def, direct_model_read);
+        // supplied() also removes missing fields inside objects and lists. A default
+        // on the argument alone must not change the contents of a supplied input.
+        let tracked = if direct_model_read && can_restore && matches!(literal, Value::Variable(_)) {
+            args::tracks_omission(def)
+        } else {
+            args::tracks_nested_omission(def)
+        };
+        if !tracked {
             return;
         }
         let Some(value) = row.get_mut(&def.name) else { return };
@@ -129,11 +144,9 @@ fn omit_undefined(ctx: &async_graphql::Context<'_>, args: &mut Row, plan: &Field
                     restore_filter(document, field, raw, values, missing, false);
                 }
             }
-        } else if (!spread || allow_spread_default) && !supplied(Some(literal), value, missing) {
-            // Preserve comparison defaults even when the argument also controls a scope.
-            // Other filters must not implicitly disable global or soft-delete scopes.
+        } else if (!spread || direct_model_read) && !supplied(Some(literal), value, missing) {
             if let Some(default) = &def.default
-                && (!args::overrides_scopes(def) || args::is_comparison_or_spread(def))
+                && can_restore
             {
                 *value = to_json(default.clone());
             } else {
@@ -147,13 +160,14 @@ fn omit_undefined(ctx: &async_graphql::Context<'_>, args: &mut Row, plan: &Field
     };
     // Only the raw field still identifies which nulls came from omitted variables.
     let argument = |name: &str| ctx.item.node.get_argument(name).map(|arg| &arg.node);
+    let model_read = !plan.is_mutation() && !matches!(plan.resolver, plan::Resolver::Custom(_));
     if plan.has_where_key {
         // Key filters apply defaults recursively in coerce_filters.
         args.retain(|name, value| supplied(argument(name), value, &missing.0));
-        // It skips scope-overriding arguments, so restore their comparison defaults here.
+        // It skips scope-overriding arguments, so restore eligible field defaults here.
         for def in &plan.field.args {
             if args::overrides_scopes(def)
-                && args::is_comparison_or_spread(def)
+                && restore_scope_default(def, model_read)
                 && argument(&def.name).is_some()
                 && !args.contains_key(&def.name)
                 && let Some(default) = &def.default
@@ -166,10 +180,9 @@ fn omit_undefined(ctx: &async_graphql::Context<'_>, args: &mut Row, plan: &Field
 
     // Only model reads restore a whole top-level spread. Other spread defaults can
     // inject unrelated resolver arguments or enable directives such as @withoutGlobalScopes.
-    let allow_spread_default = !matches!(plan.resolver, plan::Resolver::Custom(_));
     for def in &plan.field.args {
         if let Some(raw) = argument(&def.name) {
-            restore_filter(document, def, raw, args, &missing.0, allow_spread_default);
+            restore_filter(document, def, raw, args, &missing.0, model_read);
         }
     }
 }
@@ -344,7 +357,8 @@ impl GraphQL {
             for plan in &mut plans {
                 plan.enhancement = enhancement::supported(&document, &lighthouse, plan);
                 // A custom query can apply @eq through ResolveInfo::enhance_builder.
-                plan.tracks_missing_variables |= plan.enhancement && plan.field.args.iter().any(args::tracks_omission);
+                plan.tracks_missing_variables |=
+                    plan.enhancement && plan.field.args.iter().any(args::tracks_nested_omission);
             }
             Arc::new(enhancement::State::new(&document, &lighthouse))
         };
