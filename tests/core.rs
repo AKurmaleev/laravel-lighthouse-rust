@@ -284,6 +284,69 @@ async fn paginated_has_many_falls_back_to_a_source_with_only_select_and_aggregat
     assert_paginated_has_many_fallback().await;
 }
 
+#[tokio::test]
+async fn a_direct_only_source_can_decline_morph_pages_and_keep_pivot_queries_per_parent() {
+    let graphql = GraphQL::build(Lighthouse::new().schema_sdl(
+        r#"
+        type Query { users: [User!]! @all @orderBy(column: "id") }
+        type User {
+            comments: [Comment!]! @morphMany(type: PAGINATOR)
+            saved: [Post!]! @belongsToMany(type: PAGINATOR)
+        }
+        type Comment { id: ID! }
+        type Post { id: ID! pivot: Bookmark }
+        type Bookmark { label: String! }
+        "#,
+    ))
+    .unwrap();
+    let memory = source();
+    memory.tables.lock().unwrap().extend([
+        (
+            "comments".to_owned(),
+            serde_json::from_value(json!([
+                {"id": 10, "commentable_id": 1, "commentable_type": "post"},
+                {"id": 11, "commentable_id": 1, "commentable_type": "user"}
+            ]))
+            .unwrap(),
+        ),
+        (
+            "post_user".to_owned(),
+            serde_json::from_value(json!([
+                {"user_id": 1, "post_id": 2, "label": "first"},
+                {"user_id": 2, "post_id": 2, "label": "second"}
+            ]))
+            .unwrap(),
+        ),
+    ]);
+    let source = Arc::new(PageSource(memory, Mutex::default()));
+    let response = graphql
+        .execute_json(
+            "{ users {
+                comments(first: 1) { data { id } paginatorInfo { total } }
+                saved(first: 1) { data { id pivot { label } } }
+            } }",
+            Context::new(source.clone()),
+        )
+        .await;
+    assert_eq!(
+        response,
+        json!({ "data": { "users": [
+            {
+                "comments": { "data": [{"id": "11"}], "paginatorInfo": {"total": 1} },
+                "saved": { "data": [{"id": "2", "pivot": {"label": "first"}}] }
+            },
+            {
+                "comments": { "data": [], "paginatorInfo": {"total": 0} },
+                "saved": { "data": [{"id": "2", "pivot": {"label": "second"}}] }
+            }
+        ] } })
+    );
+    let calls = source.1.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0.column, "commentable_id");
+    assert_eq!(calls[0].0.keys.len(), 2);
+}
+
 async fn assert_paginated_has_many_fallback() {
     let graphql = GraphQL::build(Lighthouse::new().schema_sdl(
         r#"

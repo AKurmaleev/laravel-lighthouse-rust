@@ -629,30 +629,40 @@ For example, `comments: [Comment!]! @morphMany(type: PAGINATOR)` returns a `Comm
 `CommentSimplePaginator` and `CONNECTION` a `CommentConnection`. Omitting `type` keeps the plain list.
 Unknown pagination types fail at schema build time.
 
-On SQLite, paginated `@hasMany` fields can batch up to 1,000 parent keys with the same filters, ordering
-and page. A page past the end still reports the parent's total. `SIMPLE` uses one extra row to detect
-the next page. It batches ordered lookups with a suitable foreign-key index and otherwise keeps the
-limited per-parent queries, which can stop at that extra row.
+On SQLite, all six directives can batch up to 1,000 parent keys with the same filters, ordering and page.
+Each parent gets its own slice. A page past the end still reports the parent's total. `SIMPLE` uses
+one extra row to detect the next page. Small groups and requests inside a Laravel transaction keep
+the per-parent queries. Transactional reads stay in the calling task.
 
-For short pages, index the foreign key followed by the sort columns. The adapter checks the current
-table and indexes once per batch. Indexed lookups can use up to eight page queries, limited by the
-connection pool. Without a foreign-key index the adapter can group matching row IDs in SQLite.
-For `first: 0`, a paginator or connection only counts matches. Small groups and requests inside
-an open Laravel transaction keep the per-parent queries. Transactional reads stay in the calling task.
+For `@hasMany` and `@morphMany`, index the foreign key followed by the sort columns. The adapter
+checks the current table and indexes once per batch. Indexed lookups can use up to eight page queries,
+limited by the connection pool. Without a foreign-key index, the adapter can group matching row IDs in
+SQLite for a paginator or connection. `SIMPLE` keeps the limited per-parent queries unless an index
+supports the ordered lookup. With `first: 0`, a paginator or connection only counts matches. `SIMPLE`
+returns an empty page without reading matches.
 
-For predictable pages, end the sort order with a unique column such as `id`. If a tie affects a visible row,
-SQLite can return different rows for an individual parent. The same can happen without an explicit order
-when a table has an index. In these cases the adapter repeats only the affected parent's row query
-and keeps the total from the batch. A tie confined to the extra row fetched by
-`SIMPLE` needs no extra query.
+For predictable pages, end the sort order with a unique column such as `id`. If a tie affects a visible
+row, SQLite can return different rows for an individual parent. The same can happen without an explicit
+order when a table has an index. For these two direct relations, the adapter repeats the affected
+parent's row query and keeps the total from the batch. A tie confined to the extra row fetched by
+`SIMPLE` needs no extra query. If a foreign-key index cannot serve the requested order and the order
+omits the primary key, the adapter keeps the original queries to avoid sorting twice.
 
-If a foreign-key index cannot serve the requested order and the order omits the primary key, the adapter
-keeps the original queries to avoid sorting twice. Views, tables without an accessible rowid and
-tables with virtual generated columns also use the original queries. Fewer queries do not always
-mean lower latency. Set `LIGHTHOUSE_BATCHLOAD_RELATIONS=false` to load each parent separately.
+For `@belongsToMany`, `@hasManyThrough`, `@morphToMany` and `@morphedByMany`, SQLite filters both
+tables before paging the matching links. Two links to the same record count twice and keep their
+own `pivot` attributes. A tie affecting a visible row or a join key that SQLite matches differently
+from the loader triggers the original queries only for that parent. If the table layout itself is
+unsuitable, the whole group uses the original queries.
 
-Custom data sources can implement `DataSource::select_partitioned`. The default returns `Ok(None)`, which
-keeps the per-parent queries. An implementation can also return `Ok(None)` for a query it cannot batch.
+Views, tables without an accessible rowid and tables with virtual generated columns also use the
+original queries. Fewer queries do not always mean lower latency. Set `LIGHTHOUSE_BATCHLOAD_RELATIONS=false`
+to load each parent separately.
+
+Custom data sources can implement `DataSource::select_partitioned` for direct relations and
+`DataSource::select_partitioned_via` for pivot or through relations independently. Both default to
+`Ok(None)`, which keeps the per-parent queries. For a partially supported pivot batch, return the
+resolved pages in `PartitionBatch::pages` and the keys to load separately in `PartitionBatch::retry`.
+Keys omitted from both lists have no matches.
 Outside a Tokio runtime, provide a spawner with `Context::with_spawner` to enable batching.
 
 ## Custom where conditions
@@ -813,8 +823,8 @@ Uploads follow the GraphQL multipart request specification: declare
   `.resolver("CreateNote", |info| async move { ... Note::create().title(title).await ... })`.
 - `@hasOneThrough` and `@hasManyThrough` need the `through` model; irregular morph names need `morphName`.
 - `@find` needs at least one argument with a query directive (`@eq`, `@whereKey`, ...).
-- Plain relations are batched by default. Of the [paginated relations](#paginated-relations), the framework
-  batches only `@hasMany` on SQLite and loads unsupported queries separately for each parent.
+- Plain relations are batched by default. The framework can batch [paginated relations](#paginated-relations)
+  on SQLite and loads unsupported queries separately for each parent.
 - `@guard` checks the one user type you register; the `with` guard names are reported, not selected.
 - `@throttle(name:)` (named limiters) is not supported. `@upload` ignores `public`, and a multipart request carries at
   most ten files, named `0` to `9`. Nested mutations do not create through relations or `@morphTo` targets.

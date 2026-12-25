@@ -9,7 +9,7 @@ use serde_json::{Map, Value as Json, json};
 
 use super::args::{BuilderArgs, builder_args, collect_rules, finalize, inject, prepare, transform};
 use super::loader::{AggregateBatch, AggregateKey, Batch, BatchLoader, KeyValue, PivotRows, RelationKey, load_related};
-use super::plan::{FieldPlan, ModelRef, MorphTo, Relation, RelationKind, Resolver};
+use super::plan::{FieldPlan, ModelRef, MorphTo, Relation, Resolver};
 use super::value::{Enums, integer_id};
 use crate::datasource::{Context, Mutation, MutationOutput, Row};
 use crate::error::{Error, Result};
@@ -1066,8 +1066,7 @@ async fn relation_field(
 
     let loader = loader.filter(|_| shared.lighthouse.settings.batchload_relations);
     if let Some(pagination) = pagination {
-        if relation.kind == RelationKind::HasMany
-            && spec.offset.is_none()
+        if spec.offset.is_none()
             && let Some(loader) = loader
         {
             let (first, page) = page_args(pagination, final_args)?;
@@ -1078,13 +1077,17 @@ async fn relation_field(
 
             let id = format!("{}|{spec:?}|{:?}|{first}|{page}", plan.reference(), pagination.kind);
             let partition = Partition {
-                column: relation.foreign.clone(),
+                column: relation
+                    .pivot
+                    .as_ref()
+                    .map_or(&relation.foreign, |pivot| &pivot.foreign_pivot_key)
+                    .clone(),
                 keys: Vec::new(),
                 offset: (page - 1).saturating_mul(first),
                 limit: first + u64::from(simple),
                 include_total: !simple,
             };
-            if let Some((rows, total)) = loader.loader().page(id, &value, &spec, partition).await? {
+            if let Some((rows, total)) = loader.loader().page(id, &value, &spec, partition, relation).await? {
                 return paginate_rows(context, rows, total, pagination, final_args);
             }
         }

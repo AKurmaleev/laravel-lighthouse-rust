@@ -1,10 +1,12 @@
 //! Per-parent pagination for SQLite. The builder still applies all model predicates and binds the values.
 
+mod via;
+
 use ::laravel::Result;
 use ::laravel::db::{self, Builder, col};
 
 use super::{DynRow, LaravelSource, Tables, builder, decode_column, internal, text_key_value};
-use crate::query::{Partition, PartitionPage, QuerySpec};
+use crate::query::{HasPivot, Partition, PartitionBatch, PartitionPage, QuerySpec};
 
 // Parent index, row number, total and ambiguity flag precede the model columns.
 const MODEL_START: usize = 4;
@@ -15,6 +17,14 @@ const MAX_BINDINGS: usize = 32_766;
 // Only simple, quoted identifiers and fixed directions enter raw SQL.
 fn simple_column(column: &str) -> bool {
     !column.is_empty() && column.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+}
+
+// Derived tables do not inherit SQLite's implicit rowid aliases.
+fn page_column(column: &str) -> bool {
+    simple_column(column)
+        && !["rowid", "oid", "_rowid_"]
+            .iter()
+            .any(|alias| column.eq_ignore_ascii_case(alias))
 }
 
 fn order_clause(query: &QuerySpec) -> String {
@@ -60,14 +70,17 @@ fn supports_order(query: &QuerySpec, primary: Option<&str>, indexes: &[Vec<(Opti
 // Inspect once per batch. A long-lived source can outlive a schema change or see
 // a temporary table shadowing the original. Views and virtual columns may evaluate
 // expressions outside the requested page, even on a row fetched only to detect ties.
+fn rowid_table(table: &str) -> Builder {
+    db::table(db::raw!("pragma_table_list({table})")).select([db::raw!(
+        "count(*) = 1 and max(type) = 'table' and max(wr) = 0 and not exists \
+        (select 1 from pragma_table_xinfo({table}) where hidden = 2 or name = '_rowid_' collate nocase)"
+    )])
+}
+
 async fn page_plan(query: &QuerySpec, foreign: &str) -> Result<Option<Plan>> {
     let table = query.table.as_str();
-    let info = db::table(db::raw!("pragma_table_list({table})"))
-        .select((
-            db::raw!(
-                "count(*) = 1 and max(type) = 'table' and max(wr) = 0 and not exists \
-                (select 1 from pragma_table_xinfo({table}) where hidden = 2 or name = '_rowid_' collate nocase)"
-            ),
+    let info = rowid_table(table)
+        .add_select((
             // Only complete indexes beginning with the foreign key. An explicit COLLATE
             // can override the column's collation, leaving a full scan for every parent.
             db::raw!(
@@ -148,12 +161,19 @@ fn indexed(query: &QuerySpec, tables: &Tables, partition: &Partition, keys: &str
     pages.add_select([db::expr(ids).alias("ids")])
 }
 
+// SQLite lets WHERE refer to SELECT aliases. Filter in a separate scope so
+// a missing column cannot silently resolve to a batch alias such as fk or rid.
+fn filtered_rows(query: Builder) -> Builder {
+    let rows = query.select(("*", col("_rowid_").alias("_rowid_")));
+    db::table(db::sub(rows, "filtered"))
+}
+
 // A lookup per parent would repeatedly scan an unindexed table. Group compact rowids
 // instead, and load model columns only for the requested slice.
 fn grouped(query: &QuerySpec, tables: &Tables, partition: &Partition, keys: &str) -> Builder {
     let foreign = &partition.column;
     let values = db::table(db::raw!("json_each({keys})")).select([db::raw!("+value")]);
-    let input = builder(query, tables, false).filter(col(foreign).is_in(values));
+    let input = filtered_rows(builder(query, tables, false).filter(col(foreign).is_in(values)));
     let total = db::raw!("count(*)");
     let groups = if partition.limit > 0 && query.orders.is_empty() && !query.conditions.is_empty() {
         // A filter can change scan order even without an ORDER BY. Record it before grouping.
@@ -246,49 +266,70 @@ fn page_query(query: &QuerySpec, tables: &Tables, partition: &Partition, keys: &
 
 pub(super) async fn select(
     source: &LaravelSource,
-    query: QuerySpec,
+    mut query: QuerySpec,
+    pivot: Option<HasPivot>,
     partition: Partition,
-) -> crate::error::Result<Option<Vec<PartitionPage>>> {
-    // SQLite uses the generic SQLITE_ERROR for malformed JSON. Repeat the original queries so
-    // only the affected parent reports the error, even if it came from a tie-break retry.
-    let result = load(source, query, partition).await;
+) -> crate::error::Result<Option<PartitionBatch>> {
+    let connection = db::default_connection().map_err(internal)?;
+    if connection.driver() != db::Driver::Sqlite {
+        return Ok(None);
+    }
+    // Direct counts never evaluate the requested sort columns.
+    if partition.limit == 0 && pivot.is_none() {
+        query.orders.clear();
+    }
+    // When each parent would have its own lookup, skip even the layout check.
+    let capacity = (connection.configuration().max_connections as usize).clamp(1, 8);
+    if partition.keys.len() <= capacity
+        || partition.offset.saturating_add(partition.limit) >= i64::MAX as u64
+        || !simple_column(&query.table)
+        || query.table.eq_ignore_ascii_case("parents")
+        || !page_column(&partition.column)
+        || query.orders.iter().any(|o| !page_column(&o.column))
+    {
+        return Ok(None);
+    }
+    let result = match pivot {
+        Some(pivot) => via::load(source, query, pivot, partition).await,
+        // An unordered SIMPLE lookup can stop at the lookahead. For two keys,
+        // even an indexed batch needs two reads including the layout check.
+        None if !partition.include_total && (query.orders.is_empty() || partition.keys.len() <= 2) => return Ok(None),
+        None => load(source, query, partition, capacity)
+            .await
+            .map(|pages| pages.map(Into::into)),
+    };
+    // SQLite uses generic errors for malformed JSON and for a combined model/pivot result wider
+    // than its column limit. Retry per parent to isolate malformed JSON or use narrower projections.
+    // Propagate other SQL errors.
     if let Err(error) = &result
         && let Some(db::DatabaseError::Database(server)) = error.downcast_ref()
-        && server.message == "malformed JSON"
+        && matches!(
+            server.message.as_str(),
+            "malformed JSON" | "too many columns in result set"
+        )
     {
         return Ok(None);
     }
     result.map_err(internal)
 }
 
+fn normalize_keys(tables: &Tables, table: &str, partition: &mut Partition) {
+    if let Some(info) = tables.get(table) {
+        for key in &mut partition.keys {
+            if let Some(text) = text_key_value(&partition.column, key, &info.text_keys) {
+                *key = text.into();
+            }
+        }
+    }
+}
+
 async fn load(
     source: &LaravelSource,
-    mut query: QuerySpec,
+    query: QuerySpec,
     mut partition: Partition,
+    capacity: usize,
 ) -> Result<Option<Vec<PartitionPage>>> {
-    // The per-parent count never evaluates the requested sort columns.
-    if partition.limit == 0 {
-        query.orders.clear();
-    }
-    // When each parent would have its own lookup, skip even the layout check.
-    // Unordered SIMPLE can stop at the lookahead in the original query.
     let n = partition.keys.len();
-    let capacity = (db::default_connection()?.configuration().max_connections as usize).clamp(1, 8);
-    if n <= capacity
-        || partition.offset.saturating_add(partition.limit) >= i64::MAX as u64
-        || (!partition.include_total && query.orders.is_empty())
-        || !simple_column(&query.table)
-        || query.table.eq_ignore_ascii_case("parents")
-        || !simple_column(&partition.column)
-        || query.orders.iter().any(|o| {
-            !simple_column(&o.column)
-                || ["rowid", "oid", "_rowid_"]
-                    .iter()
-                    .any(|id| id.eq_ignore_ascii_case(&o.column))
-        })
-    {
-        return Ok(None);
-    }
     let Some(plan) = page_plan(&query, &partition.column).await? else {
         return Ok(None);
     };
@@ -298,11 +339,14 @@ async fn load(
         return Ok(None);
     }
     let tables = source.tables(&[&query]).await;
-    if let Some(info) = tables.get(&query.table) {
-        for key in &mut partition.keys {
-            if let Some(text) = text_key_value(&partition.column, key, &info.text_keys) {
-                *key = text.into();
-            }
+    normalize_keys(&tables, &query.table, &mut partition);
+
+    // A correlated lookup can resolve a missing column to an alias in the outer query.
+    // Check the original SQL before adding those aliases. Bound values are separate.
+    if plan == Plan::Seek && (!query.conditions.is_empty() || !query.orders.is_empty()) {
+        let sql = builder(&query, &tables, true).to_sql()?;
+        if sql.text().to_ascii_lowercase().contains("__lighthouse_") {
+            return Ok(None);
         }
     }
 
