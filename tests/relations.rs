@@ -607,6 +607,33 @@ async fn paginated_relations_do_not_resolve_missing_filter_columns_to_batch_alia
 }
 
 #[laravel::test]
+async fn paginated_relations_preserve_implicit_sqlite_rowid_keys() {
+    let lighthouse = common::lighthouse().schema_sdl(
+        r#"
+        type Query { users: [User!]! @all @orderBy(column: "id") }
+        type User {
+            posts: [Post!]! @hasMany(foreignKey: "RoWiD", type: PAGINATOR) @orderBy(column: "id")
+            roles: [Role!]! @belongsToMany(foreignPivotKey: "oid", type: PAGINATOR) @orderBy(column: "id")
+        }
+        type Post { id: ID! }
+        type Role { id: ID! }
+        "#,
+    );
+    let provider = LighthouseServiceProvider::new(lighthouse).model::<common::User>();
+    let (batched, unbatched) = pagination_apps(provider, async || add_users_through(12).await).await;
+    let query = "{
+        users {
+            posts(first: 1) { data { id } paginatorInfo { total } }
+            roles(first: 1) { data { id } paginatorInfo { total } }
+        }
+    }";
+    assert_same_page(&batched, &unbatched, query)
+        .await
+        .assert_json_path("data.users.1.posts.data", json!([{"id": "2"}]))
+        .assert_json_path("data.users.2.roles.data", json!([{"id": "2"}]));
+}
+
+#[laravel::test]
 async fn wide_belongs_to_many_pages_fall_back_when_combined_columns_exceed_sqlite_limit() {
     let lighthouse = common::lighthouse().schema_sdl(
         r#"

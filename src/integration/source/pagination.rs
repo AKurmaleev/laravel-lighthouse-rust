@@ -19,6 +19,14 @@ fn simple_column(column: &str) -> bool {
     !column.is_empty() && column.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
 }
 
+// Derived tables do not inherit SQLite's implicit rowid aliases.
+fn page_column(column: &str) -> bool {
+    simple_column(column)
+        && !["rowid", "oid", "_rowid_"]
+            .iter()
+            .any(|alias| column.eq_ignore_ascii_case(alias))
+}
+
 fn order_clause(query: &QuerySpec) -> String {
     let mut clause = String::new();
     for (index, order) in query.orders.iter().enumerate() {
@@ -276,13 +284,8 @@ pub(super) async fn select(
         || partition.offset.saturating_add(partition.limit) >= i64::MAX as u64
         || !simple_column(&query.table)
         || query.table.eq_ignore_ascii_case("parents")
-        || !simple_column(&partition.column)
-        || query.orders.iter().any(|o| {
-            !simple_column(&o.column)
-                || ["rowid", "oid", "_rowid_"]
-                    .iter()
-                    .any(|id| id.eq_ignore_ascii_case(&o.column))
-        })
+        || !page_column(&partition.column)
+        || query.orders.iter().any(|o| !page_column(&o.column))
     {
         return Ok(None);
     }
