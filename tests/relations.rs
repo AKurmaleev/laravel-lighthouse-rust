@@ -567,6 +567,55 @@ async fn repeated_pivot_links_count_as_separate_memberships() {
 }
 
 #[laravel::test]
+async fn wide_belongs_to_many_pages_fall_back_when_combined_columns_exceed_sqlite_limit() {
+    let lighthouse = common::lighthouse().schema_sdl(
+        r#"
+        type Query { users: [User!]! @all @orderBy(column: "id") }
+        type User {
+            id: ID!
+            clubs: [Club!]! @belongsToMany(type: PAGINATOR) @orderBy(column: "id")
+        }
+        type Club { id: ID! }
+        "#,
+    );
+    let provider = LighthouseServiceProvider::new(lighthouse).model::<common::User>();
+    let (batched, unbatched) = pagination_apps(provider, async || {
+        let columns = (0..1_000)
+            .map(|index| format!("wide_{index} INTEGER"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        // Each table fits by itself. Pivot paging combines both tables and metadata in one SELECT,
+        // which exceeds SQLite's result-column limit.
+        let sql = format!(
+            "CREATE TABLE clubs (id INTEGER PRIMARY KEY, {columns});
+             CREATE TABLE club_user (user_id INTEGER, club_id INTEGER, {columns});
+             INSERT INTO clubs(id) VALUES (1);
+             INSERT INTO club_user(user_id, club_id) VALUES (1, 1);"
+        );
+        db::default_connection()?
+            .query(db::AssertSqlSafe(sql))
+            .unprepared()
+            .await?;
+        Ok(())
+    })
+    .await;
+
+    let query = r#"{
+        users {
+            id
+            clubs(first: 1) { data { id } paginatorInfo { total } }
+        }
+    }"#;
+    assert_same_page(&batched, &unbatched, query)
+        .await
+        .assert_json_path(
+            "data.users.0.clubs",
+            json!({"data": [{"id": "1"}], "paginatorInfo": {"total": 1}}),
+        )
+        .assert_json_path("data.users.1.clubs", json!({"data": [], "paginatorInfo": {"total": 0}}));
+}
+
+#[laravel::test]
 async fn paginated_pivots_keep_the_loaders_key_matching_and_index_order() {
     let lighthouse = common::lighthouse().schema_sdl(
         r#"

@@ -286,11 +286,15 @@ pub(super) async fn select(
         None if !partition.include_total && (query.orders.is_empty() || partition.keys.len() <= 2) => return Ok(None),
         None => load(source, query, partition, capacity).await,
     };
-    // SQLite uses the generic SQLITE_ERROR for malformed JSON. Repeat the original queries so
-    // only the affected parent reports the error, even if it came from a tie-break retry.
+    // SQLite uses generic errors for malformed JSON and for a combined model/pivot result wider
+    // than its column limit. Retry per parent to isolate malformed JSON or use narrower projections.
+    // Propagate other SQL errors.
     if let Err(error) = &result
         && let Some(db::DatabaseError::Database(server)) = error.downcast_ref()
-        && server.message == "malformed JSON"
+        && matches!(
+            server.message.as_str(),
+            "malformed JSON" | "too many columns in result set"
+        )
     {
         return Ok(None);
     }
