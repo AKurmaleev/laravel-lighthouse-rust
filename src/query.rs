@@ -186,7 +186,8 @@ pub struct HasCondition {
     pub amount: i64,
 }
 
-/// The pivot part of a [`HasCondition`].
+/// A pivot or intermediate table used by a [`HasCondition`] or
+/// [`DataSource::select_partitioned_via`](crate::DataSource::select_partitioned_via).
 #[derive(Debug, Clone, PartialEq)]
 pub struct HasPivot {
     /// The pivot table query, with any type condition.
@@ -286,11 +287,12 @@ impl QuerySpec {
     }
 }
 
-/// How [`select_partitioned`](crate::DataSource::select_partitioned) pages each key of a column.
+/// How [direct](crate::DataSource::select_partitioned) and [indirect](crate::DataSource::select_partitioned_via)
+/// lookups page each key of a column.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct Partition {
-    /// The column on the related table that points to the parent.
+    /// The column that points to the parent, on the related or pivot table.
     pub column: String,
     /// The parent keys to match.
     pub keys: Vec<Json>,

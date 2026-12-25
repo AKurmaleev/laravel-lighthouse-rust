@@ -327,6 +327,7 @@ impl BatchLoader {
         value: &KeyValue,
         query: &QuerySpec,
         mut partition: Partition,
+        relation: &Relation,
     ) -> PageResult {
         let (send, receive) = oneshot::channel();
         let mut ready = None;
@@ -355,10 +356,24 @@ impl BatchLoader {
 
         if let Some(PageBatch { waiters: group, .. }) = ready {
             let source = Arc::clone(&self.source);
-            let query = query.clone();
+            let mut query = query.clone();
+            if relation.pivot.is_none()
+                && let Some((column, morph)) = &relation.morph
+            {
+                query.filter(Condition::eq(column.clone(), morph.clone()));
+            }
+            let via = relation.pivot.as_ref().map(|pivot| {
+                let mut join = pivot.join(&relation.foreign);
+                join.query.trashed = query.trashed;
+                join
+            });
             partition.keys = group.keys().map(KeyValue::to_json).collect();
             let load = async move {
-                let mut pages = source.select_partitioned(query, partition).await.map(|pages| {
+                let result = match via {
+                    Some(pivot) => source.select_partitioned_via(query, pivot, partition).await,
+                    None => source.select_partitioned(query, partition).await,
+                };
+                let mut pages = result.map(|pages| {
                     pages.map(|pages| {
                         pages
                             .into_iter()

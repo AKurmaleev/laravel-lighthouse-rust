@@ -5,7 +5,7 @@ use serde_json::Value as Json;
 use super::plan::Relation;
 use super::resolve::{Shared, apply_global_scopes};
 use crate::error::{Error, Result};
-use crate::query::{Condition, HasCondition, HasPivot, Operator, QuerySpec};
+use crate::query::{Condition, HasCondition, Operator, QuerySpec};
 
 /// The condition for a `@whereConditions` value, or a `@whereHasConditions` value on `relation`.
 pub(crate) fn where_conditions(
@@ -292,21 +292,7 @@ pub(crate) fn has(
 
     let (foreign, pivot) = match &found.pivot {
         None => (found.foreign.clone(), None),
-        Some(pivot) => {
-            let mut query = QuerySpec::table(pivot.table.clone());
-            if let Some((column, value)) = &pivot.morph {
-                query.filter(Condition::eq(column.clone(), value.clone()));
-            }
-            (
-                pivot.foreign_pivot_key.clone(),
-                Some(HasPivot {
-                    query,
-                    foreign_pivot_key: pivot.foreign_pivot_key.clone(),
-                    related_pivot_key: pivot.related_pivot_key.clone(),
-                    related_key: found.foreign.clone(),
-                }),
-            )
-        }
+        Some(pivot) => (pivot.foreign_pivot_key.clone(), Some(pivot.join(&found.foreign))),
     };
 
     Ok(Condition::Has(Box::new(HasCondition {

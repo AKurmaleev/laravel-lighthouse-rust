@@ -7,7 +7,7 @@ use super::args::{has_builder_args, like_condition, parse_rules, where_condition
 use super::value::to_json;
 use crate::error::SchemaError;
 use crate::naming::{plural, singular, snake, table_for};
-use crate::query::{Aggregate, Condition, Order};
+use crate::query::{Aggregate, Condition, HasPivot, Order, QuerySpec};
 use crate::registry::{Lighthouse, ResolverFn};
 use crate::schema::{Directive, Document, FieldDef, HasDirectives, InputValueDef, Kind, Pagination, TypeDef};
 
@@ -107,6 +107,21 @@ pub(crate) struct Pivot {
     pub(crate) related_pivot_key: String,
     /// A polymorphic type column of the pivot and the value it must hold.
     pub(crate) morph: Option<(String, String)>,
+}
+
+impl Pivot {
+    pub(super) fn join(&self, related_key: &str) -> HasPivot {
+        let mut query = QuerySpec::table(self.table.clone());
+        if let Some((column, value)) = &self.morph {
+            query.filter(Condition::eq(column.clone(), value.clone()));
+        }
+        HasPivot {
+            query,
+            foreign_pivot_key: self.foreign_pivot_key.clone(),
+            related_pivot_key: self.related_pivot_key.clone(),
+            related_key: related_key.to_owned(),
+        }
+    }
 }
 
 /// How a relation field finds its rows.
