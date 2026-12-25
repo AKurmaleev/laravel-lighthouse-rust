@@ -177,10 +177,14 @@ fn build(shared: &Shared, model_type: &str, value: &Json) -> Result<Condition> {
     Ok(Condition::All(parts))
 }
 
-/// Normalize only the built-in, non-relation subset used by caller-owned builders.
+/// Normalize the supported non-relation subset used by caller-owned builders.
 /// Unlike native empty groups, non-emitting helper children contribute no predicate.
 #[cfg(feature = "laravel")]
-pub(super) fn enhancement_conditions(value: &Json, columns: &[String]) -> Result<Option<Condition>> {
+pub(super) fn enhancement_conditions(
+    value: &Json,
+    columns: &[String],
+    operators: &[(String, crate::schema::operators::WhereOperatorFn)],
+) -> Result<Option<Condition>> {
     enum Task<'a> {
         Node(&'a Json),
         Group(&'a [Json], bool),
@@ -227,22 +231,51 @@ pub(super) fn enhancement_conditions(value: &Json, columns: &[String]) -> Result
                             .to_owned();
                         let operator = input.get("operator").and_then(Json::as_str).unwrap_or("=");
                         let given = input.get("value");
-                        let scalar_values = match operator {
-                            "Null" | "NotNull" => true,
-                            "In" | "NotIn" | "Between" | "NotBetween" => given
-                                .and_then(Json::as_array)
-                                .is_some_and(|items| items.iter().all(scalar)),
-                            _ => given.is_none_or(scalar),
-                        };
-                        if !scalar_values {
-                            return Err(invalid());
-                        }
-                        // Only the shared built-ins are admitted; never invoke custom dispatch here.
-                        Some(
+                        let condition = if let Some(result) =
+                            crate::schema::operators::apply_callbacks(operators, operator, &column, given)
+                        {
+                            let condition = result?;
+                            let mut pending = vec![&condition];
+                            while let Some(node) = pending.pop() {
+                                match node {
+                                    Condition::All(children) | Condition::Any(children) => {
+                                        pending.extend(children.iter().rev());
+                                    }
+                                    Condition::Compare {
+                                        column,
+                                        value,
+                                        part: None,
+                                        ..
+                                    } if columns.contains(column) && scalar(value) => {}
+                                    Condition::In { column, values, .. }
+                                        if columns.contains(column) && values.iter().all(scalar) => {}
+                                    Condition::Between { column, low, high, .. }
+                                        if columns.contains(column) && scalar(low) && scalar(high) => {}
+                                    Condition::Null { column, .. } if columns.contains(column) => {}
+                                    _ => {
+                                        return Err(Error::internal(
+                                            "Query enhancement produced an unsupported registered condition.",
+                                        ));
+                                    }
+                                }
+                            }
+                            condition
+                        } else {
+                            let scalar_values = match operator {
+                                "Null" | "NotNull" => true,
+                                "In" | "NotIn" | "Between" | "NotBetween" => given
+                                    .and_then(Json::as_array)
+                                    .is_some_and(|items| items.iter().all(scalar)),
+                                _ => given.is_none_or(scalar),
+                            };
+                            if !scalar_values {
+                                return Err(invalid());
+                            }
                             builtin_condition(column, operator, given)
                                 .map_err(|_| invalid())?
-                                .ok_or_else(invalid)?,
-                        )
+                                .ok_or_else(invalid)?
+                        };
+                        Some(condition)
                     }
                 };
                 results.push(leaf);

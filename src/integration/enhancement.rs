@@ -41,11 +41,15 @@ impl ResolveInfo {
     /// Add the supported Lighthouse constraints to a caller-owned canonical model query.
     ///
     /// This opt-in helper is for ordinary named `@field` resolvers on `Query`. Basic
-    /// `@eq`, built-in grouped `@whereConditions` and plain argument `@orderBy` are
-    /// supported directly or through `@spread`; plain input data may remain nested.
-    /// Custom condition handlers/operators, HAS/relations, JSON-specific conditions, other
-    /// query-builder directives, field constraints and resolver-directive replacements
-    /// are unsupported, not silently ignored.
+    /// `@eq`, grouped `@whereConditions` with built-in or registered non-relation leaf
+    /// operators, and plain argument `@orderBy` are supported directly or through `@spread`;
+    /// plain input data may remain nested. Registered leaves dispatch per helper call with
+    /// their optional input value unchanged, including opaque JSON data. Their scalar or
+    /// nested `All`/`Any` output must use known model columns and supported non-relation
+    /// operations. Registration does not establish authorization.
+    /// Custom whole-tree handlers, HAS/relations, JSON-specific conditions, other query-builder
+    /// directives, field constraints and resolver-directive replacements remain unsupported,
+    /// not silently ignored.
     /// Classification follows final schema definitions, including omitted input branches;
     /// it is not limited to directives on values supplied by the current request.
     ///
@@ -96,9 +100,10 @@ impl ResolveInfo {
     /// null, this method returns an error before any scope or database read runs.
     /// Returns an internal error for unsupported operations, missing/conflicting canonical
     /// registration, unknown columns/scopes, malformed built-in conditions or non-additive
-    /// scope output. Custom operator callbacks are not dispatched. All helper
-    /// validation finishes before predicates are appended to the passed builder. Errors
-    /// return no builder and never trigger fallback reads; callback effects are not rolled back.
+    /// scope output. Registered operator callback errors propagate before scopes or database
+    /// reads. All helper validation finishes before predicates are appended to the passed builder.
+    /// Errors return no builder and never trigger fallback reads; earlier callback effects are
+    /// not rolled back.
     pub fn enhance_builder<M: Model>(&self, builder: Builder<M>, scopes: &[&str]) -> Result<Builder<M>> {
         let snapshot = self.enhancement.as_ref().ok_or_else(invalid)?;
         snapshot.check_depth()?;

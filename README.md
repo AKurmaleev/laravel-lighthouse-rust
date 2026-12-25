@@ -737,15 +737,19 @@ let lighthouse = Lighthouse::new()
 ### Enhancing a caller-owned query
 
 With the `laravel` feature, `ResolveInfo::enhance_builder` supports root `Query` `@field` resolvers with
-flat `@eq`, built-in grouped `@whereConditions` and plain argument `@orderBy` (also through `@spread`),
-explicit registered scopes, global scopes and default soft-delete exclusion.
+flat `@eq`, grouped `@whereConditions` with built-in or registered non-relation leaf operators, and plain
+argument `@orderBy` (also through `@spread`), explicit registered scopes, global scopes and default soft-delete exclusion.
 Register `M` with `LighthouseServiceProvider::model::<M>()` and pass a canonical `M::query()` without aliases,
 replacement/derived or relation sources, unions or prior enhancement; caller joins, filters, ordering and pagination
 remain, with appended comparisons qualified to the canonical table, but arbitrary source changes and prior enhancement
 cannot be detected.
-Explicit scopes receive finalized arguments as a JSON object; callbacks must append only flat comparisons,
-and custom operators/handlers, relation or JSON-specific conditions, field constraints, search/paging directives
-or non-additive callbacks return an internal error rather than executing a query.
+Explicit scopes receive finalized arguments as a JSON object and may append only flat comparisons.
+Registered leaf operators dispatch for each helper call, receiving the optional input value unchanged, including
+opaque JSON data. Their scalar comparisons or nested `All`/`Any` output must use known model columns and supported
+non-relation operations. Callback errors propagate before scopes or reads; earlier callback effects are not rolled
+back, and registration does not establish authorization. Custom whole-tree handlers, HAS/relation or JSON-specific
+conditions, field constraints, search/paging directives and non-additive scope operations remain unsupported
+and return an internal error rather than executing a query.
 
 ```rust
 use laravel::{db::Builder, model::Model};

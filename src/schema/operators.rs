@@ -45,7 +45,19 @@ pub(crate) fn apply(
     column: &str,
     value: Option<&Json>,
 ) -> Option<Result<Condition>> {
-    callback(lighthouse, name).map(|apply| apply(column, value))
+    apply_callbacks(&lighthouse.where_operators, name, column, value)
+}
+
+pub(crate) fn apply_callbacks(
+    callbacks: &[(String, WhereOperatorFn)],
+    name: &str,
+    column: &str,
+    value: Option<&Json>,
+) -> Option<Result<Condition>> {
+    callbacks
+        .binary_search_by(|(candidate, _)| candidate.as_str().cmp(name))
+        .ok()
+        .map(|index| callbacks[index].1(column, value))
 }
 
 pub(crate) fn prepare(document: &mut Document, lighthouse: &mut Lighthouse) -> Result<(), SchemaError> {

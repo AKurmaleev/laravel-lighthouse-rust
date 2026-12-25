@@ -122,6 +122,7 @@ pub(crate) struct State {
     pub(crate) bindings: HashMap<TypeId, ModelBinding>,
     pub(crate) scopes: HashMap<(String, String), ScopeFn>,
     pub(crate) global_scopes: HashMap<String, Vec<(String, GlobalScopeFn)>>,
+    pub(crate) operators: Arc<[(String, crate::schema::operators::WhereOperatorFn)]>,
 }
 
 impl std::fmt::Debug for State {
@@ -158,6 +159,7 @@ impl State {
         }
         Self {
             bindings,
+            operators: lighthouse.where_operators.clone().into(),
             scopes: lighthouse
                 .scopes
                 .iter()
@@ -206,7 +208,7 @@ impl Snapshot {
                     "Query enhancement requires built-in conditions without handlers or relations.",
                 ));
             };
-            if let Some(condition) = super::conditions::enhancement_conditions(value, columns)? {
+            if let Some(condition) = super::conditions::enhancement_conditions(value, columns, &self.state.operators)? {
                 conditions.push(condition);
             }
         }
