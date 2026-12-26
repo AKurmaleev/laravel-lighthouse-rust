@@ -3,7 +3,7 @@
 
 use serde_json::{Map, Value as Json};
 
-use super::plan::FieldPlan;
+use super::plan::{FieldPlan, Resolver};
 use super::value::{Enums, integer_id};
 use crate::datasource::{Context, DataSource, Row};
 use crate::error::{Error, Result};
@@ -49,6 +49,13 @@ pub(crate) fn has_where_key(document: &Document, defs: &[InputValueDef], parent:
 /// Whether this input can override global or soft-delete scopes.
 pub(super) fn overrides_scopes(def: &InputValueDef) -> bool {
     def.has_directive("withoutGlobalScopes") || def.has_directive("trashed")
+}
+
+/// A direct @trashed argument can narrow @forceDelete's default selection of all matching rows.
+pub(super) fn trashed_default(def: &InputValueDef) -> Option<&async_graphql::Value> {
+    def.default.as_ref().filter(|_| {
+        def.has_directive("trashed") && !def.has_directive("withoutGlobalScopes") && !def.has_directive("spread")
+    })
 }
 
 /// The dynamic schema leaves input field defaults and singleton lists to the resolver.
@@ -604,6 +611,12 @@ fn set_path(args: &mut Row, path: &str, value: Json) {
     current.insert(last.to_owned(), value);
 }
 
+pub(super) fn final_name(def: &InputValueDef) -> &str {
+    def.directive("rename")
+        .and_then(|directive| directive.string("attribute"))
+        .unwrap_or(&def.name)
+}
+
 /// The arguments a resolver sees: `@spread` merged, `@rename` applied and `@drop` removed.
 pub(crate) fn finalize(document: &Document, defs: &[InputValueDef], args: Row) -> Row {
     let mut out = Map::new();
@@ -641,12 +654,7 @@ pub(crate) fn finalize(document: &Document, defs: &[InputValueDef], args: Row) -
             continue;
         }
 
-        let key = def
-            .directive("rename")
-            .and_then(|directive| directive.string("attribute"))
-            .unwrap_or(&def.name)
-            .to_owned();
-        out.insert(key, value);
+        out.insert(final_name(def).to_owned(), value);
     }
 
     // Values that `@inject` added without a matching argument.
@@ -686,6 +694,7 @@ pub(crate) struct BuilderArgs {
     /// One set per supplied `@whereKey`. An empty set matches nothing. An omitted key adds no set.
     pub(crate) key_sets: Vec<Vec<Json>>,
     pub(crate) trashed: Option<Trashed>,
+    pub(crate) conflicting_trashed_filters: bool,
     pub(crate) without_scopes: Vec<String>,
     /// `@whereConditions` values, and `@whereHasConditions` values with their relation.
     pub(crate) where_conditions: Vec<WhereConditions>,
@@ -971,12 +980,23 @@ fn collect_builder_args(
                     }
                 }
                 "trashed" if flat => {
-                    out.trashed = match value.as_str() {
-                        Some("ONLY" | "only") => Some(Trashed::Only),
-                        Some("WITH" | "with") => Some(Trashed::With),
-                        Some("WITHOUT" | "without") => Some(Trashed::Without),
-                        _ => out.trashed,
+                    let mode = match value.as_str() {
+                        Some("ONLY" | "only") => Trashed::Only,
+                        Some("WITH" | "with") => Trashed::With,
+                        Some("WITHOUT" | "without") => Trashed::Without,
+                        _ => continue,
                     };
+
+                    // PHP's @forceDelete keeps every restriction, regardless of argument order.
+                    if matches!(plan.resolver, Resolver::ForceDelete)
+                        && let Some(previous) = out.trashed
+                        && previous != Trashed::With
+                    {
+                        out.conflicting_trashed_filters |= mode != Trashed::With && mode != previous;
+                        continue;
+                    }
+
+                    out.trashed = Some(mode);
                 }
                 "withoutGlobalScopes" if flat => {
                     if value.as_bool() == Some(true) {

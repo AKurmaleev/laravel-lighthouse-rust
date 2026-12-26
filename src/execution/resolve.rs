@@ -195,9 +195,18 @@ pub(crate) async fn run(shared: &Shared, plan: &FieldPlan, call: Call<'_>) -> Re
         (finalize(document, &plan.field.args, args), Vec::new())
     };
 
-    // Preserve the existing implicit-key path, including an omitted optional argument.
+    // A visibility filter must not become the implicit key when the caller omits an optional ID.
     if plan.is_delete_or_restore() && !plan.has_where_key && builder.is_empty() {
-        builder.where_key(final_args.values().next().unwrap_or(&Json::Null));
+        let key = final_args.iter().next().and_then(|(name, value)| {
+            let visibility = matches!(plan.resolver, Resolver::ForceDelete)
+                && plan
+                    .field
+                    .args
+                    .iter()
+                    .any(|arg| arg.has_directive("trashed") && super::args::final_name(arg) == name);
+            (!visibility).then_some(value)
+        });
+        builder.where_key(key.unwrap_or(&Json::Null));
     }
 
     let prepared = Prepared::new(shared, plan, builder, final_args);
@@ -606,7 +615,13 @@ fn unrestricted(condition: &Condition) -> bool {
 /// Authorization must see the same soft-deleted rows as the write.
 fn mutation_visibility(plan: &FieldPlan, builder: &BuilderArgs, query: &mut QuerySpec) {
     match plan.resolver {
-        Resolver::ForceDelete if builder.trashed.is_none() => query.trashed = Trashed::With,
+        Resolver::ForceDelete if builder.conflicting_trashed_filters => {
+            query.filter(Condition::is_in(plan.model.key.clone(), Vec::new()));
+        }
+        // Removing SoftDeletingScope does not remove a separate @trashed restriction.
+        Resolver::ForceDelete if builder.trashed.is_none() || query.trashed == Trashed::With => {
+            query.trashed = builder.trashed.unwrap_or(Trashed::With);
+        }
         Resolver::Restore => query.trashed = Trashed::Only,
         _ => {}
     }
