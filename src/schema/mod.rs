@@ -3,7 +3,6 @@
 pub mod directives;
 pub mod document;
 pub mod extensions;
-pub(crate) mod input_defaults;
 pub mod manipulate;
 pub(crate) mod operators;
 mod parser_checks;

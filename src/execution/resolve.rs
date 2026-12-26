@@ -23,7 +23,6 @@ pub(crate) struct Shared {
     #[cfg(feature = "laravel")]
     pub(crate) enhancement: Arc<super::enhancement::State>,
     pub(crate) document: Document,
-    pub(crate) condition_inputs: std::collections::HashSet<String>,
     pub(crate) enums: Enums,
     pub(crate) lighthouse: Lighthouse,
     /// Every relation field, by parent type and field name.
@@ -43,7 +42,8 @@ pub(crate) struct Call<'a> {
     pub(crate) loader: Option<&'a DataLoader<BatchLoader>>,
     pub(crate) root: Option<&'a Row>,
     pub(crate) args: Row,
-    pub(crate) wire_args: Option<super::input::Arguments>,
+    /// The arguments as sent, when one of them can hold a scalar with a codec.
+    pub(crate) sent: Option<crate::schema::Value>,
     pub(crate) omitted: Vec<&'a InputValueDef>,
 }
 
@@ -123,28 +123,23 @@ pub(crate) async fn run(shared: &Shared, plan: &FieldPlan, call: Call<'_>) -> Re
 
     let document = &shared.document;
     let mut args = call.args;
-    // Track spread precedence in the wire namespace before codecs replace leaves
-    // with opaque domain values. The tracker never parses a scalar twice.
-    let spread_defaults = if plan.coerce_spread {
-        Some(super::args::SpreadDefaults::apply(
+    let mut spread_defaults = None;
+    if plan.has_where_key {
+        let parent = plan.is_delete_or_restore().then_some(plan.model_type.as_str());
+        super::args::coerce_filters(document, &plan.field.args, &mut args, parent, &mut Vec::new(), None)?;
+    } else if plan.coerce_spread {
+        spread_defaults = Some(super::args::SpreadDefaults::apply(
             document,
             plan,
             &mut args,
             call.omitted,
-        )?)
-    } else {
-        None
-    };
-    let typed = call.wire_args.is_some();
-    if let Some(values) = call.wire_args {
-        args = super::input::coerce(shared, plan, &values, args)?;
-    }
-    if plan.has_where_key && !typed {
-        let parent = plan.is_delete_or_restore().then_some(plan.model_type.as_str());
-        super::args::coerce_filters(document, &plan.field.args, &mut args, parent, &mut Vec::new(), None)?;
+        )?);
     }
     if matches!(plan.resolver, Resolver::ForceDelete) {
         super::args::spread_trashed_defaults(document, &plan.field.args, &mut args, 0);
+    }
+    if let Some(sent) = &call.sent {
+        super::input::parse(shared, &plan.field.args, &mut args, sent)?;
     }
     prepare(
         document,

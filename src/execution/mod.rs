@@ -297,7 +297,7 @@ fn object_field(shared: &Arc<Shared>, plan: FieldPlan) -> Field {
             .document
             .get(field_def.ty.base())
             .is_none_or(|ty| matches!(ty.kind, Kind::Scalar | Kind::Enum { .. }));
-    let typed_input = input::needed(&shared.document, &shared.lighthouse, &field_def.args);
+    let has_codec_args = input::needed(&shared.document, &shared.lighthouse, &field_def.args);
     let plan = Arc::new(plan);
     let resolver_shared = Arc::clone(shared);
 
@@ -331,13 +331,14 @@ fn object_field(shared: &Arc<Shared>, plan: FieldPlan) -> Field {
             if plan.tracks_missing_variables || plan.coerce_spread {
                 omit_undefined(ctx.ctx, &mut args, &plan, &shared.document, &mut omitted);
             }
-            let wire_args = typed_input.then(|| input::arguments(ctx.ctx, &ctx.args, &args, &plan, &shared.document));
+            let sent = has_codec_args
+                .then(|| crate::engine::schema_value(crate::engine::Value::Object(ctx.args.as_index_map().clone())));
             let call = Call {
                 context,
                 loader,
                 root,
                 args,
-                wire_args,
+                sent,
                 omitted,
             };
 
@@ -417,7 +418,6 @@ impl GraphQL {
         check_type_hooks(&document, &lighthouse)?;
         crate::schema::operators::validate(&document, &lighthouse)?;
         lighthouse.validate_scalar_aliases(&document)?;
-        crate::schema::input_defaults::validate(&document)?;
 
         if document.types.contains_key("Subscription") {
             return Err(SchemaError::definition(
@@ -429,9 +429,7 @@ impl GraphQL {
         for ty in document.types.values() {
             if matches!(ty.kind, Kind::Object { .. }) {
                 for field in ty.fields() {
-                    let mut plan = plan_field(&document, &lighthouse, ty, field)?;
-                    plan.tracks_missing_variables |= input::needed(&document, &lighthouse, &field.args);
-                    plans.push(plan);
+                    plans.push(plan_field(&document, &lighthouse, ty, field)?);
                 }
             }
         }
@@ -458,11 +456,9 @@ impl GraphQL {
             Arc::new(enhancement::State::new(&document, &lighthouse))
         };
         let enums = Enums::from_document(&document);
-        let condition_inputs = generated.condition_inputs(&document);
         let shared = Arc::new(Shared {
             #[cfg(feature = "laravel")]
             enhancement,
-            condition_inputs,
             document,
             enums,
             lighthouse,
@@ -767,8 +763,7 @@ fn scalar(shared: &Arc<Shared>, ty: &TypeDef) -> Result<Scalar, SchemaError> {
     }
 
     if shared.lighthouse.codec_for(&shared.document, &ty.name).is_some() {
-        // This scalar's two domains are checked by the typed input materializer
-        // and completion extension, not by a shared input/output predicate.
+        // The codec checks each direction itself. A validator here would see input and output alike.
         return Ok(scalar);
     }
     if let Some(kind) = date_scalar(&shared.document, &ty.name) {

@@ -148,16 +148,12 @@ pub(crate) type BuilderFn = Arc<dyn Fn(&mut QuerySpec, &Row) + Send + Sync>;
 pub(crate) type GateFn = Arc<dyn Fn(GateCheck) -> BoxFuture<'static, Result<bool>> + Send + Sync>;
 pub(crate) type SearchFn = Arc<dyn Fn(String) -> BoxFuture<'static, Result<Vec<Json>>> + Send + Sync>;
 pub(crate) type ScalarFn = Arc<dyn Fn(&Json) -> bool + Send + Sync>;
-type ParseScalar = Arc<dyn Fn(&async_graphql::Value) -> Result<Json> + Send + Sync>;
-type SerializeScalar = Arc<dyn Fn(&Json) -> Result<async_graphql::Value> + Send + Sync>;
+type ParseScalar = Arc<dyn Fn(&crate::schema::Value) -> Result<Json> + Send + Sync>;
+type SerializeScalar = Arc<dyn Fn(&Json) -> Result<crate::schema::Value> + Send + Sync>;
 
-/// Shared directional callbacks for a named custom scalar.
+/// How a custom scalar converts between its GraphQL form and the JSON value resolvers work with.
 ///
-/// Input callbacks receive GraphQL wire values; output callbacks receive domain JSON.
-/// Callbacks may run concurrently, must not block, and propagate panics. Registration
-/// itself invokes neither callback. Wire null values bypass conversion at execution
-/// time. A successful parser result is opaque domain JSON: `Json::Null` is allowed
-/// even when the non-null wire input was required.
+/// Register it with [`Lighthouse::scalar_codec`]. Cloning shares the two functions.
 #[derive(Clone)]
 pub struct ScalarCodec {
     pub(crate) parse: ParseScalar,
@@ -165,54 +161,56 @@ pub struct ScalarCodec {
 }
 
 impl ScalarCodec {
-    /// Construct wire-to-domain and domain-to-wire callbacks.
+    /// Create a codec from two functions. `parse` turns an incoming GraphQL value into the value resolvers and
+    /// queries receive. `serialize` turns a resolved or stored value into the GraphQL value of the response.
     ///
-    /// Return client-safe input errors with [`crate::Error::client`] and mask
-    /// private output diagnostics with [`crate::Error::internal`]. Completed
-    /// callback effects are not rolled back when another conversion fails.
+    /// Neither function is called for `null`. `parse` may return JSON `null`, also for a non-null argument.
+    /// `serialize` may return [`Null`](crate::schema::Value::Null) only where the field is nullable.
+    ///
+    /// Return [`Error::client`](crate::Error::client) for a message the client may see and
+    /// [`Error::internal`](crate::Error::internal) for one it may not. Both functions are synchronous and can run
+    /// for several requests at once, so they must not block.
     ///
     /// # Examples
     ///
     /// ```
-    /// use async_graphql::Value;
+    /// use laravel_lighthouse::schema::Value;
     /// use laravel_lighthouse::{Error, GraphQL, Lighthouse, ScalarCodec};
     /// use serde_json::json;
     ///
-    /// let codec = ScalarCodec::new(
-    ///     |wire| match wire {
-    ///         Value::String(text) => text.strip_prefix("in:")
-    ///             .and_then(|text| text.parse::<i64>().ok())
-    ///             .map(serde_json::Value::from)
-    ///             .ok_or_else(|| Error::client("Expected in:integer")),
-    ///         _ => Err(Error::client("Expected in:integer")),
+    /// // "12.50" in GraphQL, 1250 in resolvers and in the database.
+    /// let money = ScalarCodec::new(
+    ///     |value| match value {
+    ///         Value::String(text) => text
+    ///             .split_once('.')
+    ///             .filter(|(_, cents)| cents.len() == 2)
+    ///             .and_then(|(units, cents)| format!("{units}{cents}").parse::<u64>().ok())
+    ///             .map(|cents| json!(cents))
+    ///             .ok_or_else(|| Error::client("Expected an amount like 12.50.")),
+    ///         _ => Err(Error::client("Expected an amount like 12.50.")),
     ///     },
-    ///     |domain| domain.as_i64()
-    ///         .map(|value| Value::String(format!("out:{value}")))
-    ///         .ok_or_else(|| Error::internal("Invalid scalar domain")),
+    ///     |stored| {
+    ///         let cents = stored.as_u64().ok_or_else(|| Error::internal("The amount is not an integer."))?;
+    ///         Ok(Value::String(format!("{}.{:02}", cents / 100, cents % 100)))
+    ///     },
     /// );
-    /// let graphql = GraphQL::build(Lighthouse::new()
-    ///     .schema_sdl(r#"scalar Encoded type Query { value(input: Encoded!): Encoded! @field(resolver: "Value") }"#)
-    ///     .scalar_codec("IntegerCodec", codec)
-    ///     .scalar_alias("Encoded", "IntegerCodec")
-    ///     .resolver("Value", |info| async move { Ok(json!(info.args["input"])) }))?;
+    ///
+    /// let graphql = GraphQL::build(
+    ///     Lighthouse::new()
+    ///         .schema_sdl(r#"
+    ///             scalar Money
+    ///             type Query { double(amount: Money!): Money! @field(resolver: "Double") }
+    ///         "#)
+    ///         .scalar_codec("Money", money)
+    ///         .resolver("Double", |info| async move { Ok(json!(info.args["amount"].as_u64().unwrap_or(0) * 2)) }),
+    /// )?;
     /// # let _ = graphql;
     /// # Ok::<(), laravel_lighthouse::SchemaError>(())
     /// ```
-    ///
-    /// Callbacks belong to a shared schema, not a thread-local request:
-    ///
-    /// ```compile_fail
-    /// use laravel_lighthouse::ScalarCodec;
-    /// let local = std::rc::Rc::new(7);
-    /// let _codec = ScalarCodec::new(
-    ///     move |_| Ok(serde_json::json!(*local)),
-    ///     |_| Ok(async_graphql::Value::Null),
-    /// );
-    /// ```
     pub fn new<P, S>(parse: P, serialize: S) -> Self
     where
-        P: Fn(&async_graphql::Value) -> Result<Json> + Send + Sync + 'static,
-        S: Fn(&Json) -> Result<async_graphql::Value> + Send + Sync + 'static,
+        P: Fn(&crate::schema::Value) -> Result<Json> + Send + Sync + 'static,
+        S: Fn(&Json) -> Result<crate::schema::Value> + Send + Sync + 'static,
     {
         Self {
             parse: Arc::new(parse),
@@ -311,6 +309,12 @@ impl fmt::Debug for Lighthouse {
             .field("models", &self.models)
             .finish_non_exhaustive()
     }
+}
+
+fn custom_scalar<'a>(document: &'a crate::schema::Document, name: &str) -> Option<&'a crate::schema::TypeDef> {
+    document.get(name).filter(|ty| {
+        matches!(ty.kind, crate::schema::Kind::Scalar) && !matches!(name, "Int" | "Float" | "String" | "Boolean" | "ID")
+    })
 }
 
 impl Lighthouse {
@@ -526,50 +530,43 @@ impl Lighthouse {
         self
     }
 
-    /// Register a directional codec by scalar or `@scalar(class:)` binding name.
-    /// Later registrations replace the same exact name.
+    /// Convert a custom scalar in both directions, see [`ScalarCodec`].
+    ///
+    /// `name` is the scalar's name or, with `@scalar(class: "...")`, the class with or without its namespace. The
+    /// codec replaces a [`scalar`](Self::scalar) check and the built-in date format of that scalar. Built-in
+    /// scalars such as `Int` cannot have a codec. A later registration with the same name replaces the earlier one.
     #[must_use]
     pub fn scalar_codec(mut self, name: impl Into<String>, codec: ScalarCodec) -> Self {
         self.scalar_codecs.insert(name.into(), codec);
         self
     }
 
-    /// Bind an SDL scalar to a registered codec name, not another alias.
+    /// Use the codec registered as `codec` for the schema's scalar `scalar`. This wins over `@scalar(class: ...)`
+    /// and the scalar's own name. [`GraphQL::build`](crate::GraphQL::build) fails when either does not exist.
     #[must_use]
     pub fn scalar_alias(mut self, scalar: impl Into<String>, codec: impl Into<String>) -> Self {
         self.scalar_aliases.insert(scalar.into(), codec.into());
         self
     }
 
-    pub(crate) fn scalar_predicate(&self, ty: &crate::schema::TypeDef) -> Option<&ScalarFn> {
-        use crate::schema::HasDirectives;
-        match ty.directive("scalar").and_then(|directive| directive.string("class")) {
-            Some(class) => self
-                .scalars
-                .get(class)
-                .or_else(|| self.scalars.get(class.rsplit(['\\', '/', ':']).next().unwrap_or(class))),
-            None => self.scalars.get(&ty.name),
-        }
-    }
-
+    /// The codec of a type. Called for every completed value, so schemas without codecs return at once.
     pub(crate) fn codec_for(&self, document: &crate::schema::Document, name: &str) -> Option<&ScalarCodec> {
         use crate::schema::HasDirectives;
-        if matches!(name, "Int" | "Float" | "String" | "Boolean" | "ID")
-            || !matches!(document.get(name).map(|ty| &ty.kind), Some(crate::schema::Kind::Scalar))
-        {
+
+        if self.scalar_codecs.is_empty() {
             return None;
         }
-        if let Some(binding) = self.scalar_aliases.get(name) {
-            return self.scalar_codecs.get(binding);
+        let ty = custom_scalar(document, name)?;
+        if let Some(codec) = self.scalar_aliases.get(name) {
+            return self.scalar_codecs.get(codec);
         }
-        let binding = document
-            .get(name)
-            .and_then(|ty| ty.directive("scalar"))
+        let class = ty
+            .directive("scalar")
             .and_then(|directive| directive.string("class"))
             .unwrap_or(name);
-        self.scalar_codecs.get(binding).or_else(|| {
+        self.scalar_codecs.get(class).or_else(|| {
             self.scalar_codecs
-                .get(binding.rsplit(['\\', '/', ':']).next().unwrap_or(binding))
+                .get(class.rsplit(['\\', '/', ':']).next().unwrap_or(class))
         })
     }
 
@@ -577,17 +574,15 @@ impl Lighthouse {
         &self,
         document: &crate::schema::Document,
     ) -> std::result::Result<(), crate::SchemaError> {
-        for (name, target) in &self.scalar_aliases {
-            if matches!(name.as_str(), "Int" | "Float" | "String" | "Boolean" | "ID")
-                || !matches!(document.get(name).map(|ty| &ty.kind), Some(crate::schema::Kind::Scalar))
-            {
+        for (name, codec) in &self.scalar_aliases {
+            if custom_scalar(document, name).is_none() {
                 return Err(crate::SchemaError::definition(format!(
                     "Scalar alias [{name}] must name a declared custom scalar."
                 )));
             }
-            if !self.scalar_codecs.contains_key(target) {
+            if !self.scalar_codecs.contains_key(codec) {
                 return Err(crate::SchemaError::definition(format!(
-                    "No scalar codec [{target}] is registered for alias [{name}]."
+                    "No scalar codec [{codec}] is registered for alias [{name}]."
                 )));
             }
         }

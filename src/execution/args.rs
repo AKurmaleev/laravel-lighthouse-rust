@@ -332,6 +332,12 @@ pub(crate) fn prepare(
     prepare_input(document, enums, defs, args, trim, empty, true);
 }
 
+/// Arguments with a custom `handler:` keep the shape the client sent.
+pub(super) fn wraps_singletons(def: &InputValueDef) -> bool {
+    def.directive("whereConditions")
+        .is_none_or(|directive| where_handler(directive.args.get("handler")).is_none())
+}
+
 /// GraphQL input coercion: a single value at a list type is a one-item list, at every list level.
 fn wrap_singletons(ty: &Ty, value: &mut Json) {
     let Some(item) = ty.item() else { return };
@@ -359,11 +365,7 @@ fn prepare_input(
 ) {
     for def in defs {
         if let Some(value) = args.get_mut(&def.name) {
-            // Arguments with a custom `handler:` keep the shape the client sent.
-            let wrap = wrap
-                && def
-                    .directive("whereConditions")
-                    .is_none_or(|directive| where_handler(directive.args.get("handler")).is_none());
+            let wrap = wrap && wraps_singletons(def);
             if wrap {
                 wrap_singletons(&def.ty, value);
             }

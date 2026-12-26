@@ -8,24 +8,26 @@ use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use super::resolve::Shared;
 use crate::engine::extensions::{Extension, ExtensionContext, ExtensionFactory, NextExecute, NextResolve, ResolveInfo};
 use crate::engine::{PathSegment, QueryPathNode, QueryPathSegment, Response, ServerError, ServerResult, Value};
+use crate::registry::ScalarCodec;
 
 /// Creates the per-request [`NullPropagation`].
-pub(super) struct NullPropagationFactory(pub(super) Arc<super::resolve::Shared>);
+pub(super) struct NullPropagationFactory(pub(super) Arc<Shared>);
 
 impl ExtensionFactory for NullPropagationFactory {
     fn create(&self) -> Arc<dyn Extension> {
         Arc::new(NullPropagation {
             shared: Arc::clone(&self.0),
-            failed: AtomicBool::new(false),
-            state: Mutex::new(State::default()),
+            failed: AtomicBool::default(),
+            state: Mutex::default(),
         })
     }
 }
 
 struct NullPropagation {
-    shared: Arc<super::resolve::Shared>,
+    shared: Arc<Shared>,
     /// Whether any field failed. Requests without failures never build a path.
     failed: AtomicBool,
     state: Mutex<State>,
@@ -42,6 +44,20 @@ impl NullPropagation {
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+/// Serialize a completed leaf. `null` never reaches the codec.
+fn serialize(codec: &ScalarCodec, domain: Value, non_null: bool) -> crate::Result<Value> {
+    if domain == Value::Null {
+        return Ok(domain);
+    }
+    let value = crate::engine::value((codec.serialize)(&super::value::to_json(domain))?);
+    if non_null && value == Value::Null {
+        return Err(crate::Error::internal(
+            "Scalar serializer returned null for a non-null field.",
+        ));
+    }
+    Ok(value)
 }
 
 fn error_path(node: &QueryPathNode<'_>) -> Vec<PathSegment> {
@@ -101,34 +117,32 @@ impl Extension for NullPropagation {
     ) -> ServerResult<Option<Value>> {
         let node = info.path_node;
         let non_null = info.return_type.ends_with('!');
-        let name = info.return_type.strip_suffix('!').unwrap_or(info.return_type);
-        let codec = self.shared.lighthouse.codec_for(&self.shared.document, name);
-        let position = info.field.alias.as_ref().map_or(info.field.name.pos, |alias| alias.pos);
-        let mut codec_failure = false;
-        let outcome = match next.run(ctx, info).await {
-            Ok(value) => {
-                let converted = match (codec, value) {
-                    (Some(codec), Some(domain)) if domain != Value::Null => {
-                        (codec.serialize)(&super::value::to_json(domain)).map(Some)
-                    }
-                    (_, value) => Ok(value),
-                };
-                let converted = converted.and_then(|value| {
-                    if codec.is_some() && non_null && value.as_ref().is_none_or(|value| value == &Value::Null) {
-                        Err(crate::Error::internal(
-                            "Scalar serializer returned null for a non-null field.",
-                        ))
-                    } else {
-                        Ok(value)
-                    }
-                });
-                converted.map_err(|error| {
-                    codec_failure = true;
-                    super::graphql_error(&self.shared, error, Some(*node)).into_server_error(position)
-                })
+
+        let codec = self
+            .shared
+            .lighthouse
+            .codec_for(&self.shared.document, info.return_type.trim_end_matches('!'))
+            .map(|codec| {
+                (
+                    codec,
+                    info.field.alias.as_ref().map_or(info.field.name.pos, |alias| alias.pos),
+                )
+            });
+
+        let mut outcome = next.run(ctx, info).await;
+        let mut codec_failed = false;
+        if let Some((codec, position)) = codec
+            && let Ok(Some(domain)) = &mut outcome
+        {
+            match serialize(codec, std::mem::take(domain), non_null) {
+                Ok(value) => *domain = value,
+                Err(error) => {
+                    codec_failed = true;
+                    let error = super::graphql_error(&self.shared, error, Some(*node));
+                    outcome = Err(error.into_server_error(position));
+                }
             }
-            Err(error) => Err(error),
-        };
+        }
 
         let value = match outcome {
             Ok(value) => {
@@ -142,9 +156,8 @@ impl Extension for NullPropagation {
                     error.path = error_path(node);
                 }
                 // The engine stops a list at the first item error and hands that error to the list.
-                // Codec failures complete as ordinary null at this real leaf. Keep
-                // the existing error/null owner so try_join_all can visit all leaves.
-                if non_null && matches!(node.segment, QueryPathSegment::Index(_)) && !codec_failure {
+                // A failed serialization is recorded here instead, so the other items still complete.
+                if non_null && matches!(node.segment, QueryPathSegment::Index(_)) && !codec_failed {
                     return Err(error);
                 }
                 let mut state = self.state();
