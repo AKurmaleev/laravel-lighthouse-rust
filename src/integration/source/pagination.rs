@@ -12,7 +12,7 @@ use crate::query::{HasPivot, Partition, PartitionBatch, PartitionPage, QuerySpec
 const MODEL_START: usize = 4;
 
 // SQLite's default limit on the bound values of one statement.
-const MAX_BINDINGS: usize = 32_766;
+pub(super) const MAX_BINDINGS: usize = 32_766;
 
 // Only simple, quoted identifiers and fixed directions enter raw SQL.
 fn simple_column(column: &str) -> bool {
