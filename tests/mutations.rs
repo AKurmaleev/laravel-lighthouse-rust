@@ -398,6 +398,8 @@ async fn key_mutations() -> Application {
         input Selection { ids: [ID!]! @whereKey @rulesForArray(apply: ["max:1"]) }
         input Window { filter: Filter!, take: Int @limit }
         input Options { ids: [ID!] }
+        input Visibility { trashed: Trashed = WITHOUT @trashed }
+        input Scope { visibility: Visibility = {} @spread }
         input Patch { id: ID! @whereKey, country_id: Int = 42 }
         input Related { patch: Patch = {id: 1, country_id: 42} @update(relation: "user") }
         input Edit { title: String = "Unexpected title", votes: Int }
@@ -418,6 +420,10 @@ async fn key_mutations() -> Application {
                 unscoped: Boolean @withoutGlobalScopes(names: ["SoftDeletingScope"])
             ): [Post!]! @forceDelete @canFind(ability: "published", find: "ids", findOrFail: false)
             purgeArchived(status: String! @eq, mode: Trashed = ONLY @trashed): [Post!]! @forceDelete
+            purgeVisible(ids: [ID!] @whereKey, options: Visibility @spread): [Post!]! @forceDelete
+            purgeVisibleByDefault(ids: [ID!] @whereKey, options: Visibility = {} @spread): [Post!]! @forceDelete
+            purgeVisibleDrafts(status: String! @eq, options: Visibility = {} @spread): [Post!]! @forceDelete
+            purgeScoped(ids: [ID!] @whereKey, scope: Scope @spread): [Post!]! @forceDelete
             purgeNote(id: ID, mode: Trashed = WITHOUT @trashed @rename(attribute: "visibility")): Note @forceDelete
             guarded(ids: [ID!] @whereKey): [Post!] @delete @where(key: "status", value: "draft")
                 @canFind(ability: "never", find: "ids")
@@ -595,6 +601,118 @@ async fn force_delete_keeps_the_trashed_default_without_where_key() {
 
     app.assert_database_count("posts", 3).await;
     app.assert_database_missing("posts", json!({"id": 2})).await;
+}
+
+#[laravel::test]
+async fn force_delete_keeps_a_spread_trashed_default() {
+    // Post 2 is soft deleted first. A `WITHOUT` default inside a spread input must keep it out of the purge.
+    for (signature, field, variables) in [
+        ("", "purgeVisible(ids: [1, 2], options: {})", json!({})),
+        (
+            "($trashed: Trashed)",
+            "purgeVisible(ids: [1, 2], options: {trashed: $trashed})",
+            json!({}),
+        ),
+        (
+            "($options: Visibility)",
+            "purgeVisible(ids: [1, 2], options: $options)",
+            json!({"options": {}}),
+        ),
+        ("", "purgeVisibleByDefault(ids: [1, 2])", json!({})),
+        ("", "purgeScoped(ids: [1, 2], scope: {})", json!({})),
+        ("", "purgeScoped(ids: [1, 2], scope: {visibility: {}})", json!({})),
+        (
+            "($options: Visibility)",
+            "purgeVisibleByDefault(ids: [1, 2], options: $options)",
+            json!({}),
+        ),
+    ] {
+        let app = key_mutations().await;
+        app.graphql_with(
+            &format!(
+                "mutation {signature} {{
+                    archive(ids: [2]) {{ id }}
+                    purged: {field} {{ id }}
+                }}"
+            ),
+            variables,
+        )
+        .await
+        .assert_graphql_ok()
+        .assert_json_path("data.purged", json!([{"id":"1"}]));
+
+        app.assert_database_count("posts", 3).await;
+        app.assert_database_has("posts", json!({"id": 2})).await;
+    }
+}
+
+#[laravel::test]
+async fn force_delete_keeps_a_spread_trashed_default_without_where_key() {
+    for (signature, options) in [
+        ("", ""),
+        ("", ", options: {}"),
+        ("($trashed: Trashed)", ", options: {trashed: $trashed}"),
+        ("($options: Visibility)", ", options: $options"),
+    ] {
+        let app = key_mutations().await;
+        app.graphql_with(
+            &format!(
+                r#"mutation {signature} {{
+                    archive(ids: [2]) {{ id }}
+                    purgeVisibleDrafts(status: "draft"{options}) {{ id }}
+                }}"#
+            ),
+            json!({}),
+        )
+        .await
+        .assert_graphql_ok()
+        .assert_json_path("data.purgeVisibleDrafts", json!([{"id":"4"}]));
+
+        app.assert_database_count("posts", 3).await;
+        app.assert_database_has("posts", json!({"id": 2})).await;
+    }
+}
+
+#[laravel::test]
+async fn force_delete_keeps_an_explicit_spread_trashed_value() {
+    let app = key_mutations().await;
+    app.graphql(
+        "mutation {
+            archive(ids: [2]) { id }
+            purgeVisible(ids: [1, 2], options: {trashed: ONLY}) { id }
+        }",
+    )
+    .await
+    .assert_graphql_ok()
+    .assert_json_path("data.purgeVisible", json!([{"id":"2"}]));
+
+    app.assert_database_count("posts", 3).await;
+    app.assert_database_has("posts", json!({"id": 1})).await;
+}
+
+#[laravel::test]
+async fn force_delete_without_a_spread_input_still_reaches_trashed_rows() {
+    // An absent or null input has no field defaults, and an explicit value overrides the default.
+    for field in [
+        "purgeVisible(ids: [1, 2])",
+        "purgeVisible(ids: [1, 2], options: null)",
+        "purgeVisible(ids: [1, 2], options: {trashed: null})",
+        "purgeVisible(ids: [1, 2], options: {trashed: WITH})",
+        "purgeVisibleByDefault(ids: [1, 2], options: null)",
+    ] {
+        let app = key_mutations().await;
+        app.graphql(&format!(
+            "mutation {{
+                archive(ids: [2]) {{ id }}
+                purged: {field} {{ id }}
+            }}"
+        ))
+        .await
+        .assert_graphql_ok()
+        .assert_json_path("data.purged", json!([{"id":"1"}, {"id":"2"}]));
+
+        app.assert_database_count("posts", 2).await;
+    }
 }
 
 #[laravel::test]

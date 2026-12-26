@@ -1214,8 +1214,7 @@ pub(crate) fn plan_field(
     let has_where_key = where_key && (model_read || deletes);
     let tracks_missing_variables = has_where_key
         || (model_read && field.args.iter().any(super::args::tracks_omission))
-        || (matches!(resolver, Resolver::ForceDelete)
-            && field.args.iter().any(|arg| super::args::trashed_default(arg).is_some()));
+        || (matches!(resolver, Resolver::ForceDelete) && super::args::has_trashed_default(document, &field.args));
 
     // Keyed fields already coerce their inputs recursively.
     let coerce_spread = !has_where_key
