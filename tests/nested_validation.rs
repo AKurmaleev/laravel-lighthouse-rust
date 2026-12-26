@@ -1,4 +1,4 @@
-//! S11: nested input validation is independent of query filtering directives.
+//! Nested input validation is independent of query filtering directives.
 
 use std::sync::{Arc, Mutex};
 
@@ -548,10 +548,10 @@ mod http {
                 ("OTEL_SDK_DISABLED", "true"),
             ])
             .with_config(|config, _| {
-                config.database.default = "s11_attribute".into();
+                config.database.default = "nested_attribute".into();
                 let mut connection = ConnectionConfig::new("sqlite::memory:");
                 connection.max_connections = 1;
-                config.database.add_connection("s11_attribute", connection);
+                config.database.add_connection("nested_attribute", connection);
             })
             .with_providers(move |providers| {
                 providers.add(provider);
@@ -626,10 +626,10 @@ mod http {
                     ("OTEL_SDK_DISABLED", "true"),
                 ])
                 .with_config(|config, _| {
-                    config.database.default = "s11_validation".into();
+                    config.database.default = "nested_validation".into();
                     let mut connection = ConnectionConfig::new("sqlite::memory:");
                     connection.max_connections = 1;
-                    config.database.add_connection("s11_validation", connection);
+                    config.database.add_connection("nested_validation", connection);
                 })
                 .with_providers(move |providers| {
                     providers.add(provider);
