@@ -172,6 +172,42 @@ fn omit_undefined<'a>(
         }
     }
 
+    // An omitted variable must leave a spread @trashed field absent, so that its default applies
+    // instead of an explicit null. The input itself is dropped the same way.
+    fn omit_spread_trashed(
+        document: &Document,
+        def: &InputValueDef,
+        literal: &Value,
+        row: &mut Row,
+        missing: &HashSet<Name>,
+    ) {
+        match literal {
+            Value::Variable(name) if missing.contains(name) => {
+                row.remove(&def.name);
+            }
+            Value::Object(input) => {
+                let Some(Json::Object(values)) = row.get_mut(&def.name) else {
+                    return;
+                };
+                for field in args::input_fields(document, &def.ty).into_iter().flatten() {
+                    let Some(raw) = input.get(field.name.as_str()) else {
+                        continue;
+                    };
+                    if args::trashed_default(field).is_some() {
+                        if let Value::Variable(name) = raw
+                            && missing.contains(name)
+                        {
+                            values.remove(&field.name);
+                        }
+                    } else if field.has_directive("spread") {
+                        omit_spread_trashed(document, field, raw, values, missing);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     let Some(missing) = ctx.data_opt::<analysis::MissingVariables>() else {
         return;
     };
@@ -186,6 +222,11 @@ fn omit_undefined<'a>(
                 && missing.0.contains(name)
             {
                 args.insert(def.name.clone(), to_json(default.clone()));
+            }
+            if def.has_directive("spread")
+                && let Some(raw) = argument(&def.name)
+            {
+                omit_spread_trashed(document, def, raw, args, &missing.0);
             }
         }
 

@@ -142,7 +142,10 @@ leaf `EQ` default; explicit operator/value keys remain present and helper valida
 Leaves with a column, HAS defaults and caller-defined defaults keep their normal behavior. The existing native
 `@whereKey` preparation path retains its validator-visible grouping defaults. Native writes that use
 `@whereKey` only for authorization preserve omitted model attributes rather than adding input-field defaults;
-explicit values (including null) and custom-resolver input defaults remain eligible.
+explicit values (including null) and ordinary custom-resolver input defaults remain eligible. Spread defaults
+retain the native query namespace and direct/renamed/injected precedence: typed traversal does not introduce
+extra defaults through nested spread boundaries or add spread defaults to custom mutations. Recursive
+`@whereKey` filter defaults remain eligible.
 Restored constants recheck live legacy predicates after guards. Materialized defaults never start nested model
 writes; nested defaults cannot opt out of scopes. Existing eligible direct model-read scope defaults and explicitly
 supplied operations remain eligible. Custom where-condition handlers retain

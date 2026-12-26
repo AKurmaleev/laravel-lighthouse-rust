@@ -143,6 +143,9 @@ pub(crate) async fn run(shared: &Shared, plan: &FieldPlan, call: Call<'_>) -> Re
         let parent = plan.is_delete_or_restore().then_some(plan.model_type.as_str());
         super::args::coerce_filters(document, &plan.field.args, &mut args, parent, &mut Vec::new(), None)?;
     }
+    if matches!(plan.resolver, Resolver::ForceDelete) {
+        super::args::spread_trashed_defaults(document, &plan.field.args, &mut args, 0);
+    }
     prepare(
         document,
         &shared.enums,

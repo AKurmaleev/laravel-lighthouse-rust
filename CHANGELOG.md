@@ -45,6 +45,9 @@ All notable changes to this project are documented here. The format follows
   validation.
 - `@forceDelete` keeps a `@trashed` argument's default when its variable is omitted, and keeps every `@trashed`
   restriction, also with `SoftDeletingScope` disabled. It could permanently delete rows the filter excluded.
+- `@forceDelete` applies a `@trashed` default declared inside a `@spread` input, also in nested spreads and when
+  the input or the field comes from an omitted variable. With `options: {}` and a `WITHOUT` default it permanently
+  deleted the soft-deleted rows as well.
 - Input field defaults now apply through `@spread` on model reads and custom root queries, so `filter: {}` no
   longer returns unfiltered rows. Explicit `null` is kept, and a supplied argument wins over a default with the
   same name.
