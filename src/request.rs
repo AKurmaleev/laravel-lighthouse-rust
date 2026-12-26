@@ -58,9 +58,9 @@ fn object_or_null<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Map<Stri
 
 /// A GraphQL request.
 ///
-/// Deserializes from the GraphQL-over-HTTP body, `{"query", "operationName", "variables", "extensions"}`. Missing
-/// members take their defaults.
-#[derive(Debug, Clone, Default, Deserialize)]
+/// Serializes to and deserializes from the GraphQL-over-HTTP body with `query`, `operationName`, `variables` and
+/// `extensions`. Missing members take their defaults.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Request {
     /// The query document.
@@ -114,8 +114,9 @@ impl From<String> for Request {
 /// The result of a request.
 ///
 /// Serializes to the GraphQL response body: `data` is always present, `extensions` and `errors` only when they are
-/// not empty. Extension keys are written in sorted order.
-#[derive(Debug, Clone, Default, PartialEq)]
+/// not empty. Extension keys are written in sorted order. Missing members take their defaults when deserializing.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
 pub struct Response {
     /// The result, with fields in the order they were selected.
     pub data: Value,
@@ -170,13 +171,15 @@ fn sorted(map: &Map<String, Value>) -> BTreeMap<&String, &Value> {
 /// One error of a response.
 ///
 /// Serializes as the GraphQL error object: `locations`, `path` and `extensions` are left out when empty.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct ResponseError {
     /// What went wrong.
     pub message: String,
     /// Where in the query document.
+    #[serde(default)]
     pub locations: Vec<Location>,
     /// The response field that failed.
+    #[serde(default)]
     pub path: Vec<PathSegment>,
     /// Additional data, such as validation messages.
     pub extensions: Option<Map<String, Value>>,
@@ -218,7 +221,7 @@ impl Serialize for ResponseError {
 }
 
 /// A position in a query document, counted from one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Location {
     /// The line.
     pub line: usize,
@@ -227,7 +230,7 @@ pub struct Location {
 }
 
 /// One step of an error path.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum PathSegment {
     /// A field, by its response key.
@@ -240,7 +243,7 @@ pub enum PathSegment {
 mod tests {
     use serde_json::{Value as Json, json};
 
-    use super::{Request, Variables};
+    use super::{Request, Response, ResponseError, Variables};
     use crate::engine;
 
     fn value(json: Json) -> engine::Value {
@@ -333,13 +336,14 @@ mod tests {
 
     #[test]
     fn request_body() {
-        let request: Request = serde_json::from_value(json!({
+        let body = json!({
             "query": "{ a }",
             "operationName": "A",
             "variables": {"id": 1},
             "extensions": {"client": "web"},
-        }))
-        .unwrap();
+        });
+        let request: Request = serde_json::from_value(body.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&request).unwrap(), body);
         assert_eq!(request.query, "{ a }");
         assert_eq!(request.operation_name.as_deref(), Some("A"));
         assert_eq!(request.variables, Variables::from_json(json!({"id": 1})));
@@ -372,5 +376,41 @@ mod tests {
             r#"{"input":{"z":1,"a":[2.5]}}"#
         );
         assert_eq!(converted.extensions.get("client"), Some(&value(json!("web"))));
+    }
+
+    #[test]
+    fn request_from_borrowed_string_serializes_defaults() {
+        let query = String::from("{ a }");
+        let request = Request::new(&query);
+
+        assert_eq!(
+            serde_json::to_value(request).unwrap(),
+            json!({"query": query, "operationName": null, "variables": {}, "extensions": {}}),
+        );
+    }
+
+    #[test]
+    fn response_accepts_errors_without_data_and_requires_a_message() {
+        let response: Response = serde_json::from_value(json!({"errors": [{"message": "failed"}]})).unwrap();
+
+        assert_eq!(response, Response::from_errors(vec![ResponseError::new("failed")]));
+        assert!(serde_json::from_value::<Response>(json!({"errors": [{}]})).is_err());
+    }
+
+    #[test]
+    fn response_round_trips_partial_data_and_error_details() {
+        let body = json!({
+            "data": {"users": null},
+            "extensions": {"trace": {"id": "abc"}},
+            "errors": [{
+                "message": "field failed",
+                "locations": [{"line": 2, "column": 7}],
+                "path": ["users", 1, "name"],
+                "extensions": {"category": "request"},
+            }],
+        });
+        let response: Response = serde_json::from_value(body.clone()).unwrap();
+
+        assert_eq!(serde_json::to_value(response).unwrap(), body);
     }
 }
