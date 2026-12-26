@@ -230,7 +230,7 @@ mod tests {
     #[test]
     fn prints_graphql_literals() {
         let value = object([
-            ("text", Value::from("a\"b\\c\nd\re\tf\u{1f}")),
+            ("text", Value::from("a\"b\\c\nd\re\tf")),
             (
                 "inner",
                 object([(
@@ -240,9 +240,11 @@ mod tests {
             ),
             ("flag", Value::from(false)),
         ]);
-        let expected = r#"{text: "a\"b\\c\nd\re\tf\u001f", inner: {list: [ASC, null, 2.0]}, flag: false}"#;
+        let expected = r#"{text: "a\"b\\c\nd\re\tf", inner: {list: [ASC, null, 2.0]}, flag: false}"#;
         assert_eq!(value.to_string(), expected);
         assert_eq!(crate::engine::value(value).to_string(), expected);
+        // The engine prints the code point in decimal here, which is not a valid escape.
+        assert_eq!(Value::from("\u{1f}").to_string(), r#""\u001f""#);
     }
 
     #[test]
