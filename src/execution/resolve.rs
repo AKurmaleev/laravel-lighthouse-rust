@@ -133,6 +133,9 @@ pub(crate) async fn run(shared: &Shared, plan: &FieldPlan, call: Call<'_>) -> Re
             call.omitted,
         )?);
     }
+    if matches!(plan.resolver, Resolver::ForceDelete) {
+        super::args::spread_trashed_defaults(document, &plan.field.args, &mut args, 0);
+    }
     prepare(
         document,
         &shared.enums,

@@ -58,6 +58,62 @@ pub(super) fn trashed_default(def: &InputValueDef) -> Option<&async_graphql::Val
     })
 }
 
+/// Whether a @trashed default can narrow @forceDelete, directly or inside @spread inputs.
+pub(super) fn has_trashed_default(document: &Document, defs: &[InputValueDef]) -> bool {
+    fn contains<'a>(
+        document: &'a Document,
+        defs: &'a [InputValueDef],
+        visited: &mut std::collections::HashSet<&'a str>,
+    ) -> bool {
+        defs.iter().any(|def| {
+            trashed_default(def).is_some()
+                || (def.has_directive("spread")
+                    && input_fields(document, &def.ty)
+                        .is_some_and(|fields| visited.insert(def.ty.base()) && contains(document, fields, visited)))
+        })
+    }
+
+    contains(document, defs, &mut std::collections::HashSet::new())
+}
+
+/// Recursive input types end with the supplied data. This only bounds defaults that nest themselves.
+const SPREAD_DEFAULT_DEPTH: usize = 16;
+
+/// Give @forceDelete the @trashed defaults declared inside @spread inputs, as GraphQL input coercion would.
+/// An absent input takes its object default first. A null input has no fields, and an explicit value,
+/// null included, is kept. Without this the write falls back to every matching row, trashed ones included.
+pub(super) fn spread_trashed_defaults(document: &Document, defs: &[InputValueDef], args: &mut Row, depth: usize) {
+    for def in defs {
+        if !def.has_directive("spread") || def.ty.is_list() {
+            continue;
+        }
+        let Some(fields) = input_fields(document, &def.ty) else {
+            continue;
+        };
+        if !args.contains_key(&def.name) {
+            match &def.default {
+                Some(default @ async_graphql::Value::Object(_)) if has_trashed_default(document, fields) => {
+                    args.insert(def.name.clone(), super::value::to_json(default.clone()));
+                }
+                _ => continue,
+            }
+        }
+        let Some(Json::Object(row)) = args.get_mut(&def.name) else {
+            continue;
+        };
+        for field in fields {
+            if let Some(default) = trashed_default(field)
+                && !row.contains_key(&field.name)
+            {
+                row.insert(field.name.clone(), super::value::to_json(default.clone()));
+            }
+        }
+        if depth < SPREAD_DEFAULT_DEPTH {
+            spread_trashed_defaults(document, fields, row, depth + 1);
+        }
+    }
+}
+
 /// The dynamic schema leaves input field defaults and singleton lists to the resolver.
 /// Coerce them before ID conversion, validation and builder directives run.
 pub(super) fn coerce_filters<'a>(
