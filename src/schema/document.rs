@@ -2,8 +2,8 @@
 
 use std::fmt;
 
-use async_graphql::Value;
-use async_graphql::parser::types::{
+use crate::engine::Value;
+use crate::engine::parser::types::{
     BaseType, ConstDirective, InputValueDefinition, Type, TypeKind, TypeSystemDefinition,
 };
 use indexmap::IndexMap;
@@ -98,8 +98,8 @@ impl Ty {
         }
     }
 
-    pub(crate) fn to_dynamic(&self) -> async_graphql::dynamic::TypeRef {
-        use async_graphql::dynamic::TypeRef;
+    pub(crate) fn to_dynamic(&self) -> crate::engine::dynamic::TypeRef {
+        use crate::engine::dynamic::TypeRef;
 
         match self {
             Self::Named(name) => TypeRef::Named(name.clone().into()),
@@ -472,7 +472,7 @@ pub struct DirectiveDefinition {
     /// Arguments in declaration order, including descriptions, types and defaults.
     pub args: Vec<InputValueDef>,
     /// Exact type-system or executable locations.
-    pub locations: Vec<async_graphql::parser::types::DirectiveLocation>,
+    pub locations: Vec<crate::engine::parser::types::DirectiveLocation>,
     /// The raw parser-reported repeatability flag, compared between definitions only. It is not public
     /// because parser 7.2.1 reports `true` even without the keyword; repeatability is not enforced.
     pub(crate) repeatable: bool,
@@ -515,7 +515,7 @@ impl Document {
 
     fn parse_with_mode(sdl: &str, mode: ParseMode) -> Result<Self, SchemaError> {
         let parsed =
-            async_graphql::parser::parse_schema(sdl).map_err(|error| SchemaError::Syntax(error.to_string()))?;
+            crate::engine::parser::parse_schema(sdl).map_err(|error| SchemaError::Syntax(error.to_string()))?;
         if mode == ParseMode::Extensions {
             super::parser_checks::validate(&parsed)?;
         }
@@ -714,7 +714,7 @@ impl Document {
     }
 }
 
-fn field_from_parser(field: &async_graphql::parser::types::FieldDefinition) -> FieldDef {
+fn field_from_parser(field: &crate::engine::parser::types::FieldDefinition) -> FieldDef {
     FieldDef {
         name: field.name.node.to_string(),
         description: field.description.as_ref().map(|text| text.node.clone()),

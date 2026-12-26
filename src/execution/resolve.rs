@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use async_graphql::dataloader::{DataLoader, Loader};
+use crate::engine::dataloader::{DataLoader, Loader};
 use base64::Engine as _;
 use serde_json::{Map, Value as Json, json};
 

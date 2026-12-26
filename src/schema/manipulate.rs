@@ -1,7 +1,7 @@
 //! Schema manipulation: the types and arguments that `@paginate`, paginated relations and `@orderBy` generate, and
 //! `@show`/`@hide`.
 
-use async_graphql::Value;
+use crate::engine::Value;
 
 use super::document::{Directive, Document, EnumValueDef, FieldDef, HasDirectives, InputValueDef, Kind, Ty, TypeDef};
 use crate::error::SchemaError;
@@ -645,7 +645,7 @@ fn condition_input(name: &str, description: &str, column_type: &str, relation: &
     column.description = Some("The column that is used for the condition.".to_owned());
     let mut operator = InputValueDef::new("operator", Ty::named("SQLOperator"));
     operator.description = Some("The operator that is used for the condition.".to_owned());
-    operator.default = Some(async_graphql::Value::Enum(async_graphql::Name::new("EQ")));
+    operator.default = Some(crate::engine::Value::Enum(crate::engine::Name::new("EQ")));
     let mut value = InputValueDef::new("value", Ty::named("Mixed"));
     value.description = Some("The value that is used for the condition.".to_owned());
     let mut and = InputValueDef::new("AND", Ty::List(Box::new(Ty::named_nn(name))));
@@ -671,10 +671,10 @@ fn has_relation_input(name: &str, description: &str, condition: &str) -> TypeDef
     relation.description = Some("The relation that is checked.".to_owned());
     let mut operator = InputValueDef::new("operator", Ty::named("SQLOperator"));
     operator.description = Some("The comparison operator to test against the amount.".to_owned());
-    operator.default = Some(async_graphql::Value::Enum(async_graphql::Name::new("GTE")));
+    operator.default = Some(crate::engine::Value::Enum(crate::engine::Name::new("GTE")));
     let mut amount = InputValueDef::new("amount", Ty::named("Int"));
     amount.description = Some("The amount to test.".to_owned());
-    amount.default = Some(async_graphql::Value::from(1));
+    amount.default = Some(crate::engine::Value::from(1));
     let mut condition_field = InputValueDef::new("condition", Ty::named(condition));
     condition_field.description = Some("Additional condition logic.".to_owned());
 

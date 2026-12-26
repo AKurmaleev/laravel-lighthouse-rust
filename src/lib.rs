@@ -16,6 +16,7 @@
 //!   `lighthouse:print-schema`, `lighthouse:validate-schema` and the `MakesGraphQLRequests` test helper.
 
 mod datasource;
+mod engine;
 mod error;
 mod execution;
 pub mod lifecycle;
@@ -35,7 +36,7 @@ pub use registry::{GateCheck, Lighthouse, ModelInfo, ResolveInfo, SchemaSource, 
 pub use schema::extensions::{ArgumentBuilderInfo, DirectiveExtension, Next};
 
 /// Re-exported so applications can build requests without depending on `async-graphql` themselves.
-pub use async_graphql::{Request, Response, Variables};
+pub use engine::{Request, Response, Variables};
 
 #[cfg(feature = "laravel")]
 pub use integration::{

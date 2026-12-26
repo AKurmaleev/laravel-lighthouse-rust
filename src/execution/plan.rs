@@ -1,6 +1,6 @@
 //! Planning each field once, when the schema is built: which resolver runs, against which model, guarded how.
 
-use async_graphql::Value;
+use crate::engine::Value;
 use serde_json::Value as Json;
 
 use super::args::{has_builder_args, like_condition, parse_rules, where_condition, where_null_condition};
@@ -574,7 +574,7 @@ fn check_args(
             && let Some(handler) = super::args::where_handler(directive.args.get("handler"))
         {
             let name = match handler {
-                async_graphql::Value::String(name) if !name.is_empty() => name,
+                crate::engine::Value::String(name) if !name.is_empty() => name,
                 _ => {
                     return Err(SchemaError::definition(format!(
                         "{place}({}:): @whereConditions(handler:) must be a non-empty string.",

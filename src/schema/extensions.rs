@@ -267,7 +267,7 @@ fn validate_locations(
     definition: &DirectiveDefinition,
     behavior: &Behavior,
 ) -> std::result::Result<(), SchemaError> {
-    use async_graphql::parser::types::DirectiveLocation as L;
+    use crate::engine::parser::types::DirectiveLocation as L;
     if matches!(behavior, Behavior::Metadata)
         && definition.locations.iter().any(|location| {
             !matches!(
