@@ -234,10 +234,7 @@ impl OperationHooks {
             }
         }
         for contribution in contributions {
-            response.extensions.insert(
-                contribution.key,
-                crate::engine::Value::from_json(contribution.content).unwrap_or(crate::engine::Value::Null),
-            );
+            response.extensions.insert(contribution.key, contribution.content);
         }
         outcome?;
         for hooks in &mut self.hooks {
@@ -282,8 +279,7 @@ fn append_error(response: &mut Response, error: crate::Error, debug: bool) {
     if let crate::Error::Internal(message) = &error {
         tracing::error!(error = %message, "lighthouse: lifecycle hook failed");
     }
-    let error = error.to_graphql(debug);
-    let mut server_error = crate::engine::ServerError::new(error.message, None);
-    server_error.extensions = error.extensions;
-    response.errors.push(server_error);
+    response
+        .errors
+        .push(crate::engine::unlocated_error(error.to_graphql(debug)));
 }

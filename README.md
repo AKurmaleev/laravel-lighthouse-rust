@@ -100,7 +100,7 @@ let graphql = GraphQL::build(
 Stage order is start → complexity/engine validation and execution → extension contributions → result mutation →
 end. Within a stage, factory order then callback registration order applies. Later duplicate extension keys win;
 `None` contributes nothing, while explicit null is retained. Parse rejection creates no hooks. Complexity uses
-`Request::parsed_query`, selected operation name and variable defaults, not potentially mismatching source text.
+the parsed query document, the selected operation name and variable defaults.
 
 Start/extension/result errors stop later non-final callbacks. All constructed end callbacks are attempted once;
 errors append after existing primary errors, followed by end errors in order. Successful contributions and prior

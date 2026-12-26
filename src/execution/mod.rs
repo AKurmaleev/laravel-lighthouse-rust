@@ -22,7 +22,7 @@ use crate::engine::dynamic::{
     Enum, EnumItem, Field, FieldFuture, FieldValue, InputObject, InputValue, Interface, InterfaceField, Object, Scalar,
     Schema, Union,
 };
-use crate::engine::{QueryPathNode, Request, Response, SDLExportOptions};
+use crate::engine::{QueryPathNode, SDLExportOptions};
 
 use self::loader::BatchLoader;
 use self::plan::{FieldPlan, Resolver, plan_field};
@@ -32,6 +32,7 @@ use self::value::{Enums, date_scalar, to_field_value, to_json, valid_date_input}
 use crate::datasource::{Context, Row};
 use crate::error::{Error, SchemaError};
 use crate::registry::{Lighthouse, SchemaSource};
+use crate::request::{Request, Response};
 use crate::schema::{Document, HasDirectives, InputValueDef, Kind, TypeDef, directives, load_schema_file, manipulate};
 
 /// An executable GraphQL schema built from SDL and a [`Lighthouse`] configuration; the counterpart of
@@ -565,14 +566,16 @@ impl GraphQL {
 
     /// Run a request with a per-request [`Context`].
     pub async fn execute(&self, request: impl Into<Request>, context: Context) -> Response {
-        let mut request = request.into();
+        let request = request.into();
         let lifecycle = &self.shared.lighthouse.lifecycle;
         if lifecycle.is_empty() {
-            return self.execute_operation(request, context).await;
+            let operation = crate::engine::request(request);
+            return crate::engine::response(self.execute_operation(operation, context).await);
         }
 
-        if let Err(error) = request.parsed_query() {
-            return Response::from_errors(vec![error]);
+        let mut operation = crate::engine::request(request.clone());
+        if let Err(error) = operation.parsed_query() {
+            return Response::from_errors(vec![crate::engine::response_error(error)]);
         }
         let mut hooks = crate::lifecycle::OperationHooks::new(lifecycle);
         let started = hooks
@@ -583,7 +586,7 @@ impl GraphQL {
             })
             .await;
         let response = if started.is_ok() {
-            self.execute_operation(request, context.clone()).await
+            crate::engine::response(self.execute_operation(operation, context.clone()).await)
         } else {
             Response::default()
         };
@@ -592,8 +595,12 @@ impl GraphQL {
             .await
     }
 
-    async fn execute_operation(&self, mut request: Request, context: Context) -> Response {
-        // The engine reports parse failures; a supplied AST is authoritative even when source differs.
+    async fn execute_operation(
+        &self,
+        mut request: crate::engine::Request,
+        context: Context,
+    ) -> crate::engine::Response {
+        // The engine reports parse failures.
         if let Some(max) = self.shared.lighthouse.settings.max_query_complexity
             && let Ok(document) = request.parsed_query().cloned()
         {
@@ -604,7 +611,7 @@ impl GraphQL {
                 &request.variables,
             );
             if complexity > max {
-                return Response::from_errors(vec![crate::engine::ServerError::new(
+                return crate::engine::Response::from_errors(vec![crate::engine::ServerError::new(
                     format!("Max query complexity should be {max} but got {complexity}."),
                     None,
                 )]);

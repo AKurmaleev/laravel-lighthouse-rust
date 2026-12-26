@@ -94,7 +94,7 @@ impl Error {
 
     /// The GraphQL error a client receives.
     #[must_use]
-    pub fn to_graphql(&self, debug: bool) -> crate::engine::Error {
+    pub(crate) fn to_graphql(&self, debug: bool) -> crate::engine::Error {
         use crate::engine::{ErrorExtensions, Value};
 
         match self {
