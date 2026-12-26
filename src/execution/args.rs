@@ -521,7 +521,6 @@ pub(crate) fn collect_rules(
     defs: &[InputValueDef],
     args: &Row,
     prefix: &str,
-    nested_lists: bool,
     out: &mut Vec<FieldRules>,
 ) -> Result<()> {
     for def in defs {
@@ -578,32 +577,26 @@ pub(crate) fn collect_rules(
         let validator = input_validator(lighthouse, document, def.ty.base());
 
         if let Some(value) = value {
-            visit_inputs(value, &path, nested_lists, &mut |row, path| {
+            visit_inputs(value, &path, &mut |row, path| {
                 if let Some(validator) = validator {
                     out.extend(validator_rules(validator.as_ref(), row, path)?);
                 }
-                collect_rules(lighthouse, document, fields, row, path, nested_lists, out)
+                collect_rules(lighthouse, document, fields, row, path, out)
             })?;
         }
     }
     Ok(())
 }
 
-/// Visit the same input objects for validation and filtering. Only validation needs indexed paths.
-fn visit_inputs(
-    value: &Json,
-    path: &str,
-    nested_lists: bool,
-    visit: &mut impl FnMut(&Row, &str) -> Result<()>,
-) -> Result<()> {
+/// Visit every input object, also inside nested lists, for validation and filtering. Only validation needs
+/// indexed paths.
+fn visit_inputs(value: &Json, path: &str, visit: &mut impl FnMut(&Row, &str) -> Result<()>) -> Result<()> {
     match value {
         Json::Object(row) => visit(row, path)?,
         Json::Array(items) => {
             for (index, item) in items.iter().enumerate() {
-                if nested_lists || item.is_object() {
-                    let indexed = (!path.is_empty()).then(|| format!("{path}.{index}"));
-                    visit_inputs(item, indexed.as_deref().unwrap_or_default(), nested_lists, visit)?;
-                }
+                let indexed = (!path.is_empty()).then(|| format!("{path}.{index}"));
+                visit_inputs(item, indexed.as_deref().unwrap_or_default(), visit)?;
             }
         }
         _ => {}
@@ -1304,7 +1297,7 @@ fn collect_builder_args(
         {
             match value {
                 Json::Object(row) => collect_builder_args(document, plan, fields, row, spread, out)?,
-                Json::Array(_) if plan.has_where_key => visit_inputs(value, "", true, &mut |row, _| {
+                Json::Array(_) if plan.has_where_key => visit_inputs(value, "", &mut |row, _| {
                     collect_builder_args(document, plan, fields, row, false, out)
                 })?,
                 _ => {}
