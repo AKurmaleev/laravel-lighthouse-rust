@@ -12,6 +12,23 @@ All notable changes to this project are documented here. The format follows
   With `options: Visibility = {trashed: ONLY} @spread`, omitting the input variable could permanently
   delete active rows. Filters in the same input now keep their defaults without `@whereKey`, and a
   spread visibility value can no longer become the implicit ID.
+### Added
+
+- `Request` implements `Serialize` and `From<&String>`, and `Response`, `ResponseError`, `Location` and
+  `PathSegment` implement `Deserialize`. These conversions existed before 0.15.0 through the engine types. A
+  deserialized error needs a `message`; `data`, `locations` and `path` may be missing.
+
+### Changed
+
+- `GraphQL::execute_json` moves the response data into the JSON body instead of copying it.
+
+### Thanks
+
+- [@paulfbusch](https://github.com/paulfbusch) for the request and response conversions
+  ([#102](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/102)) and the lighter `execute_json`
+  ([#101](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/101)).
+- [@AKurmaleev](https://github.com/AKurmaleev) for the subscription admission tests
+  ([#99](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/99)).
 
 ## [0.15.0] - 2026-12-26
 
