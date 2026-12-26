@@ -1068,6 +1068,47 @@ async fn morph_many_paginator_defaults_and_limits_follow_directive_then_config()
 }
 
 #[laravel::test]
+async fn negative_relation_page_size_reports_an_error_for_every_parent() {
+    // PHP Lighthouse 6.79.0 stops at the first parent. This crate reports each failing field at its own path.
+    let lighthouse = common::lighthouse().schema_sdl(
+        r#"
+        type Query {
+            posts: [Post!]! @all @orderBy(column: "id")
+            nullablePosts: [Post]! @all @orderBy(column: "id")
+        }
+        type Post {
+            id: ID!
+            remarks: [Comment!]! @morphMany(type: PAGINATOR, morphName: "commentable")
+        }
+        type Comment { id: ID! }
+        "#,
+    );
+    let app = common::app_from(common::configure_with(
+        laravel_lighthouse::LighthouseServiceProvider::new(lighthouse).model::<common::Post>(),
+    ))
+    .await;
+    let message = "Requested pagination amount must be non-negative, got -1.";
+
+    let response = app.graphql("{ posts { id remarks(first: -1) { data { id } } } }").await;
+    let body = response.json();
+    let errors = body["errors"].as_array().unwrap();
+    assert_eq!(errors.len(), 4);
+    for (index, error) in errors.iter().enumerate() {
+        assert_eq!(error["message"], message);
+        assert_eq!(error["path"], json!(["posts", index, "remarks"]));
+    }
+    assert!(body["data"].is_null());
+
+    // The paginator field is non-null, so a nullable parent absorbs the error and its siblings still resolve.
+    let response = app
+        .graphql("{ nullablePosts { id remarks(first: -1) { data { id } } } }")
+        .await;
+    let body = response.json();
+    assert_eq!(body["errors"].as_array().unwrap().len(), 4);
+    assert_eq!(body["data"]["nullablePosts"], json!([null, null, null, null]));
+}
+
+#[laravel::test]
 async fn morph_many_simple_and_connection_pagination_keep_parent_and_type_scope() {
     let lighthouse = common::lighthouse().schema_sdl(
         r#"
