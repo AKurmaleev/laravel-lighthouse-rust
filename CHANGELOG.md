@@ -35,12 +35,17 @@ All notable changes to this project are documented here. The format follows
 - An omitted variable now takes the schema default on `@orderBy`, `@trashed`, `@search`, `@whereJsonContains`,
   `@builder`, `@whereConditions` and `@whereHasConditions` when the variable supplies the whole argument. A
   `@trashed` default of `WITH` or `ONLY` therefore applies to such a read.
+- Argument rules on attribute fields without a resolver directive are now enforced, and `@rules` and input
+  `@validator` now reach inputs in nested lists such as `[[Input]]`. Requests that passed before can now fail
+  validation.
 
 ### Thanks
 
 - [@paulfbusch](https://github.com/paulfbusch) for batching the remaining paginated relations ([#80](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/80)), the
   schema defaults ([#79](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/79)), the empty sum ([#78](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/78)) and 61 more PHP Lighthouse comparisons ([#81](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/81)).
-- [@AKurmaleev](https://github.com/AKurmaleev) for registered operators in `enhance_builder` ([#77](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/77)).
+- [@AKurmaleev](https://github.com/AKurmaleev) for registered operators in `enhance_builder` ([#77](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/77)), nested input
+  validation ([#85](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/85)) and seven new test files ([#86](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/86), [#87](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/87), [#88](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/88),
+  [#89](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/89), [#90](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/90), [#91](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/91), [#92](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/92)).
 
 ## [0.14.0] - 2026-12-25
 
