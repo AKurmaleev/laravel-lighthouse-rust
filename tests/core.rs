@@ -1514,6 +1514,105 @@ async fn where_key_filters_nested_inputs_and_each_list_item() {
 }
 
 #[tokio::test]
+async fn supplied_spread_inputs_apply_defaults_on_custom_queries_only() {
+    let graphql = GraphQL::build(
+        Lighthouse::new()
+            .schema_sdl(
+                r#"
+                input Filter { status: String = "published" }
+                type Query { report(status: String, filter: Filter @spread): String @field(resolver: "Status") }
+                type Mutation { save(filter: Filter @spread): String @field(resolver: "Status") }
+                "#,
+            )
+            .resolver("Status", |info| async move {
+                Ok(info.args.get("status").cloned().unwrap_or(Value::Null))
+            }),
+    )
+    .unwrap();
+    let query = r#"query ($status: String) {
+        empty: report(filter: {})
+        omitted: report(filter: {status: $status})
+        explicit: report(filter: {status: null})
+        absent: report
+        direct: report(status: "draft", filter: {})
+        missingDirect: report(status: $status, filter: {})
+        nullDirect: report(status: null, filter: {})
+    }"#;
+    assert_eq!(
+        run(&graphql, source(), query).await,
+        json!({"data": {
+            "empty":"published", "omitted":"published", "explicit":null, "absent":null,
+            "direct":"draft", "missingDirect":"published", "nullDirect":null
+        }})
+    );
+    assert_eq!(
+        run(&graphql, source(), "mutation { save(filter: {}) }").await,
+        json!({"data": {"save":null}})
+    );
+}
+
+#[tokio::test]
+async fn spread_defaults_preserve_direct_and_nested_injections() {
+    use laravel_lighthouse::InjectionValues;
+
+    let graphql = GraphQL::build(
+        Lighthouse::new()
+            .schema_sdl(
+                r#"
+                input Filter { id: ID = 1 @eq }
+                input Options { id: ID }
+                input Renamed { selected: ID = 1 @rename(attribute: "id") }
+                input Outer { wrapper: Wrapper }
+                input Wrapper { id: ID, child: Filter @spread }
+                type Query {
+                    direct(id: ID @eq, filter: Filter @spread): [Post!]! @all @inject(context: "client.id", name: "id")
+                    dropped(id: ID @eq @drop, filter: Filter @spread): [Post!]!
+                        @all @inject(context: "client.id", name: "id")
+                    hidden(f: Filter @spread @drop, filter: Filter @spread): [Post!]!
+                        @all @inject(context: "client.id", name: "f.id")
+                    nested(id: ID @eq(key: "user_id"), filter: Filter @spread): [Post!]!
+                        @all @inject(context: "client.id", name: "filter.id")
+                    sibling(options: Options @spread, filter: Filter @spread): ID @field(resolver: "Selected")
+                        @inject(context: "client.id", name: "options.id")
+                    object(options: Options @spread, filter: Filter @spread): ID @field(resolver: "Selected")
+                        @inject(context: "client", name: "options")
+                    renamed(id: ID, filter: Renamed @spread): ID @field(resolver: "Selected")
+                        @inject(context: "client.id", name: "id")
+                    wrapped(input: Outer @spread): ID @field(resolver: "Wrapped")
+                    injected(input: Outer @spread): ID @field(resolver: "Wrapped")
+                        @inject(context: "client.id", name: "input.wrapper.id")
+                }
+                type Post { id: ID! }
+                "#,
+            )
+            .resolver("Selected", |info| async move { Ok(info.args["id"].clone()) })
+            .resolver("Wrapped", |info| async move { Ok(info.args["wrapper"]["id"].clone()) }),
+    )
+    .unwrap();
+    let values = InjectionValues::try_new(Row::from_iter([("client".into(), json!({"id": 2}))])).unwrap();
+    let context = Context::new(source()).with_injection_values(values).unwrap();
+    let query = "{
+        direct(filter: {}) { id }
+        dropped(filter: {}) { id }
+        hidden(filter: {}) { id }
+        nested(id: 1, filter: {}) { id }
+        sibling(options: {}, filter: {})
+        object(filter: {})
+        renamed(filter: {})
+        wrapped(input: {wrapper: {id: 2, child: {}}})
+        injected(input: {wrapper: {child: {}}})
+    }";
+    assert_eq!(
+        graphql.execute_json(query, context).await,
+        json!({"data": {
+            "direct":[{"id":"2"}], "dropped":[{"id":"2"}], "hidden":[{"id":"2"}],
+            "nested":[{"id":"2"}], "sibling":"2", "object":"2", "renamed":"2",
+            "wrapped":"2", "injected":"2"
+        }})
+    );
+}
+
+#[tokio::test]
 async fn nested_where_key_does_not_enable_scope_removal() {
     let graphql = GraphQL::build(
         Lighthouse::new()

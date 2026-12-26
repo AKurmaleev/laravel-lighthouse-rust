@@ -53,14 +53,24 @@ pub(super) fn overrides_scopes(def: &InputValueDef) -> bool {
 
 /// The dynamic schema leaves input field defaults and singleton lists to the resolver.
 /// Coerce them before ID conversion, validation and builder directives run.
-pub(crate) fn coerce_filters<'a>(
+pub(super) fn coerce_filters<'a>(
     document: &'a Document,
     defs: &'a [InputValueDef],
     args: &mut Row,
     parent: Option<&str>,
     expanding: &mut Vec<&'a InputValueDef>,
+    mut defaults: Option<&mut SpreadDefaults<'a>>,
 ) -> Result<()> {
     for def in defs {
+        let spread = def.has_directive("spread");
+        if let Some(defaults) = defaults.as_deref_mut()
+            && !spread
+            && expanding.is_empty()
+            && args.contains_key(&def.name)
+        {
+            defaults.used.extend(SpreadDefaults::names(def));
+        }
+
         // A filter default must never start a write or opt out of an existing scope.
         if overrides_scopes(def) || parent.is_some_and(|ty| super::nested::is_write(document, ty, def)) {
             if !expanding.is_empty() {
@@ -82,8 +92,15 @@ pub(crate) fn coerce_filters<'a>(
             (value, true)
         };
 
-        let parent = parent.filter(|_| def.has_directive("spread"));
-        coerce_filter_value(document, &def.ty, value, parent, expanding)?;
+        if let Some(defaults) = defaults.as_deref_mut() {
+            if spread {
+                defaults.expand(document, def, value, expanding)?;
+            } else if !expanding.is_empty() {
+                defaults.added.push((defaults.path.clone(), def));
+            }
+        } else {
+            coerce_filter_value(document, &def.ty, value, parent.filter(|_| spread), expanding)?;
+        }
         if defaulted {
             expanding.pop();
         }
@@ -114,9 +131,132 @@ fn coerce_filter_value<'a>(
     } else if let Json::Object(row) = value
         && let Some(fields) = input_fields(document, ty)
     {
-        coerce_filters(document, fields, row, parent, expanding)?;
+        coerce_filters(document, fields, row, parent, expanding, None)?;
     }
     Ok(())
+}
+
+/// Validate the complete input, then discard only defaults that would
+/// override an argument supplied by the caller or injected by the server.
+#[derive(Default)]
+pub(super) struct SpreadDefaults<'a> {
+    path: Vec<&'a str>,
+    added: Vec<(Vec<&'a str>, &'a InputValueDef)>,
+    used: std::collections::HashSet<&'a str>,
+}
+
+impl<'a> SpreadDefaults<'a> {
+    fn names(def: &InputValueDef) -> [&str; 2] {
+        let key = def.directive("rename").and_then(|rename| rename.string("attribute"));
+        [&def.name, key.unwrap_or(&def.name)]
+    }
+
+    // Only spread edges share an argument namespace. Ordinary input objects
+    // and lists retain their own fields, including any nested injections.
+    fn expand(
+        &mut self,
+        document: &'a Document,
+        def: &'a InputValueDef,
+        value: &mut Json,
+        expanding: &mut Vec<&'a InputValueDef>,
+    ) -> Result<()> {
+        if let Json::Object(row) = value
+            && let Some(fields) = input_fields(document, &def.ty)
+        {
+            self.path.push(&def.name);
+            coerce_filters(document, fields, row, None, expanding, Some(self))?;
+            self.path.pop();
+        }
+        Ok(())
+    }
+
+    pub(super) fn apply(
+        document: &'a Document,
+        plan: &'a FieldPlan,
+        args: &mut Row,
+        omitted: Vec<&InputValueDef>,
+    ) -> Result<Self> {
+        let mut defaults = Self::default();
+        for def in &plan.field.args {
+            if def.has_directive("spread")
+                && let Some(value) = args.get_mut(&def.name)
+            {
+                defaults.expand(document, def, value, &mut Vec::new())?;
+            }
+        }
+        if defaults.added.is_empty() {
+            return Ok(defaults);
+        }
+
+        // Only repair omitted direct variables that could hide a new default.
+        for def in omitted {
+            let names = Self::names(def);
+            if defaults
+                .added
+                .iter()
+                .any(|(_, field)| Self::names(field).iter().any(|key| names.contains(key)))
+            {
+                if let Some(value) = &def.default
+                    && !overrides_scopes(def)
+                {
+                    args.insert(def.name.clone(), super::value::to_json(value.clone()));
+                } else {
+                    args.remove(&def.name);
+                }
+            }
+        }
+        for def in &plan.field.args {
+            if !def.has_directive("spread") && args.contains_key(&def.name) {
+                defaults.used.extend(Self::names(def));
+            }
+        }
+        Ok(defaults)
+    }
+
+    fn resolve(self, document: &Document, plan: &FieldPlan, args: &mut Row, injected: &Row) {
+        // An injected @drop field still participates in the query builder.
+        fn reserve<'b>(
+            document: &'b Document,
+            defs: &'b [InputValueDef],
+            row: &'b Row,
+            used: &mut std::collections::HashSet<&'b str>,
+        ) {
+            for (name, value) in row {
+                let Some(def) = defs.iter().find(|def| &def.name == name) else {
+                    used.insert(name);
+                    continue;
+                };
+                if def.has_directive("spread")
+                    && let Json::Object(fields) = value
+                {
+                    reserve(
+                        document,
+                        input_fields(document, &def.ty).unwrap_or_default(),
+                        fields,
+                        used,
+                    );
+                } else {
+                    used.extend(SpreadDefaults::names(def));
+                }
+            }
+        }
+
+        let mut used = self.used;
+        reserve(document, &plan.field.args, injected, &mut used);
+        for (path, def) in self.added {
+            let names = Self::names(def);
+            if names.iter().any(|key| used.contains(key)) {
+                if let Some(row) = path
+                    .iter()
+                    .try_fold(&mut *args, |row, key| row.get_mut(*key)?.as_object_mut())
+                {
+                    row.remove(&def.name);
+                }
+            } else {
+                used.extend(names);
+            }
+        }
+    }
 }
 
 /// Map enum names to internal values, trim strings and turn empty strings into null.
@@ -574,9 +714,32 @@ pub(crate) fn context_value(context: &Context, path: &str) -> Option<Json> {
 }
 
 /// Apply `@inject(context: ..., name: ...)` directives.
-pub(crate) fn inject(args: &mut Row, injects: &[(String, String)], context: &Context) {
-    for (context_path, name) in injects {
-        let value = context_value(context, context_path).unwrap_or(Json::Null);
+pub(super) fn inject(
+    document: &Document,
+    plan: &FieldPlan,
+    args: &mut Row,
+    context: &Context,
+    defaults: Option<SpreadDefaults<'_>>,
+) {
+    let values = plan
+        .injects
+        .iter()
+        .map(|(from, name)| (name, context_value(context, from).unwrap_or(Json::Null)));
+    let Some(defaults) = defaults.filter(|defaults| !defaults.added.is_empty()) else {
+        for (name, value) in values {
+            set_path(args, name, value);
+        }
+        return;
+    };
+
+    // Reserve injected values before resolving collisions, then apply them once.
+    let values: Vec<_> = values.collect();
+    let mut injected = Row::new();
+    for (name, value) in &values {
+        set_path(&mut injected, name, value.clone());
+    }
+    defaults.resolve(document, plan, args, &injected);
+    for (name, value) in values {
         set_path(args, name, value);
     }
 }
