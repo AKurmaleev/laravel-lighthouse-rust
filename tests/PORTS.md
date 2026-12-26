@@ -323,7 +323,29 @@ PHP was consulted, not executed or copied. These native tests do not establish f
   contract runs with default features and with `--no-default-features --features laravel,sqlite`.
 
 Field validators now use the ordinary argument/validation pipeline instead of the attribute-only fast path.
-This does not change the supported rules or add traversal through multiple nested input-list dimensions.
+This does not change the supported rules.
+
+## Native nested input validation (not PHP ports)
+
+These native `nested_validation.rs` tests cover `@rules` and input `@validator` on inputs inside nested lists such
+as `[[Item]]`, and argument rules on attribute fields that have no resolver directive. No PHP source was ported:
+
+- `nested_registered_callbacks_without_where_key` and `nested_registered_callbacks_with_where_key`: registered
+  validators run for the field, the input and every item of a nested list, whether or not the field has `@whereKey`.
+- `nested_malformed_callbacks_without_where_key_fail_closed` and
+  `nested_malformed_callbacks_with_where_key_fail_closed`: an unsupported callback rule on a nested item stops the
+  request before the resolver.
+- `nested_non_null_coercion_stops_before_validation_and_resolver`: a null in a non-null nested list fails GraphQL
+  coercion, so neither validation nor the resolver runs.
+- `invalid_nested_sdl_rules_reject_schema_before_any_request`: an invalid `@rules` definition on a nested input
+  fails the schema build.
+- `nested_model_reads_with_and_without_where_key_preserve_validation_fencing`: model reads over HTTP and SQLite
+  validate nested items the same way with and without a key filter.
+- `implicit_scalar_attribute_rejects_malformed_nested_callback`,
+  `implicit_list_attribute_rejects_malformed_nested_callback`,
+  `implicit_scalar_attribute_validates_before_returning_stored_value` and
+  `implicit_list_attribute_validates_before_returning_stored_value`: an attribute field with argument rules leaves
+  the attribute-only fast path and validates before it returns the stored value.
 
 ## Native upserts and text IDs
 
