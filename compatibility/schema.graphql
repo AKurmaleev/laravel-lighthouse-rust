@@ -125,6 +125,10 @@ type Query {
         @all
         @orderBy(column: "id", direction: ASC)
 
+    notesByFilter(filter: NoteFilter @spread, label: String): [Note!]!
+        @all
+        @orderBy(column: "id", direction: ASC)
+
     searchedNotes(term: String = "eleven" @search): [Note!]!
         @all
         @orderBy(column: "id", direction: ASC)
@@ -142,11 +146,21 @@ type Query {
         @orderBy(column: "id", direction: ASC)
 
     noteReport(label: String @eq): [Note!]! @field(resolver: "NoteReport")
+    filteredNoteReport(label: String @eq, filter: ReportFilter = {} @spread): [Note!]! @field(resolver: "NoteReport")
 }
 
 input NoteIdRange {
     from: Int!
     to: Int!
+}
+
+input NoteFilter {
+    label: String = "blue" @eq
+    tag: String = "php" @whereJsonContains(key: "tags")
+}
+
+input ReportFilter {
+    label: String = "green" @eq
 }
 
 type Mutation {
@@ -161,6 +175,22 @@ type Mutation {
     forceDeleteNotes(ids: [ID!]! @whereKey, take: Int @limit): [Note!]!
         @forceDelete
         @orderBy(column: "id", direction: DESC)
+
+    forceDeleteNotesByIds(
+        ids: [ID!]! @whereKey
+        trashed: Trashed = WITHOUT @trashed
+        unscoped: Boolean @withoutGlobalScopes(names: ["Illuminate\\Database\\Eloquent\\SoftDeletingScope"])
+    ): [Note!]! @forceDelete @orderBy(column: "id", direction: DESC)
+
+    forceDeleteNotesByLabel(label: String! @eq, trashed: Trashed = ONLY @trashed): [Note!]!
+        @forceDelete
+        @orderBy(column: "id", direction: DESC)
+
+    forceDeleteFilteredNotes(
+        ids: [ID!]! @whereKey
+        mode: Trashed = WITHOUT @trashed
+        trashed: Trashed = WITH @trashed
+    ): [Note!]! @forceDelete @orderBy(column: "id", direction: DESC)
 
     deleteNotesByTitle(ids: [ID!] @whereKey, title: String! @eq): [Note!]
         @delete

@@ -213,14 +213,22 @@ impl InputContext<'_> {
     }
 }
 
-pub(super) fn coerce(shared: &Shared, plan: &FieldPlan, arguments: &Arguments) -> Result<Row> {
+#[derive(Clone, Copy)]
+struct InputLocation<'a> {
+    origin: Option<&'a Origin>,
+    retained: Option<&'a Json>,
+    spread: bool,
+}
+
+pub(super) fn coerce(shared: &Shared, plan: &FieldPlan, arguments: &Arguments, retained: Row) -> Result<Row> {
+    let retained = Json::Object(retained);
     let context = if matches!(
         plan.resolver,
         Resolver::CreateMany | Resolver::UpdateMany | Resolver::UpsertMany(_)
     ) {
         Some(InputContext::Bulk(plan.model_type.as_str()))
     } else {
-        plan.is_mutation()
+        (plan.is_mutation() && !matches!(plan.resolver, Resolver::Custom(_)))
             .then_some(InputContext::Model(plan.model_type.as_str()))
     };
     Coercer {
@@ -235,7 +243,11 @@ pub(super) fn coerce(shared: &Shared, plan: &FieldPlan, arguments: &Arguments) -
         &plan.field.args,
         &arguments.values,
         context,
-        Some(&arguments.origins),
+        InputLocation {
+            origin: Some(&arguments.origins),
+            retained: Some(&retained),
+            spread: false,
+        },
         None,
         true,
     )
@@ -294,7 +306,7 @@ impl<'a> Coercer<'a> {
         defs: &'a [InputValueDef],
         values: &Values,
         context: Option<InputContext<'a>>,
-        origin: Option<&Origin>,
+        location: InputLocation<'_>,
         input_type: Option<&str>,
         wrap: bool,
     ) -> Result<Row> {
@@ -307,7 +319,11 @@ impl<'a> Coercer<'a> {
         let mut row = Row::new();
         let default_origin = Origin::Default;
         for def in defs {
-            let materialized = origin.and_then(|origin| origin.field(&def.name));
+            let materialized = location.origin.and_then(|origin| origin.field(&def.name));
+            let retained = location
+                .retained
+                .and_then(Json::as_object)
+                .and_then(|row| row.get(&def.name));
             let protected = super::args::overrides_scopes(def)
                 || context.is_some_and(|context| context.protects(&self.shared.document, def));
             let (value, materialized, added) = if let Some(value) = values.get(def.name.as_str()) {
@@ -321,6 +337,9 @@ impl<'a> Coercer<'a> {
                 if !defaults
                     || protected
                     || (self.preserve_write_omissions && context.is_some())
+                    // Spread defaults use the native query namespace and precedence;
+                    // typed traversal must not create additional spread arguments.
+                    || (location.spread && !self.filter_defaults && context.is_none() && retained.is_none())
                     || (columnless_condition && def.name == "operator")
                 {
                     continue;
@@ -344,7 +363,17 @@ impl<'a> Coercer<'a> {
             if added {
                 self.expanding.push(def);
             }
-            let result = self.value(&def.ty, value, child, materialized, wrap);
+            let result = self.value(
+                &def.ty,
+                value,
+                child,
+                InputLocation {
+                    origin: materialized,
+                    retained,
+                    spread: def.has_directive("spread"),
+                },
+                wrap,
+            );
             if added {
                 self.expanding.pop();
             }
@@ -364,7 +393,7 @@ impl<'a> Coercer<'a> {
         ty: &'a Ty,
         value: &Value,
         context: Option<InputContext<'a>>,
-        origin: Option<&Origin>,
+        location: InputLocation<'_>,
         wrap: bool,
     ) -> Result<Json> {
         if value == &Value::Null {
@@ -376,12 +405,25 @@ impl<'a> Coercer<'a> {
                     .iter()
                     .enumerate()
                     .map(|(index, value)| {
-                        self.value(item, value, context, origin.and_then(|origin| origin.item(index)), wrap)
+                        self.value(
+                            item,
+                            value,
+                            context,
+                            InputLocation {
+                                origin: location.origin.and_then(|origin| origin.item(index)),
+                                retained: location
+                                    .retained
+                                    .and_then(Json::as_array)
+                                    .and_then(|items| items.get(index)),
+                                spread: location.spread,
+                            },
+                            wrap,
+                        )
                     })
                     .collect::<Result<Vec<_>>>()
                     .map(Json::Array),
                 value => {
-                    let value = self.value(item, value, context, origin, wrap)?;
+                    let value = self.value(item, value, context, location, wrap)?;
                     Ok(if wrap { Json::Array(vec![value]) } else { value })
                 }
             },
@@ -395,10 +437,10 @@ impl<'a> Coercer<'a> {
                     && let Value::Object(values) = value
                 {
                     return self
-                        .row(fields, values, context, origin, Some(name), wrap)
+                        .row(fields, values, context, location, Some(name), wrap)
                         .map(Json::Object);
                 }
-                if matches!(origin, Some(Origin::Default)) {
+                if matches!(location.origin, Some(Origin::Default)) {
                     self.validate_leaf(name, value)?;
                 }
                 Ok(super::value::to_json(value.clone()))
