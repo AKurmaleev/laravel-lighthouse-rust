@@ -69,6 +69,18 @@ The search cases use Laravel Scout and Laravel Rust's database search on SQLite.
 Run
 `composer test -- --filter 'with an omitted variable'` to see them.
 
+For `notesByFilter`, an absent or null `@spread` filter leaves the query
+unfiltered. An empty object applies both the `@eq` and `@whereJsonContains`
+field defaults. An omitted field variable keeps its default, while an explicit
+`null` overrides it. The custom resolver `filteredNoteReport` uses `enhanceBuilder`
+and defaults its argument to `{}`, so omitting the input variable also applies
+the field default. Run `composer test -- --filter spread` to compare them.
+
+A direct argument takes priority over a spread default with the same name.
+When two spreads or a rename target the same argument, Rust keeps explicitly
+supplied filters. PHP can prefer the first spread or overwrite a value during
+renaming. The comparisons above avoid those ambiguous schemas.
+
 Two filters differ with explicit `null`. For `@orderBy`, PHP returns a field error
 and Rust uses the field's fixed order. For `@whereJsonContains`, PHP matches no
 notes in this fixture and Rust skips the filter. These cases use `phpError`
