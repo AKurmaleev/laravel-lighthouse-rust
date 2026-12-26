@@ -1183,6 +1183,21 @@ async fn an_implicit_id_restricts_a_delete_with_where_auth() {
         ],
     )
     .await;
+
+    // Neither a limit nor an empty filter may let the default select the user's other post.
+    assert_default_cases(
+        r#"m(take: Int @limit, where: _ @whereConditions(columns: ["id"]), id: ID, o: C = {trashed: WITH} @spread):
+            [Post!]! @forceDelete @whereAuth(relation: "user")"#,
+        &[
+            ("mutation { m(id: 1, take: 1) { id } }", &[]),
+            ("mutation { m(id: 1, where: {}) { id } }", &[]),
+            ("mutation { m(id: null, take: 1) { id } }", &[]),
+            ("mutation { m(id: 4, take: 1) { id } }", &[]),
+            ("mutation { m(id: 2, take: 1) { id } }", &["2"]),
+            ("mutation { m(take: 1) { id } }", &["2"]),
+        ],
+    )
+    .await;
 }
 
 #[laravel::test]

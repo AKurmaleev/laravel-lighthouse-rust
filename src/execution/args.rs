@@ -204,14 +204,17 @@ impl Selection {
                 *slot = value;
             }
         }
-        if self.implicit_key {
+        // A limit or an empty filter can leave @whereAuth as the only restriction.
+        // Keep the caller's key in that case, even if a builder argument came first.
+        let where_auth = plan.where_auth.is_some();
+        if self.implicit_key || where_auth {
             let mut keys = self.sent;
-            keep_key_values(document, &plan.field.args, &mut keys);
+            keep_key_values(document, &plan.field.args, &mut keys, where_auth);
             let keys = finalize(document, &plan.field.args, keys);
-            let key = final_args.keys().find_map(|name| keys.get(name)).unwrap_or(&Json::Null);
-            // @whereAuth already restricts the write when the client sent no key.
-            if plan.where_auth.is_none() || !key.is_null() {
-                builder.where_key(key);
+            let key = final_args.keys().find_map(|name| keys.get(name));
+            // An absent key leaves @whereAuth in effect. An explicit null matches nothing.
+            if key.is_some() || !where_auth {
+                builder.where_key(key.unwrap_or(&Json::Null));
             }
         }
         if let Some(defaults) = &builder.defaults {
@@ -249,14 +252,19 @@ fn remove_defaults(document: &Document, ty: &Ty, value: &mut Json, sent: &Json) 
 }
 
 /// Visibility and scope arguments never identify a row, and an ignored filter value must not become a key.
-fn keep_key_values(document: &Document, defs: &[InputValueDef], args: &mut Row) {
+fn keep_key_values(document: &Document, defs: &[InputValueDef], args: &mut Row, where_auth: bool) {
     for def in defs {
-        if overrides_scopes(def) {
+        if overrides_scopes(def) || (where_auth && is_builder_arg(def)) {
             args.remove(&def.name);
         } else if let Some(value) = args.get_mut(&def.name) {
             if def.has_directive("spread") {
                 if let Json::Object(row) = value {
-                    keep_key_values(document, input_fields(document, &def.ty).unwrap_or_default(), row);
+                    keep_key_values(
+                        document,
+                        input_fields(document, &def.ty).unwrap_or_default(),
+                        row,
+                        where_auth,
+                    );
                 }
             } else if is_builder_arg(def) {
                 *value = Json::Null;
