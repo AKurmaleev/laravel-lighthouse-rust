@@ -596,6 +596,27 @@ async fn test_manipulate_the_result() {
         json!({"data": {"foo": 43}})
     );
 }
+
+#[tokio::test]
+async fn execute_json_reuses_the_data_seen_by_end_hooks() {
+    let address = Arc::new(AtomicUsize::new(0));
+    let observed = Arc::clone(&address);
+    let graphql = GraphQL::build(foo().lifecycle(move || {
+        let observed = Arc::clone(&observed);
+        ExecutionHooks::new().end_execution(move |event| {
+            let name = event.response.data["__typename"].as_str().unwrap();
+            observed.store(name.as_ptr().addr(), Ordering::Relaxed);
+            Box::pin(async { Ok(()) })
+        })
+    }))
+    .unwrap();
+
+    let response = graphql.execute_json("{ __typename }", context()).await;
+    let name = response["data"]["__typename"].as_str().unwrap();
+    assert_eq!(name, "Query");
+    assert_eq!(name.as_ptr().addr(), address.load(Ordering::Relaxed));
+}
+
 // tests/Integration/LifecycleEventsTest.php::testDispatchesProperLifecycleEvents.
 // Project onto the five supported events; Rust adds extension collision/null and final-result assertions.
 #[tokio::test]

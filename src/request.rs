@@ -135,6 +135,14 @@ impl Response {
         }
     }
 
+    pub(crate) fn into_json(mut self) -> serde_json::Result<Value> {
+        // Serialize a null placeholder to keep the field order without copying the data tree.
+        let data = self.data.take();
+        let mut body = serde_json::to_value(self)?;
+        *body.get_mut("data").expect("a response always serializes data") = data;
+        Ok(body)
+    }
+
     /// Whether there are no errors.
     #[must_use]
     pub fn is_ok(&self) -> bool {
@@ -267,6 +275,7 @@ mod tests {
         assert_eq!(serde_json::to_string(&response).unwrap(), expected);
         let converted = engine::response(response);
         assert_eq!(serde_json::to_string(&converted).unwrap(), expected);
+        assert_eq!(converted.into_json().unwrap().to_string(), expected);
     }
 
     #[test]
