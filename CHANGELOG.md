@@ -4,6 +4,15 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project follows
 [Semantic Versioning](https://semver.org/) (0.x releases may change the API between minor versions).
 
+## [Unreleased]
+
+### Fixed
+
+- `@forceDelete` keeps `@trashed` values set in `@spread` object defaults, including nested defaults.
+  With `options: Visibility = {trashed: ONLY} @spread`, omitting the input variable could permanently
+  delete active rows. Filters in the same input now keep their defaults without `@whereKey`, and a
+  spread visibility value can no longer become the implicit ID.
+
 ## [0.15.0] - 2026-12-26
 
 ### Added

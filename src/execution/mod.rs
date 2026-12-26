@@ -173,68 +173,45 @@ fn omit_undefined<'a>(
         }
     }
 
-    // An omitted variable must leave a spread @trashed field absent, so that its default applies
-    // instead of an explicit null. The input itself is dropped the same way.
-    fn omit_spread_trashed(
-        document: &Document,
-        def: &InputValueDef,
-        literal: &Value,
-        row: &mut Row,
-        missing: &HashSet<Name>,
-    ) {
-        match literal {
-            Value::Variable(name) if missing.contains(name) => {
-                row.remove(&def.name);
-            }
-            Value::Object(input) => {
-                let Some(Json::Object(values)) = row.get_mut(&def.name) else {
-                    return;
-                };
-                for field in args::input_fields(document, &def.ty).into_iter().flatten() {
-                    let Some(raw) = input.get(field.name.as_str()) else {
-                        continue;
-                    };
-                    if args::trashed_default(field).is_some() {
-                        if let Value::Variable(name) = raw
-                            && missing.contains(name)
-                        {
-                            values.remove(&field.name);
-                        }
-                    } else if field.has_directive("spread") {
-                        omit_spread_trashed(document, field, raw, values, missing);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-
-    let Some(missing) = ctx.data_opt::<analysis::MissingVariables>() else {
-        return;
-    };
+    let missing = ctx.data_opt::<analysis::MissingVariables>();
     // Only the raw field still identifies which nulls came from omitted variables.
     let argument = |name: &str| ctx.item.node.get_argument(name).map(|arg| &arg.node);
 
     if matches!(plan.resolver, Resolver::ForceDelete) {
-        // Authorization and the write must see the same @trashed default, even without @whereKey.
+        // Restore omitted arguments through filter coercion. Even an object
+        // default supplied by the engine must pass the nested-write guard.
+        let mut visibility_spread = false;
         for def in &plan.field.args {
-            if let Some(default) = args::trashed_default(def)
-                && let Some(Value::Variable(name)) = argument(&def.name)
-                && missing.0.contains(name)
-            {
-                args.insert(def.name.clone(), default.to_json());
+            if !args::force_delete_default(document, def) {
+                continue;
             }
-            if def.has_directive("spread")
-                && let Some(raw) = argument(&def.name)
-            {
-                omit_spread_trashed(document, def, raw, args, &missing.0);
+            visibility_spread |= def.has_directive("spread");
+            let absent = match (argument(&def.name), missing, args.get_mut(&def.name)) {
+                (None, _, _) => true,
+                (raw, Some(missing), Some(value)) => !supplied(raw, value, &missing.0),
+                _ => false,
+            };
+            if absent {
+                args.remove(&def.name);
             }
         }
-
         if !plan.has_where_key {
+            // An omitted comparison next to the spread is not an explicit IS NULL.
+            if visibility_spread && let Some(missing) = missing {
+                for def in &plan.field.args {
+                    if !def.has_directive("spread")
+                        && args::is_comparison_or_spread(def)
+                        && let Some(raw) = argument(&def.name)
+                    {
+                        restore_filter(document, def, raw, args, &missing.0, false);
+                    }
+                }
+            }
             return;
         }
     }
+
+    let Some(missing) = missing else { return };
 
     let model_read = !plan.is_mutation() && !matches!(plan.resolver, plan::Resolver::Custom(_));
     if plan.has_where_key {

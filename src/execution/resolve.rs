@@ -124,9 +124,9 @@ pub(crate) async fn run(shared: &Shared, plan: &FieldPlan, call: Call<'_>) -> Re
     let document = &shared.document;
     let mut args = call.args;
     let mut spread_defaults = None;
-    if plan.has_where_key {
-        let parent = plan.is_delete_or_restore().then_some(plan.model_type.as_str());
-        super::args::coerce_filters(document, &plan.field.args, &mut args, parent, &mut Vec::new(), None)?;
+    let mut defer_conditions = false;
+    if plan.has_where_key || (matches!(plan.resolver, Resolver::ForceDelete) && plan.tracks_missing_variables) {
+        defer_conditions = super::args::coerce_model_filters(shared, plan, &mut args)?;
     } else if plan.coerce_spread {
         spread_defaults = Some(super::args::SpreadDefaults::apply(
             document,
@@ -134,9 +134,6 @@ pub(crate) async fn run(shared: &Shared, plan: &FieldPlan, call: Call<'_>) -> Re
             &mut args,
             call.omitted,
         )?);
-    }
-    if matches!(plan.resolver, Resolver::ForceDelete) {
-        super::args::spread_trashed_defaults(document, &plan.field.args, &mut args, 0);
     }
     if let Some(sent) = &call.sent {
         super::input::parse(shared, &plan.field.args, &mut args, sent)?;
@@ -172,6 +169,7 @@ pub(crate) async fn run(shared: &Shared, plan: &FieldPlan, call: Call<'_>) -> Re
     inject(document, plan, &mut args, context, spread_defaults);
 
     let mut builder = builder_args(document, plan, &args)?;
+    builder.defer_conditions = defer_conditions;
     for binding in &plan.argument_builders {
         if let Some(value) = args.get(&binding.name) {
             builder.custom_values.insert(binding.name.clone(), value.clone());
@@ -207,11 +205,10 @@ pub(crate) async fn run(shared: &Shared, plan: &FieldPlan, call: Call<'_>) -> Re
     if plan.is_delete_or_restore() && !plan.has_where_key && builder.is_empty() {
         let key = final_args.iter().next().and_then(|(name, value)| {
             let visibility = matches!(plan.resolver, Resolver::ForceDelete)
-                && plan
-                    .field
-                    .args
-                    .iter()
-                    .any(|arg| arg.has_directive("trashed") && super::args::final_name(arg) == name);
+                && builder.trashed.is_some()
+                && super::args::any_spread_arg(document, &plan.field.args, |arg| {
+                    arg.has_directive("trashed") && super::args::final_name(arg) == name
+                });
             (!visibility).then_some(value)
         });
         builder.where_key(key.unwrap_or(&Json::Null));
@@ -496,7 +493,9 @@ async fn model_query(
     let mut spec = QuerySpec::table(model.table.clone());
 
     spec.conditions.extend(plan.field_conditions.iter().cloned());
-    spec.conditions.extend(builder.conditions.iter().cloned());
+    if !builder.defer_conditions {
+        spec.conditions.extend(builder.conditions.iter().cloned());
+    }
 
     for keys in &builder.key_sets {
         spec.filter(Condition::is_in(model.key.clone(), keys.clone()));
@@ -594,6 +593,9 @@ async fn model_query(
         if plan.has_where_key && builder.key_sets.is_empty() {
             return Err(Error::client("Provide a key for this mutation."));
         }
+        if builder.defer_conditions {
+            spec.conditions.extend(builder.conditions.iter().cloned());
+        }
     }
 
     apply_global_scopes(lighthouse, model, &mut spec, builder.trashed, &builder.without_scopes);
@@ -605,7 +607,7 @@ async fn model_query(
 }
 
 /// Empty condition groups and empty exclusion lists compile to true.
-fn unrestricted(condition: &Condition) -> bool {
+pub(super) fn unrestricted(condition: &Condition) -> bool {
     match condition {
         Condition::All(items) => items.iter().all(unrestricted),
         Condition::Any(items) => items.iter().any(unrestricted),

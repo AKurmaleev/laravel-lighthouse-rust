@@ -304,7 +304,7 @@ final class MutationCases
      */
     public static function spreadForceDeletes(): array
     {
-        // Both selectors match the same blue pair. The response is ordered by descending ID.
+        // The blue pair is returned in descending ID order. Removed IDs follow the table snapshot.
         $active = ['ids' => ['22'], 'removed' => [22]];
         $trashed = ['ids' => ['33'], 'removed' => [33]];
         $both = ['ids' => ['33', '22'], 'removed' => [22, 33]];
@@ -348,6 +348,49 @@ final class MutationCases
         $byLabel = <<<'GRAPHQL'
             mutation ($options: NoteVisibility) {
                 notes: forceDeleteVisibleNotesByLabel(label: "blue", options: $options) { id }
+            }
+            GRAPHQL;
+        $archived = <<<'GRAPHQL'
+            mutation ($options: NoteVisibility) {
+                notes: forceDeleteArchivedNotes(ids: [22, 33], options: $options) { id }
+            }
+            GRAPHQL;
+        $archivedInScope = <<<'GRAPHQL'
+            mutation ($visibility: NoteVisibility) {
+                notes: forceDeleteArchivedNotesInScope(ids: [22, 33], scope: { visibility: $visibility }) { id }
+            }
+            GRAPHQL;
+        $archivedByLabel = <<<'GRAPHQL'
+            mutation ($options: NoteDeletionFilter) {
+                notes: forceDeleteArchivedNotesByLabel(label: "blue", options: $options) { id }
+            }
+            GRAPHQL;
+        $selection = <<<'GRAPHQL'
+            mutation ($options: NoteLabelVisibility) {
+                notes: forceDeleteNotesInSelection(ids: [22, 33, 55, 66], options: $options) { id }
+            }
+            GRAPHQL;
+        $selectionByLabel = <<<'GRAPHQL'
+            mutation ($label: String) {
+                notes: forceDeleteNotesInSelection(ids: [22, 33, 55, 66], options: { label: $label, trashed: WITH }) { id }
+            }
+            GRAPHQL;
+        $selectionByDate = <<<'GRAPHQL'
+            mutation ($date: String) {
+                notes: forceDeleteNotesInSelection(ids: [22, 33, 55, 66], deletedAt: $date) { id }
+            }
+            GRAPHQL;
+        $idOrFilter = <<<'GRAPHQL'
+            mutation ($ids: [ID!]) {
+                notes: forceDeleteNotesByIdOrFilter(ids: $ids) { id }
+            }
+            GRAPHQL;
+        $filtered = <<<'GRAPHQL'
+            mutation ($filter: NoteFilter) {
+                notes: forceDeleteNotesWithFilters(
+                    where: { column: ID, operator: IN, value: [22, 33, 66] }
+                    options: { filter: $filter, trashed: WITH }
+                ) { id }
             }
             GRAPHQL;
 
@@ -420,6 +463,77 @@ final class MutationCases
             ),
             '@spread intersects WITHOUT with a direct ONLY filter' => $case(
                 'mutation { notes: forceDeleteVisibleNotes(ids: [22, 33], options: {}, mode: ONLY) { id } }', [], $neither,
+            ),
+
+            '@spread takes ONLY from the object default when the argument is absent' => $case(
+                'mutation { notes: forceDeleteArchivedNotes(ids: [22, 33]) { id } }', [], $trashed,
+            ),
+            '@spread takes ONLY from the object default for an omitted variable' => $case($archived, [], $trashed),
+            '@spread takes WITHOUT from the field when given an empty object' => $case(
+                $archived, ['options' => (object) []], $active,
+            ),
+            '@spread skips the object and field defaults for explicit null' => $case($archived, ['options' => null], $both),
+            'Nested @spread takes ONLY from the object default inside an empty scope' => $case(
+                'mutation { notes: forceDeleteArchivedNotesInScope(ids: [22, 33], scope: {}) { id } }', [], $trashed,
+            ),
+            'Nested @spread takes ONLY for an omitted visibility variable' => $case($archivedInScope, [], $trashed),
+            'Nested @spread replaces the ONLY default with an empty object' => $case(
+                $archivedInScope, ['visibility' => (object) []], $active,
+            ),
+            '@spread takes ONLY from the object without a field default or @whereKey' => $case($archivedByLabel, [], $trashed),
+            '@spread applies no filter to an empty object without a field default' => $case(
+                $archivedByLabel, ['options' => (object) []], $both,
+            ),
+
+            '@spread combines the ONLY object default with the blue field default' => $case($selection, [], $trashed),
+            '@spread uses the default label as the only selector' => $case(
+                'mutation { notes: forceDeleteNotesInSelection { id } }', [], $trashed,
+            ),
+            '@spread combines the default label with a null equality filter' => $case(
+                'mutation { notes: forceDeleteNotesInSelection(deletedAt: null, options: { trashed: WITH }) { id } }',
+                [],
+                $active,
+            ),
+            '@spread keeps only the blue field default for an empty selection' => $case(
+                $selection, ['options' => (object) []], $both,
+            ),
+            '@spread defaults an omitted label alongside WITH' => $case($selectionByLabel, [], $both),
+            '@spread keeps a null label and the ID restriction alongside WITH' => $case(
+                $selectionByLabel, ['label' => null], ['ids' => ['55'], 'removed' => [55]],
+            ),
+            '@spread keeps a supplied label and the ID restriction alongside WITH' => $case(
+                $selectionByLabel, ['label' => 'green'], ['ids' => ['66'], 'removed' => [66]],
+            ),
+            '@spread keeps ONLY when the adjacent equality variable is omitted' => $case($selectionByDate, [], $trashed),
+            '@spread combines ONLY with an explicit null equality variable' => $case(
+                $selectionByDate, ['date' => null], $neither,
+            ),
+            '@spread applies the supplied date alongside ONLY' => $case(
+                $selectionByDate, ['date' => '2025-03-03 11:15:00'], $neither,
+            ),
+            '@spread keeps the blue label for a single ID passed to @in' => $case($idOrFilter, ['ids' => 55], $neither),
+            '@spread keeps the same restriction for a one-item ID list' => $case($idOrFilter, ['ids' => [55]], $neither),
+            '@spread matches a blue note for a single ID passed to @in' => $case($idOrFilter, ['ids' => 33], $trashed),
+            '@spread keeps a selector set in the object default alongside an optional ID' => $case(
+                'mutation { notes: forceDeleteGreenNotes { id } }', [], ['ids' => ['44'], 'removed' => [44]],
+            ),
+            '@spread restores the object selector for an omitted variable alongside an optional ID' => $case(
+                'mutation ($o: NoteLabelVisibility) { notes: forceDeleteGreenNotes(options: $o) { id } }',
+                [],
+                ['ids' => ['44'], 'removed' => [44]],
+            ),
+
+            'Nested @spread narrows @in with both the label and tag defaults' => $case(
+                'mutation { notes: forceDeleteNotesWithFilters(ids: [22, 33, 66]) { id } }', [], $active,
+            ),
+            'Nested @spread applies both defaults to @whereConditions for an omitted filter' => $case(
+                $filtered, [], $active,
+            ),
+            'Nested @spread skips both defaults for an explicit null filter' => $case(
+                $filtered, ['filter' => null], ['ids' => ['66', '33', '22'], 'removed' => [22, 33, 66]],
+            ),
+            'Nested @spread keeps the default label when the tag changes' => $case(
+                $filtered, ['filter' => ['tag' => 'rust']], $trashed,
             ),
         ];
     }

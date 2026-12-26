@@ -105,6 +105,22 @@ Disabling `SoftDeletingScope` leaves both default and explicit `WITHOUT` in effe
 With two `@trashed` filters, `WITH` leaves `ONLY` in effect and `WITHOUT`
 combined with `ONLY` matches nothing.
 
+The `@forceDelete` cases for [spread defaults](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/93)
+select the same blue notes by ID or label. Note 22 is active and 33 is soft-deleted.
+For `forceDeleteArchivedNotes`, an omitted input variable takes the argument
+default `{ trashed: ONLY }` and removes 33. A supplied `{}` takes the input field
+default `WITHOUT` and removes 22. Explicit `null` skips both defaults and removes
+both notes. The cases also cover nested spreads and operation variable defaults.
+For `forceDeleteNotesInSelection`, the ID list includes two more soft-deleted
+notes. The default blue label excludes 55 (no label) and 66 (green), even
+when the visibility default selects only soft-deleted notes.
+Run `composer test -- --filter 'test_force_delete.*spread'` to compare them.
+
+Rust also supports an implicit key on mutations without `@whereKey`. A default
+on a sibling input field must not replace that key or turn an empty condition
+into a bulk delete. PHP can ignore the unannotated ID in that combination.
+The Rust mutation tests check the stricter behavior separately.
+
 When clients omit `ids` on `deleteNotesByTitle` or `restoreNotesByTitle`,
 PHP selects rows by title alone. Rust rejects the mutation and leaves every row
 unchanged. Passing `null` or `[]` selects no rows on either side.
