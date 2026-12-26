@@ -29,6 +29,46 @@ The where-conditions handler adaptation uses **nuwave/lighthouse v6.77.1**, comm
 | `tests/Unit/Schema/DirectiveLocatorTest.php::testThrowsIfDirectiveNameCanNotBeResolved` | `extensions.rs::test_throws_if_directive_name_cannot_be_resolved` | Unknown foobar yields native SchemaError, not PHP exception identity. |
 | `tests/Unit/Schema/DirectiveLocatorTest.php::testThrowsExceptionWhenMultipleFieldResolverDirectives` | `extensions.rs::test_throws_when_multiple_field_resolver_directives` | Rejects custom/custom and custom/builtin resolver combinations; PHP fixture uses hasMany/belongsTo. |
 
+## Directional scalar contracts (T4b)
+
+Oracle: **nuwave/lighthouse v6.72.5**, commit **`574cdcfe20331cb8bb8c3a82288a3d78f9656561`**.
+Selected roles are adapted in `scalars.rs`, preserving its complete original MIT notice. PHP was consulted,
+not executed for this contribution; this is not full PHP/date-provider parity.
+
+| PHP source/method | Rust test | Adaptation |
+|---|---|---|
+| `tests/Unit/Schema/TypeRegistryTest.php::testTransformScalars` | `test_parses_value_string` | Observe integer domain JSON through public execution, not PHP scalar-object identity. |
+| `TypeRegistryTest.php::{testPointToScalarClassThroughDirective,testPointToScalarClassThroughDirectiveWithoutNamespace}` | `test_named_and_explicit_scalar_bindings`, `asymmetric_directions_and_legacy_predicates` | Explicit native registration replaces PHP namespace discovery; aliases are additional Rust behavior. |
+| `tests/Unit/Schema/Types/Scalars/DateScalarTestBase.php::testParsesValueString` | `test_parses_value_string`, `date_scalar_provider_values_cross_the_public_execution_boundary` | Supplied variable crosses the wire/domain boundary; synthetic integer and Jiff replace Carbon. |
+| `DateScalarTestBase.php::testParsesLiteral` | `nested_defaults_and_once_only_parsing`, `date_scalar_provider_values_cross_the_public_execution_boundary` | Literal parsing roles, with native list/default controls labeled separately. |
+| `DateScalarTestBase.php::{testThrowsIfParseValueInvalidDate,testThrowsIfParseLiteralNonString,testThrowsClientSafeErrorIfParseLiteralInvalidDate}` | `invalid_inputs_never_reach_resolver`, `date_scalar_provider_values_cross_the_public_execution_boundary` | Safe error before the affected callback, both input forms; GraphQL owns non-null rejection. |
+| `DateScalarTestBase.php::testThrowsIfSerializingInvalidDates` | `invalid_output_is_client_safe`, `date_scalar_provider_values_cross_the_public_execution_boundary` | Private invalid-domain errors are masked; nullable output bypasses serialization for null. |
+| `DateScalarTestBase.php::testCanonicalizesValidDateString` | `test_canonicalizes_valid_domain_output`, `date_scalar_provider_values_cross_the_public_execution_boundary` | Canonical wire output; no PHP object identity or every-date-provider claim. |
+
+`scalar_conversion_contract.rs` is native current-API characterization plus stock-engine boundary probes, not a
+PHP port or proof of package implementation. `scalar_codec_boundaries.rs` adds native asymmetric domains, stored
+leaves, literal/variable/default/missing/null and singleton/enum/opaque parity, alias precedence, legacy predicate
+and default-cycle controls, live default predicates, pre-parse guards including nested fields, actual indexed
+safe errors/extensions and all-leaf serialization, null bubbling, subsequent-request recovery and real provider
+single/batch HTTP isolation. Callback-bound doctests and the non-Clone-capture test describe the new Rust API.
+These are public-boundary contracts, not PHP runtime proof.
+
+`scalar_codec_review_regressions.rs` adds original native review regressions: scalar/list stored arguments,
+independent S11 nested-rule preservation, provenance-aware restored-default predicates, mutation write-set
+fences across nine root mutation kinds, explicit and implicit relation ownership, spread/nest, custom-handler
+singleton shape with unrelated codecs, multiple indexed non-null failures with all serializer calls and clean
+reuse, and successful opaque domain null from required wire scalars. `scalar_codec_http_review.rs` adds an
+isolated provider single/three-item-batch fixture with exact safe validation extensions, private indexed output
+failures, callback counts and next-request recovery. These are authored qualification contracts, not executed
+results, additional PHP ports, external database proof or all-operation ordering guarantees.
+
+`scalar_condition_defaults.rs` adds native literal/variable controls for omitted generated grouping
+operators versus explicit orphan operators/values, unchanged native key-filter defaults, ordinary/leaf/HAS
+and caller-owned operator defaults, and HTTP helper rejection before reads. Custom-handler controls retain
+four unwrapped singleton observations plus four explicit-array trimming/enum observations.
+`registered_carrier_contract.rs` is the separately authored S5b native carrier/helper contract; its transformed
+window comparison is also a required L4b compatibility gate, not new lower-adapter or PHP parity proof.
+
 ## Blank unrestricted helper ordering (native regression, not a PHP port)
 
 `builder_enhancement.rs::enhancement_rejects_blank_unrestricted_order_lists_before_scopes_or_reads`

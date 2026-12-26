@@ -43,10 +43,29 @@ pub fn manipulate(document: &mut Document, settings: &Settings) -> Result<(), Sc
 /// Private generation evidence, kept outside the mutable document exposed to AST hooks.
 pub(crate) struct GeneratedDirectives {
     relay_node: Option<FieldDef>,
+    condition_operators: Vec<(String, InputValueDef)>,
     pub(crate) discarded_fields: Vec<(String, FieldDef)>,
 }
 
 impl GeneratedDirectives {
+    /// Only unchanged operators actually inserted by the condition generator get omission semantics.
+    pub(crate) fn condition_inputs(&self, document: &Document) -> std::collections::HashSet<String> {
+        self.condition_operators
+            .iter()
+            .filter_map(|(name, generated)| {
+                let actual = document
+                    .get(name)?
+                    .input_fields()
+                    .iter()
+                    .find(|field| field.name == generated.name)?;
+                (actual.ty == generated.ty
+                    && actual.default == generated.default
+                    && actual.directives == generated.directives)
+                    .then(|| name.clone())
+            })
+            .collect()
+    }
+
     pub(crate) fn authorizes_relay_node(&self, parent: &str, field: &FieldDef) -> bool {
         self.relay_node.as_ref().is_some_and(|generated| {
             parent == "Query"
@@ -73,9 +92,10 @@ pub(crate) fn transform(document: &mut Document, settings: &Settings) -> Result<
     let relay_node = apply_nodes(document);
     apply_pagination(document, settings)?;
     apply_order_by(document)?;
-    apply_where_conditions(document)?;
+    let condition_operators = apply_where_conditions(document)?;
     Ok(GeneratedDirectives {
         relay_node,
+        condition_operators,
         discarded_fields,
     })
 }
@@ -799,7 +819,7 @@ pub(super) fn sql_operator() -> TypeDef {
 }
 
 /// `@whereConditions` and `@whereHasConditions` generate their condition inputs, like Lighthouse.
-fn apply_where_conditions(document: &mut Document) -> Result<(), SchemaError> {
+fn apply_where_conditions(document: &mut Document) -> Result<Vec<(String, InputValueDef)>, SchemaError> {
     let mut generated = Vec::new();
 
     for ty in document.types.values_mut() {
@@ -887,9 +907,16 @@ fn apply_where_conditions(document: &mut Document) -> Result<(), SchemaError> {
         }
     }
 
+    let mut condition_operators = Vec::new();
     for ty in generated {
+        if !document.types.contains_key(&ty.name)
+            && ty.input_fields().iter().any(|field| field.name == "column")
+            && let Some(operator) = ty.input_fields().iter().find(|field| field.name == "operator")
+        {
+            condition_operators.push((ty.name.clone(), operator.clone()));
+        }
         document.ensure(ty);
     }
 
-    Ok(())
+    Ok(condition_operators)
 }

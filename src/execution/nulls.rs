@@ -12,16 +12,20 @@ use async_graphql::extensions::{Extension, ExtensionContext, ExtensionFactory, N
 use async_graphql::{PathSegment, QueryPathNode, QueryPathSegment, Response, ServerError, ServerResult, Value};
 
 /// Creates the per-request [`NullPropagation`].
-pub(super) struct NullPropagationFactory;
+pub(super) struct NullPropagationFactory(pub(super) Arc<super::resolve::Shared>);
 
 impl ExtensionFactory for NullPropagationFactory {
     fn create(&self) -> Arc<dyn Extension> {
-        Arc::new(NullPropagation::default())
+        Arc::new(NullPropagation {
+            shared: Arc::clone(&self.0),
+            failed: AtomicBool::new(false),
+            state: Mutex::new(State::default()),
+        })
     }
 }
 
-#[derive(Default)]
 struct NullPropagation {
+    shared: Arc<super::resolve::Shared>,
     /// Whether any field failed. Requests without failures never build a path.
     failed: AtomicBool,
     state: Mutex<State>,
@@ -97,8 +101,36 @@ impl Extension for NullPropagation {
     ) -> ServerResult<Option<Value>> {
         let node = info.path_node;
         let non_null = info.return_type.ends_with('!');
+        let name = info.return_type.strip_suffix('!').unwrap_or(info.return_type);
+        let codec = self.shared.lighthouse.codec_for(&self.shared.document, name);
+        let position = info.field.alias.as_ref().map_or(info.field.name.pos, |alias| alias.pos);
+        let mut codec_failure = false;
+        let outcome = match next.run(ctx, info).await {
+            Ok(value) => {
+                let converted = match (codec, value) {
+                    (Some(codec), Some(domain)) if domain != Value::Null => {
+                        (codec.serialize)(&super::value::to_json(domain)).map(Some)
+                    }
+                    (_, value) => Ok(value),
+                };
+                let converted = converted.and_then(|value| {
+                    if codec.is_some() && non_null && value.as_ref().is_none_or(|value| value == &Value::Null) {
+                        Err(crate::Error::internal(
+                            "Scalar serializer returned null for a non-null field.",
+                        ))
+                    } else {
+                        Ok(value)
+                    }
+                });
+                converted.map_err(|error| {
+                    codec_failure = true;
+                    super::graphql_error(&self.shared, error, Some(*node)).into_server_error(position)
+                })
+            }
+            Err(error) => Err(error),
+        };
 
-        let value = match next.run(ctx, info).await {
+        let value = match outcome {
             Ok(value) => {
                 if !self.failed.load(Ordering::Acquire) || !self.state().nulls.contains(&node.to_string_vec()) {
                     return Ok(value);
@@ -110,7 +142,9 @@ impl Extension for NullPropagation {
                     error.path = error_path(node);
                 }
                 // The engine stops a list at the first item error and hands that error to the list.
-                if non_null && matches!(node.segment, QueryPathSegment::Index(_)) {
+                // Codec failures complete as ordinary null at this real leaf. Keep
+                // the existing error/null owner so try_join_all can visit all leaves.
+                if non_null && matches!(node.segment, QueryPathSegment::Index(_)) && !codec_failure {
                     return Err(error);
                 }
                 let mut state = self.state();

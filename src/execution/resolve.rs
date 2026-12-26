@@ -23,6 +23,7 @@ pub(crate) struct Shared {
     #[cfg(feature = "laravel")]
     pub(crate) enhancement: Arc<super::enhancement::State>,
     pub(crate) document: Document,
+    pub(crate) condition_inputs: std::collections::HashSet<String>,
     pub(crate) enums: Enums,
     pub(crate) lighthouse: Lighthouse,
     /// Every relation field, by parent type and field name.
@@ -42,6 +43,7 @@ pub(crate) struct Call<'a> {
     pub(crate) loader: Option<&'a DataLoader<BatchLoader>>,
     pub(crate) root: Option<&'a Row>,
     pub(crate) args: Row,
+    pub(crate) wire_args: Option<super::input::Arguments>,
 }
 
 /// Keep immutable processed inputs alive for finishing and escaped resolver info.
@@ -119,8 +121,12 @@ pub(crate) async fn run(shared: &Shared, plan: &FieldPlan, call: Call<'_>) -> Re
     }
 
     let document = &shared.document;
-    let mut args = call.args;
-    if plan.has_where_key {
+    let typed = call.wire_args.is_some();
+    let mut args = match call.wire_args {
+        Some(values) => super::input::coerce(shared, plan, &values)?,
+        None => call.args,
+    };
+    if plan.has_where_key && !typed {
         let parent = plan.is_delete_or_restore().then_some(plan.model_type.as_str());
         super::args::coerce_filters(document, &plan.field.args, &mut args, parent, &mut Vec::new())?;
     }
@@ -141,7 +147,7 @@ pub(crate) async fn run(shared: &Shared, plan: &FieldPlan, call: Call<'_>) -> Re
             &plan.field.args,
             &args,
             "",
-            plan.has_where_key,
+            true,
             &mut rules,
         )?;
         if let Some(name) = &plan.validator

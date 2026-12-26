@@ -148,6 +148,78 @@ pub(crate) type BuilderFn = Arc<dyn Fn(&mut QuerySpec, &Row) + Send + Sync>;
 pub(crate) type GateFn = Arc<dyn Fn(GateCheck) -> BoxFuture<'static, Result<bool>> + Send + Sync>;
 pub(crate) type SearchFn = Arc<dyn Fn(String) -> BoxFuture<'static, Result<Vec<Json>>> + Send + Sync>;
 pub(crate) type ScalarFn = Arc<dyn Fn(&Json) -> bool + Send + Sync>;
+type ParseScalar = Arc<dyn Fn(&async_graphql::Value) -> Result<Json> + Send + Sync>;
+type SerializeScalar = Arc<dyn Fn(&Json) -> Result<async_graphql::Value> + Send + Sync>;
+
+/// Shared directional callbacks for a named custom scalar.
+///
+/// Input callbacks receive GraphQL wire values; output callbacks receive domain JSON.
+/// Callbacks may run concurrently, must not block, and propagate panics. Registration
+/// itself invokes neither callback. Wire null values bypass conversion at execution
+/// time. A successful parser result is opaque domain JSON: `Json::Null` is allowed
+/// even when the non-null wire input was required.
+#[derive(Clone)]
+pub struct ScalarCodec {
+    pub(crate) parse: ParseScalar,
+    pub(crate) serialize: SerializeScalar,
+}
+
+impl ScalarCodec {
+    /// Construct wire-to-domain and domain-to-wire callbacks.
+    ///
+    /// Return client-safe input errors with [`crate::Error::client`] and mask
+    /// private output diagnostics with [`crate::Error::internal`]. Completed
+    /// callback effects are not rolled back when another conversion fails.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use async_graphql::Value;
+    /// use laravel_lighthouse::{Error, GraphQL, Lighthouse, ScalarCodec};
+    /// use serde_json::json;
+    ///
+    /// let codec = ScalarCodec::new(
+    ///     |wire| match wire {
+    ///         Value::String(text) => text.strip_prefix("in:")
+    ///             .and_then(|text| text.parse::<i64>().ok())
+    ///             .map(serde_json::Value::from)
+    ///             .ok_or_else(|| Error::client("Expected in:integer")),
+    ///         _ => Err(Error::client("Expected in:integer")),
+    ///     },
+    ///     |domain| domain.as_i64()
+    ///         .map(|value| Value::String(format!("out:{value}")))
+    ///         .ok_or_else(|| Error::internal("Invalid scalar domain")),
+    /// );
+    /// let graphql = GraphQL::build(Lighthouse::new()
+    ///     .schema_sdl(r#"scalar Encoded type Query { value(input: Encoded!): Encoded! @field(resolver: "Value") }"#)
+    ///     .scalar_codec("IntegerCodec", codec)
+    ///     .scalar_alias("Encoded", "IntegerCodec")
+    ///     .resolver("Value", |info| async move { Ok(json!(info.args["input"])) }))?;
+    /// # let _ = graphql;
+    /// # Ok::<(), laravel_lighthouse::SchemaError>(())
+    /// ```
+    ///
+    /// Callbacks belong to a shared schema, not a thread-local request:
+    ///
+    /// ```compile_fail
+    /// use laravel_lighthouse::ScalarCodec;
+    /// let local = std::rc::Rc::new(7);
+    /// let _codec = ScalarCodec::new(
+    ///     move |_| Ok(serde_json::json!(*local)),
+    ///     |_| Ok(async_graphql::Value::Null),
+    /// );
+    /// ```
+    pub fn new<P, S>(parse: P, serialize: S) -> Self
+    where
+        P: Fn(&async_graphql::Value) -> Result<Json> + Send + Sync + 'static,
+        S: Fn(&Json) -> Result<async_graphql::Value> + Send + Sync + 'static,
+    {
+        Self {
+            parse: Arc::new(parse),
+            serialize: Arc::new(serialize),
+        }
+    }
+}
 pub(crate) type GlobalScopeFn = Arc<dyn Fn(&mut QuerySpec) + Send + Sync>;
 pub(crate) type TypeResolverFn = Arc<dyn Fn(&Row) -> Option<String> + Send + Sync>;
 pub(crate) type EventFn = Arc<dyn Fn(Json, Context) -> BoxFuture<'static, Result<()>> + Send + Sync>;
@@ -215,6 +287,8 @@ pub struct Lighthouse {
     #[cfg(feature = "laravel")]
     pub(crate) model_bindings: Vec<ModelBinding>,
     pub(crate) scalars: HashMap<String, ScalarFn>,
+    pub(crate) scalar_codecs: HashMap<String, ScalarCodec>,
+    pub(crate) scalar_aliases: HashMap<String, String>,
     pub(crate) morphs: HashMap<String, String>,
     pub(crate) global_scopes: HashMap<String, Vec<(String, GlobalScopeFn)>>,
     pub(crate) type_resolvers: HashMap<String, TypeResolverFn>,
@@ -450,6 +524,74 @@ impl Lighthouse {
     {
         self.scalars.insert(name.into(), Arc::new(validate));
         self
+    }
+
+    /// Register a directional codec by scalar or `@scalar(class:)` binding name.
+    /// Later registrations replace the same exact name.
+    #[must_use]
+    pub fn scalar_codec(mut self, name: impl Into<String>, codec: ScalarCodec) -> Self {
+        self.scalar_codecs.insert(name.into(), codec);
+        self
+    }
+
+    /// Bind an SDL scalar to a registered codec name, not another alias.
+    #[must_use]
+    pub fn scalar_alias(mut self, scalar: impl Into<String>, codec: impl Into<String>) -> Self {
+        self.scalar_aliases.insert(scalar.into(), codec.into());
+        self
+    }
+
+    pub(crate) fn scalar_predicate(&self, ty: &crate::schema::TypeDef) -> Option<&ScalarFn> {
+        use crate::schema::HasDirectives;
+        match ty.directive("scalar").and_then(|directive| directive.string("class")) {
+            Some(class) => self
+                .scalars
+                .get(class)
+                .or_else(|| self.scalars.get(class.rsplit(['\\', '/', ':']).next().unwrap_or(class))),
+            None => self.scalars.get(&ty.name),
+        }
+    }
+
+    pub(crate) fn codec_for(&self, document: &crate::schema::Document, name: &str) -> Option<&ScalarCodec> {
+        use crate::schema::HasDirectives;
+        if matches!(name, "Int" | "Float" | "String" | "Boolean" | "ID")
+            || !matches!(document.get(name).map(|ty| &ty.kind), Some(crate::schema::Kind::Scalar))
+        {
+            return None;
+        }
+        if let Some(binding) = self.scalar_aliases.get(name) {
+            return self.scalar_codecs.get(binding);
+        }
+        let binding = document
+            .get(name)
+            .and_then(|ty| ty.directive("scalar"))
+            .and_then(|directive| directive.string("class"))
+            .unwrap_or(name);
+        self.scalar_codecs.get(binding).or_else(|| {
+            self.scalar_codecs
+                .get(binding.rsplit(['\\', '/', ':']).next().unwrap_or(binding))
+        })
+    }
+
+    pub(crate) fn validate_scalar_aliases(
+        &self,
+        document: &crate::schema::Document,
+    ) -> std::result::Result<(), crate::SchemaError> {
+        for (name, target) in &self.scalar_aliases {
+            if matches!(name.as_str(), "Int" | "Float" | "String" | "Boolean" | "ID")
+                || !matches!(document.get(name).map(|ty| &ty.kind), Some(crate::schema::Kind::Scalar))
+            {
+                return Err(crate::SchemaError::definition(format!(
+                    "Scalar alias [{name}] must name a declared custom scalar."
+                )));
+            }
+            if !self.scalar_codecs.contains_key(target) {
+                return Err(crate::SchemaError::definition(format!(
+                    "No scalar codec [{target}] is registered for alias [{name}]."
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// Set the value a model type's rows hold in polymorphic `*_type` columns. The default is the model name in

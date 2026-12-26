@@ -8,6 +8,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Directional custom scalar codecs with `ScalarCodec::new`, `Lighthouse::scalar_codec` and explicit
+  `scalar_alias` bindings. Typed literal/variable/default input parses before the affected field's business
+  pipeline; stored and custom-resolver output leaves serialize independently with indexed safe errors and
+  normal null bubbling. Existing `scalar` predicates remain compatible.
+
 - On SQLite, paginated `@morphMany`, `@belongsToMany`, `@hasManyThrough`, `@morphToMany` and `@morphedByMany`
   fields can batch their pages and totals across parents, like `@hasMany`. A parent whose page cannot be batched
   safely is loaded separately. When parents each have thousands of matching rows, a batched `PAGINATOR` or

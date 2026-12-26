@@ -110,9 +110,57 @@ resolver/callback effects are not rolled back; callers own deadlines, idempotenc
 
 See [`lifecycle` rustdoc](https://docs.rs/laravel-lighthouse/latest/laravel_lighthouse/lifecycle/) for event types
 and [`tests/PORTS.md`](tests/PORTS.md) for test provenance. Executable custom directives use the separate
-[registration API](#executable-directives-and-field-middleware). Hooks add no directional scalar codecs,
-automatic document cache or subscription support. Existing field-result `@cache`,
+[registration API](#executable-directives-and-field-middleware). Hooks do not register directional scalar codecs (use the separate API below),
+add an automatic document cache or enable subscriptions. Existing field-result `@cache`,
 authorization and native mutation transaction ownership remain unchanged; Subscription roots are still rejected.
+
+## Directional custom scalars
+
+Keep `Lighthouse::scalar(name, predicate)` for legacy accept/reject validation. Use `ScalarCodec::new(parse,
+serialize)` when wire input, resolver domain JSON and wire output differ. See the local
+[`ScalarCodec` rustdoc example](src/registry.rs).
+For example, register a codec with `.scalar_codec("IntegerCodec", codec)` and bind `scalar Encoded` with
+`.scalar_alias("Encoded", "IntegerCodec")`. A codec can accept `"in:0007"`, deliver integer `7` to the resolver,
+and serialize integer `42` as `"out:42"`; serialization is not an input predicate.
+
+Bindings are case-sensitive. An explicit scalar alias wins, otherwise `@scalar(class:)` tries the full name then
+its basename; with no class, the scalar name is conventional. An unresolved explicit class is not a fallback to
+that convention. Aliases target registered codec names, cannot chain, and must name declared custom scalar types.
+Codec registration never changes built-in scalars or input objects. A bound codec supersedes that scalar's legacy
+predicate and built-in date handling; all predicate-only registrations retain their existing behavior.
+
+Both callbacks are synchronous `Fn + Send + Sync + 'static` and may run concurrently across requests. Captures need
+not implement `Clone`; cloning a codec shares its callbacks. Callbacks must not block or keep request-local state
+in shared captures. Registration/build performs no conversion. Panics propagate and cancellation does not provide
+callback cleanup or rollback. A field's guard/throttle runs before parsing, then typed literal/variable/default
+leaves parse before its normal sanitizing, validation, hashing, builder, middleware and resolver pipeline. An input
+parse error prevents that field's business pipeline, not every sibling's effects. Input-object field defaults are
+materialized recursively; actual default-expansion cycles reject schema construction, while finite recursive
+values, null and empty-list branches remain valid. Omitted variables remain distinct from explicit null.
+Generated columnless/null-column AND/OR condition groups retain an omitted operator rather than gaining the
+leaf `EQ` default; explicit operator/value keys remain present and helper validation still rejects orphan keys.
+Leaves with a column, HAS defaults and caller-defined defaults keep their normal behavior. The existing native
+`@whereKey` preparation path retains its validator-visible grouping defaults. Native writes that use
+`@whereKey` only for authorization preserve omitted model attributes rather than adding input-field defaults;
+explicit values (including null) and custom-resolver input defaults remain eligible.
+Restored constants recheck live legacy predicates after guards. Materialized defaults never start nested model
+writes; nested defaults cannot opt out of scopes. Existing eligible direct model-read scope defaults and explicitly
+supplied operations remain eligible. Custom where-condition handlers retain
+the client-supplied singleton shape throughout their subtree, even with unrelated codec arguments.
+
+GraphQL wire null bypasses both callbacks. A parser may successfully return domain `Json::Null` even for a
+non-null wire type: the codec owns its opaque domain, and that result reaches the business pipeline unchanged.
+Declared list wrappers visit each scalar leaf; a codec's own JSON
+object/array domain and wire representations remain opaque scalar values. Serialization also runs for stored
+attribute leaves with no custom field resolver. Output errors carry the actual alias/index/location through the
+existing null-propagation owner: nullable failed items preserve successful siblings, non-null failures bubble to
+the nearest nullable ancestor, and serializer-produced null is invalid at a non-null leaf. Use `Error::client`
+for safe misuse messages or `Error::validation` for safe extensions; use `Error::internal` for private diagnostics,
+which follow `LIGHTHOUSE_DEBUG` policy. Callbacks and independent fields may already have completed effects when
+an error is returned; no operation-wide transactional pre-coercion or rollback is promised.
+
+Selected PHP scalar test roles and native-only controls are mapped in [`tests/PORTS.md`](tests/PORTS.md). This API
+does not emulate PHP classes/Carbon, define application scalars, add document caching or enable subscriptions.
 
 ## Configuration
 
