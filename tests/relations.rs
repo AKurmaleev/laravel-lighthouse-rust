@@ -1286,6 +1286,56 @@ async fn paginated_morph_to_many_and_inverse_keep_the_right_pivot_rows() {
 }
 
 #[laravel::test]
+async fn indexed_simple_through_pages_respect_sqlites_binding_limit() {
+    let lighthouse = common::lighthouse().schema_sdl(
+        r#"
+        type Query { countries: [Country!]! @all @orderBy(column: "id") }
+        type Country {
+            posts: [Post!]! @hasManyThrough(through: "Author", secondKey: "user_id", type: SIMPLE, scopes: ["published"])
+                @orderBy(column: "id", direction: DESC)
+        }
+        type Post { id: ID! pivot: Author! }
+        type Author { id: ID! }
+        "#,
+    );
+    let provider = LighthouseServiceProvider::new(lighthouse).model::<common::Post>();
+    let (batched, unbatched) = pagination_apps(provider, async || {
+        // The keys alone fit. The published filter needs one more binding.
+        db::default_connection()?
+            .query(
+                "INSERT INTO countries(name) VALUES ('Second');
+                 CREATE INDEX posts_by_user ON posts(user_id);
+                 CREATE TABLE authors(id INTEGER PRIMARY KEY, country_id INTEGER);
+                 WITH RECURSIVE ids(id) AS (SELECT 1 UNION ALL SELECT id + 1 FROM ids WHERE id < 32766)
+                 INSERT INTO authors SELECT id, 1 FROM ids;
+                 UPDATE posts SET user_id = 32766, published = 1 WHERE id = 4;",
+            )
+            .unprepared()
+            .await?;
+        Ok(())
+    })
+    .await;
+
+    let query = "{
+        countries {
+            posts(first: 2) { data { id pivot { id } } paginatorInfo { hasMorePages } }
+            last: posts(first: 2, page: 2) { data { id } paginatorInfo { hasMorePages } }
+        }
+    }";
+    assert_same_page(&batched, &unbatched, query)
+        .await
+        .assert_json_path(
+            "data.countries.0.posts.data",
+            json!([{ "id": "4", "pivot": { "id": "32766" } }, { "id": "3", "pivot": { "id": "2" } }]),
+        )
+        .assert_json_path("data.countries.0.posts.paginatorInfo.hasMorePages", true)
+        .assert_json_path("data.countries.0.last.data", json!([{ "id": "1" }]))
+        .assert_json_path("data.countries.0.last.paginatorInfo.hasMorePages", false)
+        .assert_json_path("data.countries.1.posts.data", json!([]))
+        .assert_json_path("data.countries.1.posts.paginatorInfo.hasMorePages", false);
+}
+
+#[laravel::test]
 async fn paginated_has_many_through_applies_the_parent_and_scope_before_paging() {
     let lighthouse = common::lighthouse().schema_sdl(
         r#"
