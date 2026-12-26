@@ -47,7 +47,7 @@ All notable changes to this project are documented here. The format follows
 ### Thanks
 
 - [@paulfbusch](https://github.com/paulfbusch) for batching the remaining paginated relations ([#80](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/80)), the
-  schema defaults ([#79](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/79)), the empty sum ([#78](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/78)) 61 more PHP Lighthouse comparisons ([#81](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/81)), the `@forceDelete` filters ([#83](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/83)) and the `@spread`
+  schema defaults ([#79](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/79)), the empty sum ([#78](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/78)), 61 more PHP Lighthouse comparisons ([#81](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/81)), the `@forceDelete` filters ([#83](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/83)) and the `@spread`
   defaults ([#84](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/84)).
 - [@AKurmaleev](https://github.com/AKurmaleev) for registered operators in `enhance_builder` ([#77](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/77)), nested input
   validation ([#85](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/85)) and seven new test files ([#86](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/86), [#87](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/87), [#88](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/88),
