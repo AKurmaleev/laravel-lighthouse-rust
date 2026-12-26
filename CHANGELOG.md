@@ -4,7 +4,7 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project follows
 [Semantic Versioning](https://semver.org/) (0.x releases may change the API between minor versions).
 
-## [Unreleased]
+## [0.15.0] - 2026-12-26
 
 ### Added
 
@@ -64,12 +64,16 @@ All notable changes to this project are documented here. The format follows
 - Input field defaults now apply through `@spread` on model reads and custom root queries, so `filter: {}` no
   longer returns unfiltered rows. Explicit `null` is kept, and a supplied argument wins over a default with the
   same name.
+- On SQLite, an indexed `SIMPLE` page of `@hasManyThrough`, `@belongsToMany` and the morph-to-many relations no
+  longer fails with "too many SQL variables" when a parent has more related keys than one statement can bind
+  (32,766). The keys are passed as one JSON value.
 
 ### Thanks
 
 - [@paulfbusch](https://github.com/paulfbusch) for batching the remaining paginated relations ([#80](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/80)), the
-  schema defaults ([#79](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/79)), the empty sum ([#78](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/78)), 61 more PHP Lighthouse comparisons ([#81](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/81)), the `@forceDelete` filters ([#83](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/83)) and the `@spread`
-  defaults ([#84](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/84)).
+  schema defaults ([#79](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/79)), the empty sum ([#78](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/78)), 61 more PHP Lighthouse comparisons ([#81](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/81)), the `@forceDelete` filters ([#83](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/83)), the `@spread`
+  defaults ([#84](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/84)) and the SQLite binding limit
+  ([#97](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/97)).
 - [@AKurmaleev](https://github.com/AKurmaleev) for registered operators in `enhance_builder` ([#77](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/77)), nested input
   validation ([#85](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/85)), scalar codecs ([#95](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/95)) and seven new test files ([#86](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/86), [#87](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/87), [#88](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/88),
   [#89](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/89), [#90](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/90), [#91](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/91), [#92](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/92)).
