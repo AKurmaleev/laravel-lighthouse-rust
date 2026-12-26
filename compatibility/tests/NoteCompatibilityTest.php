@@ -36,6 +36,7 @@ final class NoteCompatibilityTest extends TestCase
         $providers = [
             MutationCases::softDeletesAndRestores(),
             MutationCases::forceDeletes(),
+            MutationCases::spreadForceDeletes(),
             FilterCases::all(),
             ModelReadCases::all(),
             PaginationCases::all(),
@@ -145,6 +146,7 @@ final class NoteCompatibilityTest extends TestCase
     }
 
     #[DataProviderExternal(MutationCases::class, 'forceDeletes')]
+    #[DataProviderExternal(MutationCases::class, 'spreadForceDeletes')]
     #[TestDox('$_dataName')]
     public function test_force_delete(array $request, array $ids, array $removed, ?array $rustRemoved = null): void
     {
