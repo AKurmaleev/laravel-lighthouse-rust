@@ -16,7 +16,7 @@ use crate::error::{Error, Result};
 use crate::query::{Aggregate, Condition, Partition, QuerySpec, Trashed};
 use crate::registry::{GateCheck, Lighthouse, ResolveInfo};
 use crate::schema::Pagination;
-use crate::schema::{Directive, Document, HasDirectives, PaginationKind};
+use crate::schema::{Directive, Document, HasDirectives, InputValueDef, PaginationKind};
 
 /// State shared by every resolver of a schema.
 pub(crate) struct Shared {
@@ -42,6 +42,7 @@ pub(crate) struct Call<'a> {
     pub(crate) loader: Option<&'a DataLoader<BatchLoader>>,
     pub(crate) root: Option<&'a Row>,
     pub(crate) args: Row,
+    pub(crate) omitted: Vec<&'a InputValueDef>,
 }
 
 /// Keep immutable processed inputs alive for finishing and escaped resolver info.
@@ -120,9 +121,17 @@ pub(crate) async fn run(shared: &Shared, plan: &FieldPlan, call: Call<'_>) -> Re
 
     let document = &shared.document;
     let mut args = call.args;
+    let mut spread_defaults = None;
     if plan.has_where_key {
         let parent = plan.is_delete_or_restore().then_some(plan.model_type.as_str());
-        super::args::coerce_filters(document, &plan.field.args, &mut args, parent, &mut Vec::new())?;
+        super::args::coerce_filters(document, &plan.field.args, &mut args, parent, &mut Vec::new(), None)?;
+    } else if plan.coerce_spread {
+        spread_defaults = Some(super::args::SpreadDefaults::apply(
+            document,
+            plan,
+            &mut args,
+            call.omitted,
+        )?);
     }
     prepare(
         document,
@@ -161,7 +170,7 @@ pub(crate) async fn run(shared: &Shared, plan: &FieldPlan, call: Call<'_>) -> Re
 
     super::uploads::store(document, &plan.field.args, &mut args, context).await?;
 
-    inject(&mut args, &plan.injects, context);
+    inject(document, plan, &mut args, context, spread_defaults);
 
     let mut builder = builder_args(document, plan, &args)?;
     for binding in &plan.argument_builders {
@@ -170,7 +179,7 @@ pub(crate) async fn run(shared: &Shared, plan: &FieldPlan, call: Call<'_>) -> Re
         }
     }
     // Keep filters that @spread, @rename or @drop can hide in the final arguments.
-    let cache_args = (plan.has_where_key && plan.cache.is_some()).then(|| args.clone());
+    let cache_args = ((plan.has_where_key || plan.coerce_spread) && plan.cache.is_some()).then(|| args.clone());
 
     if let Some(relation) = &plan.where_auth
         && let Some(found) = shared.relation(&plan.model_type, relation)

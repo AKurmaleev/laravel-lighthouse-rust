@@ -125,6 +125,10 @@ type Query {
         @all
         @orderBy(column: "id", direction: ASC)
 
+    notesByFilter(filter: NoteFilter @spread, label: String): [Note!]!
+        @all
+        @orderBy(column: "id", direction: ASC)
+
     searchedNotes(term: String = "eleven" @search): [Note!]!
         @all
         @orderBy(column: "id", direction: ASC)
@@ -142,11 +146,21 @@ type Query {
         @orderBy(column: "id", direction: ASC)
 
     noteReport(label: String @eq): [Note!]! @field(resolver: "NoteReport")
+    filteredNoteReport(label: String @eq, filter: ReportFilter = {} @spread): [Note!]! @field(resolver: "NoteReport")
 }
 
 input NoteIdRange {
     from: Int!
     to: Int!
+}
+
+input NoteFilter {
+    label: String = "blue" @eq
+    tag: String = "php" @whereJsonContains(key: "tags")
+}
+
+input ReportFilter {
+    label: String = "green" @eq
 }
 
 type Mutation {

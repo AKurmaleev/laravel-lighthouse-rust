@@ -82,7 +82,13 @@ fn row_from_args(args: &async_graphql::dynamic::ObjectAccessor<'_>) -> Row {
 }
 
 // async-graphql resolves omitted nullable variables to null, suppressing argument defaults.
-fn omit_undefined(ctx: &async_graphql::Context<'_>, args: &mut Row, plan: &FieldPlan, document: &Document) {
+fn omit_undefined<'a>(
+    ctx: &async_graphql::Context<'_>,
+    args: &mut Row,
+    plan: &'a FieldPlan,
+    document: &Document,
+    omitted: &mut Vec<&'a InputValueDef>,
+) {
     use std::collections::HashSet;
 
     use async_graphql::Name;
@@ -134,6 +140,9 @@ fn omit_undefined(ctx: &async_graphql::Context<'_>, args: &mut Row, plan: &Field
         }
         let Some(value) = row.get_mut(&def.name) else { return };
         let spread = def.has_directive("spread");
+        // An empty object enables field defaults without copying unrelated
+        // argument values into a custom resolver.
+        let empty_default = matches!(&def.default, Some(async_graphql::Value::Object(row)) if row.is_empty());
         if spread
             && let Value::Object(input) = literal
             && let Json::Object(values) = value
@@ -141,10 +150,17 @@ fn omit_undefined(ctx: &async_graphql::Context<'_>, args: &mut Row, plan: &Field
         {
             for field in fields {
                 if let Some(raw) = input.get(field.name.as_str()) {
-                    restore_filter(document, field, raw, values, missing, false);
+                    if let Value::Variable(name) = raw
+                        && missing.contains(name)
+                    {
+                        // Apply the field default with the other spread defaults.
+                        values.remove(&field.name);
+                    } else {
+                        restore_filter(document, field, raw, values, missing, false);
+                    }
                 }
             }
-        } else if (!spread || direct_model_read) && !supplied(Some(literal), value, missing) {
+        } else if (!spread || direct_model_read || empty_default) && !supplied(Some(literal), value, missing) {
             if let Some(default) = &def.default
                 && can_restore
             {
@@ -195,11 +211,21 @@ fn omit_undefined(ctx: &async_graphql::Context<'_>, args: &mut Row, plan: &Field
         return;
     }
 
-    // Only model reads restore a whole top-level spread. Other spread defaults can
-    // inject unrelated resolver arguments or enable directives such as @withoutGlobalScopes.
     for def in &plan.field.args {
-        if let Some(raw) = argument(&def.name) {
+        let Some(raw) = argument(&def.name) else { continue };
+        let spread = def.has_directive("spread");
+        if plan.tracks_missing_variables || spread {
             restore_filter(document, def, raw, args, &missing.0, model_read);
+        }
+
+        // An omitted direct argument must not shadow a spread default as an explicit null.
+        if plan.coerce_spread
+            && !spread
+            && let Value::Variable(name) = raw
+            && missing.0.contains(name)
+            && args.get(&def.name).is_some_and(Json::is_null)
+        {
+            omitted.push(def);
         }
     }
 }
@@ -257,14 +283,16 @@ fn object_field(shared: &Arc<Shared>, plan: FieldPlan) -> Field {
             let loader = ctx.data::<DataLoader<BatchLoader>>().ok();
             let root = row_from_parent(ctx.parent_value);
             let mut args = row_from_args(&ctx.args);
-            if plan.tracks_missing_variables {
-                omit_undefined(ctx.ctx, &mut args, &plan, &shared.document);
+            let mut omitted = Vec::new();
+            if plan.tracks_missing_variables || plan.coerce_spread {
+                omit_undefined(ctx.ctx, &mut args, &plan, &shared.document, &mut omitted);
             }
             let call = Call {
                 context,
                 loader,
                 root,
                 args,
+                omitted,
             };
 
             let result = match run(&shared, &plan, call).await {
@@ -392,7 +420,9 @@ impl GraphQL {
         let document = &shared.document;
         let mutation = document.types.contains_key("Mutation").then_some("Mutation");
         let mut builder = Schema::build("Query", mutation, None).extension(nulls::NullPropagationFactory);
-        let tracks_missing_variables = plans.iter().any(|plan| plan.tracks_missing_variables);
+        let tracks_missing_variables = plans
+            .iter()
+            .any(|plan| plan.tracks_missing_variables || plan.coerce_spread);
         let mut plans = plans.into_iter().peekable();
 
         for ty in document.types.values() {

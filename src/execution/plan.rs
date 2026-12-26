@@ -258,6 +258,7 @@ pub(crate) struct FieldPlan {
     pub(crate) has_rules: bool,
     pub(crate) has_hash: bool,
     pub(crate) has_where_key: bool,
+    pub(crate) coerce_spread: bool,
     pub(crate) tracks_missing_variables: bool,
     /// The GraphQL type of the rows the field queries.
     pub(crate) model_type: String,
@@ -1216,6 +1217,11 @@ pub(crate) fn plan_field(
         || (matches!(resolver, Resolver::ForceDelete)
             && field.args.iter().any(|arg| super::args::trashed_default(arg).is_some()));
 
+    // Keyed fields already coerce their inputs recursively.
+    let coerce_spread = !has_where_key
+        && (model_read || (ty.name == "Query" && matches!(resolver, Resolver::Custom(_))))
+        && field.args.iter().any(|arg| arg.has_directive("spread"));
+
     Ok(FieldPlan {
         argument_builders,
         #[cfg(feature = "laravel")]
@@ -1258,6 +1264,7 @@ pub(crate) fn plan_field(
         has_rules,
         has_hash,
         has_where_key,
+        coerce_spread,
         tracks_missing_variables,
     })
 }
