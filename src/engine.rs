@@ -6,7 +6,8 @@
 //! What each group is used for:
 //! - request and response: [`Request`], [`Response`], [`Variables`], [`ServerError`], [`Error`] and the path types;
 //! - values: [`Value`] for constants (schema defaults, directive arguments, results) and [`QueryValue`] for
-//!   literals in a query, which may still hold variables;
+//!   literals in a query, which may still hold variables. The schema document has its own
+//!   [`crate::schema::Value`] and [`crate::schema::DirectiveLocation`], converted here;
 //! - [`parser`]: SDL and query parsing, and the syntax tree types read from it;
 //! - [`dynamic`]: building the executable schema at runtime;
 //! - [`dataloader`]: batching relation loads within one request;
@@ -21,6 +22,74 @@ pub(crate) use async_graphql::{
 pub use async_graphql::{Request, Response, Variables};
 /// A value as written in a query, before variables are substituted.
 pub(crate) use async_graphql_value::Value as QueryValue;
+
+use crate::schema;
+
+// Functions, not `From` impls: a trait impl would put the engine's types back into the public API.
+
+/// A schema value as the engine's constant.
+pub(crate) fn value(value: schema::Value) -> Value {
+    match value {
+        schema::Value::Null => Value::Null,
+        schema::Value::Number(number) => Value::Number(number),
+        schema::Value::String(text) => Value::String(text),
+        schema::Value::Boolean(flag) => Value::Boolean(flag),
+        schema::Value::Enum(name) => Value::Enum(Name::new(name)),
+        schema::Value::List(items) => Value::List(items.into_iter().map(self::value).collect()),
+        schema::Value::Object(fields) => Value::Object(
+            fields
+                .into_iter()
+                .map(|(name, field)| (Name::new(name), self::value(field)))
+                .collect(),
+        ),
+    }
+}
+
+/// A parsed constant as a schema value. SDL has no binary literal, so binary data becomes `null`.
+pub(crate) fn schema_value(value: Value) -> schema::Value {
+    match value {
+        Value::Null | Value::Binary(_) => schema::Value::Null,
+        Value::Number(number) => schema::Value::Number(number),
+        Value::String(text) => schema::Value::String(text),
+        Value::Boolean(flag) => schema::Value::Boolean(flag),
+        Value::Enum(name) => schema::Value::Enum(name.to_string()),
+        Value::List(items) => schema::Value::List(items.into_iter().map(schema_value).collect()),
+        Value::Object(fields) => schema::Value::Object(
+            fields
+                .into_iter()
+                .map(|(name, field)| (name.to_string(), schema_value(field)))
+                .collect(),
+        ),
+    }
+}
+
+/// A parsed directive location as a schema one.
+pub(crate) fn directive_location(location: parser::types::DirectiveLocation) -> schema::DirectiveLocation {
+    use parser::types::DirectiveLocation as Parsed;
+    use schema::DirectiveLocation as Location;
+
+    match location {
+        Parsed::Query => Location::Query,
+        Parsed::Mutation => Location::Mutation,
+        Parsed::Subscription => Location::Subscription,
+        Parsed::Field => Location::Field,
+        Parsed::FragmentDefinition => Location::FragmentDefinition,
+        Parsed::FragmentSpread => Location::FragmentSpread,
+        Parsed::InlineFragment => Location::InlineFragment,
+        Parsed::Schema => Location::Schema,
+        Parsed::Scalar => Location::Scalar,
+        Parsed::Object => Location::Object,
+        Parsed::FieldDefinition => Location::FieldDefinition,
+        Parsed::ArgumentDefinition => Location::ArgumentDefinition,
+        Parsed::Interface => Location::Interface,
+        Parsed::Union => Location::Union,
+        Parsed::Enum => Location::Enum,
+        Parsed::EnumValue => Location::EnumValue,
+        Parsed::InputObject => Location::InputObject,
+        Parsed::InputFieldDefinition => Location::InputFieldDefinition,
+        Parsed::VariableDefinition => Location::VariableDefinition,
+    }
+}
 
 pub(crate) mod parser {
     pub(crate) use async_graphql::parser::{parse_query, parse_schema};

@@ -61,7 +61,7 @@ fn input_value(def: &InputValueDef) -> InputValue {
         value = value.description(description.clone());
     }
     if let Some(default) = &def.default {
-        value = value.default_value(default.clone());
+        value = value.default_value(crate::engine::value(default.clone()));
     }
     if let Some(reason) = deprecation(def) {
         value = value.deprecation(reason.as_deref());
@@ -142,7 +142,7 @@ fn omit_undefined<'a>(
         let spread = def.has_directive("spread");
         // An empty object enables field defaults without copying unrelated
         // argument values into a custom resolver.
-        let empty_default = matches!(&def.default, Some(crate::engine::Value::Object(row)) if row.is_empty());
+        let empty_default = matches!(&def.default, Some(crate::schema::Value::Object(row)) if row.is_empty());
         if spread
             && let Value::Object(input) = literal
             && let Json::Object(values) = value
@@ -164,7 +164,7 @@ fn omit_undefined<'a>(
             if let Some(default) = &def.default
                 && can_restore
             {
-                *value = to_json(default.clone());
+                *value = default.to_json();
             } else {
                 row.remove(&def.name);
             }
@@ -220,7 +220,7 @@ fn omit_undefined<'a>(
                 && let Some(Value::Variable(name)) = argument(&def.name)
                 && missing.0.contains(name)
             {
-                args.insert(def.name.clone(), to_json(default.clone()));
+                args.insert(def.name.clone(), default.to_json());
             }
             if def.has_directive("spread")
                 && let Some(raw) = argument(&def.name)
@@ -246,7 +246,7 @@ fn omit_undefined<'a>(
                 && !args.contains_key(&def.name)
                 && let Some(default) = &def.default
             {
-                args.insert(def.name.clone(), to_json(default.clone()));
+                args.insert(def.name.clone(), default.to_json());
             }
         }
         return;

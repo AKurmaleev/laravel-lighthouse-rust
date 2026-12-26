@@ -1972,15 +1972,15 @@ async fn where_conditions_validates_handlers_after_ast_changes() {
     for (source_handler, final_handler, expected_error) in [
         (
             "\"ValueTwice\"",
-            async_graphql::Value::from("Missing"),
+            laravel_lighthouse::schema::Value::from("Missing"),
             Some("no builder method [Missing]"),
         ),
         (
             "\"ValueTwice\"",
-            async_graphql::Value::Null,
+            laravel_lighthouse::schema::Value::Null,
             Some("must be a non-empty string"),
         ),
-        ("null", async_graphql::Value::from("ValueTwice"), None),
+        ("null", laravel_lighthouse::schema::Value::from("ValueTwice"), None),
     ] {
         let result = GraphQL::build(
             where_conditions_with_handler(source_handler).manipulate_ast(move |event| {
@@ -2965,7 +2965,7 @@ fn registered_where_operators_reject_final_ast_remapping() {
             s5a_with_operators(s5a_registered_operator_schema(), move |values| {
                 let value = values.iter_mut().find(|value| value.name == "DOUBLE_EQ").unwrap();
                 value.directives.push(
-                    Directive::new("enum").arg("value", async_graphql::Value::from_json(target.clone()).unwrap()),
+                    Directive::new("enum").arg("value", laravel_lighthouse::schema::Value::from_json(target.clone())),
                 );
             }),
             &["DOUBLE_EQ", "must map to itself"],

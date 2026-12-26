@@ -101,7 +101,7 @@ pub struct ExtensionResponse {
     /// Response extension key.
     pub key: String,
     /// Arbitrarily shaped extension content (including explicit GraphQL null).
-    pub content: crate::engine::Value,
+    pub content: serde_json::Value,
 }
 
 /// The manipulated result just before returning to the caller.
@@ -234,7 +234,10 @@ impl OperationHooks {
             }
         }
         for contribution in contributions {
-            response.extensions.insert(contribution.key, contribution.content);
+            response.extensions.insert(
+                contribution.key,
+                crate::engine::Value::from_json(contribution.content).unwrap_or(crate::engine::Value::Null),
+            );
         }
         outcome?;
         for hooks in &mut self.hooks {

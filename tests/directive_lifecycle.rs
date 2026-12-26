@@ -179,8 +179,7 @@ fn hidden_directive_constants_still_fail_with_ast_hooks() {
 
 #[test]
 fn hook_cannot_move_executable_directives_to_type_locations() {
-    use async_graphql::parser::types::DirectiveLocation;
-    use laravel_lighthouse::schema::Directive;
+    use laravel_lighthouse::schema::{Directive, DirectiveLocation};
 
     let calls = Arc::new(AtomicUsize::new(0));
     let resolver_calls = Arc::clone(&calls);

@@ -109,7 +109,7 @@ async fn extension_null_is_not_an_absent_contribution() {
                 Box::pin(async {
                     Ok(Some(ExtensionResponse {
                         key: "answer".into(),
-                        content: async_graphql::Value::Null,
+                        content: Value::Null,
                     }))
                 })
             })
@@ -839,7 +839,7 @@ async fn isolates_concurrent_operation_state() {
                             let state = state.lock().unwrap();
                             Ok(Some(ExtensionResponse {
                                 key: "operation".into(),
-                                content: async_graphql::value!({"actor": state.actor.clone(), "name": state.operation.clone(), "n": state.number, "starts": state.starts}),
+                                content: json!({"actor": state.actor.clone(), "name": state.operation.clone(), "n": state.number, "starts": state.starts}),
                             }))
                         })
                     })

@@ -457,7 +457,7 @@ fn can_outcome<T>(can: &Directive, outcome: Result<T>) -> Result<Option<Json>> {
             can.args
                 .get("returnValue")
                 .cloned()
-                .map_or(Json::Null, super::value::to_json),
+                .map_or(Json::Null, crate::schema::Value::into_json),
         )),
         _ => Err(error),
     }
@@ -1487,7 +1487,7 @@ async fn authorize(
     if can.bool("injectArgs").unwrap_or(false) {
         gate_args.push(Json::Object(final_args.clone()));
     }
-    match can.args.get("args").cloned().map(super::value::to_json) {
+    match can.args.get("args").cloned().map(crate::schema::Value::into_json) {
         Some(Json::Array(values)) => gate_args.extend(values),
         Some(Json::Null) | None => {}
         Some(value) => gate_args.push(value),

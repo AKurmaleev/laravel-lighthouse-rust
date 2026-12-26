@@ -197,7 +197,7 @@ fn selection_complexity(
                         definition
                             .arg("first")
                             .and_then(|arg| arg.default.clone())
-                            .and_then(|value| to_json(value).as_u64())
+                            .and_then(|value| value.into_json().as_u64())
                     })
                     .unwrap_or(1);
                 return 1 + children.saturating_mul(usize::try_from(first).unwrap_or(usize::MAX));

@@ -52,7 +52,7 @@ pub(super) fn overrides_scopes(def: &InputValueDef) -> bool {
 }
 
 /// A direct @trashed argument can narrow @forceDelete's default selection of all matching rows.
-pub(super) fn trashed_default(def: &InputValueDef) -> Option<&crate::engine::Value> {
+pub(super) fn trashed_default(def: &InputValueDef) -> Option<&crate::schema::Value> {
     def.default.as_ref().filter(|_| {
         def.has_directive("trashed") && !def.has_directive("withoutGlobalScopes") && !def.has_directive("spread")
     })
@@ -92,8 +92,8 @@ pub(super) fn spread_trashed_defaults(document: &Document, defs: &[InputValueDef
         };
         if !args.contains_key(&def.name) {
             match &def.default {
-                Some(default @ crate::engine::Value::Object(_)) if has_trashed_default(document, fields) => {
-                    args.insert(def.name.clone(), super::value::to_json(default.clone()));
+                Some(default @ crate::schema::Value::Object(_)) if has_trashed_default(document, fields) => {
+                    args.insert(def.name.clone(), default.to_json());
                 }
                 _ => continue,
             }
@@ -105,7 +105,7 @@ pub(super) fn spread_trashed_defaults(document: &Document, defs: &[InputValueDef
             if let Some(default) = trashed_default(field)
                 && !row.contains_key(&field.name)
             {
-                row.insert(field.name.clone(), super::value::to_json(default.clone()));
+                row.insert(field.name.clone(), default.to_json());
             }
         }
         if depth < SPREAD_DEFAULT_DEPTH {
@@ -149,9 +149,7 @@ pub(super) fn coerce_filters<'a>(
                 return Err(Error::internal("Cyclic input field default."));
             }
             expanding.push(def);
-            let value = args
-                .entry(&def.name)
-                .or_insert_with(|| super::value::to_json(default.clone()));
+            let value = args.entry(&def.name).or_insert_with(|| default.to_json());
             (value, true)
         };
 
@@ -262,7 +260,7 @@ impl<'a> SpreadDefaults<'a> {
                 if let Some(value) = &def.default
                     && !overrides_scopes(def)
                 {
-                    args.insert(def.name.clone(), super::value::to_json(value.clone()));
+                    args.insert(def.name.clone(), value.to_json());
                 } else {
                     args.remove(&def.name);
                 }
@@ -485,14 +483,14 @@ pub(crate) fn parse_rules_named(def: &InputValueDef, name: &str) -> std::result:
                 .collect::<std::result::Result<Vec<_>, _>>()?;
             let attribute = directive.string("attribute").map(str::to_owned);
             let messages = match directive.args.get("messages") {
-                Some(crate::engine::Value::List(items)) => items
+                Some(crate::schema::Value::List(items)) => items
                     .iter()
                     .filter_map(|item| match item {
-                        crate::engine::Value::Object(map) => {
+                        crate::schema::Value::Object(map) => {
                             let rule = map.get("rule")?;
                             let message = map.get("message")?;
                             match (rule, message) {
-                                (crate::engine::Value::String(rule), crate::engine::Value::String(message)) => {
+                                (crate::schema::Value::String(rule), crate::schema::Value::String(message)) => {
                                     Some((rule.clone(), message.clone()))
                                 }
                                 _ => None,
@@ -501,10 +499,10 @@ pub(crate) fn parse_rules_named(def: &InputValueDef, name: &str) -> std::result:
                         _ => None,
                     })
                     .collect(),
-                Some(crate::engine::Value::Object(map)) => map
+                Some(crate::schema::Value::Object(map)) => map
                     .iter()
                     .filter_map(|(rule, message)| match message {
-                        crate::engine::Value::String(message) => Some((rule.to_string(), message.clone())),
+                        crate::schema::Value::String(message) => Some((rule.to_string(), message.clone())),
                         _ => None,
                     })
                     .collect(),
@@ -886,9 +884,9 @@ const PHP_DEFAULT_WHERE_HANDLER: &str = "Nuwave\\Lighthouse\\WhereConditions\\Wh
 
 /// The explicit `handler:` of a where-conditions directive, with PHP Lighthouse's default treated as
 /// no handler so ported schemas that spell out the default keep the built-in handling.
-pub(crate) fn where_handler(handler: Option<&crate::engine::Value>) -> Option<&crate::engine::Value> {
+pub(crate) fn where_handler(handler: Option<&crate::schema::Value>) -> Option<&crate::schema::Value> {
     match handler {
-        Some(crate::engine::Value::String(name)) if name.trim_start_matches('\\') == PHP_DEFAULT_WHERE_HANDLER => None,
+        Some(crate::schema::Value::String(name)) if name.trim_start_matches('\\') == PHP_DEFAULT_WHERE_HANDLER => None,
         other => other,
     }
 }
@@ -1227,7 +1225,7 @@ fn collect_builder_args(
                     if !value.is_null() {
                         out.where_conditions
                             .push(match where_handler(directive.args.get("handler")) {
-                                Some(crate::engine::Value::String(name)) => WhereConditions::Handler {
+                                Some(crate::schema::Value::String(name)) => WhereConditions::Handler {
                                     value: value.clone(),
                                     name: name.clone(),
                                 },
