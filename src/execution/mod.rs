@@ -173,19 +173,50 @@ fn omit_undefined<'a>(
         }
     }
 
+    fn keep_sent<'v>(
+        document: &Document,
+        defs: &[InputValueDef],
+        row: &mut Row,
+        literal: &dyn Fn(&str) -> Option<&'v Value>,
+        missing: &HashSet<Name>,
+    ) {
+        row.retain(|name, value| {
+            let Some(raw) = literal(name) else { return false };
+            let def = defs.iter().find(|def| &def.name == name);
+            match (raw, value) {
+                // An omitted key stays null, so that no later argument takes its place.
+                (Value::Variable(name), value) if missing.contains(name) => {
+                    value.is_null() && def.is_some_and(args::is_plain_value)
+                }
+                (Value::Object(input), Json::Object(row)) if def.is_some_and(|def| def.has_directive("spread")) => {
+                    let fields = def.and_then(|def| args::input_fields(document, &def.ty));
+                    let literal = |name: &str| input.get(name);
+                    keep_sent(document, fields.unwrap_or_default(), row, &literal, missing);
+                    true
+                }
+                (raw, value) => supplied(Some(raw), value, missing),
+            }
+        });
+    }
+
     let missing = ctx.data_opt::<analysis::MissingVariables>();
     // Only the raw field still identifies which nulls came from omitted variables.
     let argument = |name: &str| ctx.item.node.get_argument(name).map(|arg| &arg.node);
 
+    if plan.is_delete_or_restore() && !plan.has_where_key {
+        // Keep only what the client sent. The resolver adds every default back separately.
+        let none = HashSet::new();
+        let missing = missing.map_or(&none, |missing| &missing.0);
+        keep_sent(document, &plan.field.args, args, &argument, missing);
+        return;
+    }
     if matches!(plan.resolver, Resolver::ForceDelete) {
         // Restore omitted arguments through filter coercion. Even an object
         // default supplied by the engine must pass the nested-write guard.
-        let mut visibility_spread = false;
         for def in &plan.field.args {
             if !args::force_delete_default(document, def) {
                 continue;
             }
-            visibility_spread |= def.has_directive("spread");
             let absent = match (argument(&def.name), missing, args.get_mut(&def.name)) {
                 (None, _, _) => true,
                 (raw, Some(missing), Some(value)) => !supplied(raw, value, &missing.0),
@@ -194,20 +225,6 @@ fn omit_undefined<'a>(
             if absent {
                 args.remove(&def.name);
             }
-        }
-        if !plan.has_where_key {
-            // An omitted comparison next to the spread is not an explicit IS NULL.
-            if visibility_spread && let Some(missing) = missing {
-                for def in &plan.field.args {
-                    if !def.has_directive("spread")
-                        && args::is_comparison_or_spread(def)
-                        && let Some(raw) = argument(&def.name)
-                    {
-                        restore_filter(document, def, raw, args, &missing.0, false);
-                    }
-                }
-            }
-            return;
         }
     }
 
