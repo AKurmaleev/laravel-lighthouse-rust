@@ -152,16 +152,7 @@ pub(crate) async fn run(shared: &Shared, plan: &FieldPlan, call: Call<'_>) -> Re
 
     if plan.has_rules || plan.validator.is_some() {
         let mut rules = Vec::new();
-        collect_rules(
-            &shared.lighthouse,
-            document,
-            &plan.field.args,
-            &args,
-            "",
-            // Validation visits every input object, regardless of model-filter directives.
-            true,
-            &mut rules,
-        )?;
+        collect_rules(&shared.lighthouse, document, &plan.field.args, &args, "", &mut rules)?;
         if let Some(name) = &plan.validator
             && let Some(validator) = shared.lighthouse.validators.get(name)
         {
