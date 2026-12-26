@@ -677,8 +677,9 @@ impl GraphQL {
 
     /// Run a request and return the JSON response body.
     pub async fn execute_json(&self, request: impl Into<Request>, context: Context) -> serde_json::Value {
-        let response = self.execute(request, context).await;
-        serde_json::to_value(&response)
+        self.execute(request, context)
+            .await
+            .into_json()
             .unwrap_or_else(|_| serde_json::json!({ "errors": [{ "message": "Internal server error" }] }))
     }
 
