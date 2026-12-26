@@ -141,7 +141,8 @@ pub(crate) async fn run(shared: &Shared, plan: &FieldPlan, call: Call<'_>) -> Re
             &plan.field.args,
             &args,
             "",
-            plan.has_where_key,
+            // Validation visits every input object, regardless of model-filter directives.
+            true,
             &mut rules,
         )?;
         if let Some(name) = &plan.validator
