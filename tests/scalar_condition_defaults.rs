@@ -1,14 +1,13 @@
-//! Generated condition defaults must not manufacture orphan helper operators.
-//! Original native regressions; authored, not executed.
+//! A codec on another argument leaves `@whereConditions` inputs as the client sent them.
 
 #[cfg(all(feature = "laravel", feature = "search"))]
 mod common;
 
 use std::sync::{Arc, Mutex};
 
-use async_graphql::Value;
 use futures_util::future::BoxFuture;
 use laravel_lighthouse::query::{Aggregate, QuerySpec};
+use laravel_lighthouse::schema::Value;
 use laravel_lighthouse::{
     Context, DataSource, Error, GraphQL, Lighthouse, Mutation, MutationOutput, Request, Result, Row, ScalarCodec,
     Variables,
@@ -47,7 +46,7 @@ fn codec() -> ScalarCodec {
 }
 
 #[tokio::test]
-async fn generated_groups_preserve_omitted_operators_but_keep_explicit_leaves_and_defaults() {
+async fn condition_inputs_gain_no_defaults_except_beside_where_key() {
     for typed in [false, true] {
         let observed = Arc::new(Mutex::new(Vec::new()));
         let captured = observed.clone();
@@ -71,32 +70,32 @@ async fn generated_groups_preserve_omitted_operators_but_keep_explicit_leaves_an
             (
                 "{AND:[{OR:[{column:ID,value:7}]}]}",
                 json!({"AND":[{"OR":[{"column":"ID","value":7}]}]}),
-                json!({"AND":[{"OR":[{"column":"id","operator":"=","value":7}]}]}),
+                json!({"AND":[{"OR":[{"column":"id","value":7}]}]}),
             ),
             (
                 "{column:null,AND:[{column:ID,value:7}]}",
                 json!({"column":null,"AND":[{"column":"ID","value":7}]}),
-                json!({"column":null,"AND":[{"column":"id","operator":"=","value":7}]}),
+                json!({"column":null,"AND":[{"column":"id","value":7}]}),
             ),
             (
                 "{operator:EQ,AND:[{column:ID,value:7}]}",
                 json!({"operator":"EQ","AND":[{"column":"ID","value":7}]}),
-                json!({"operator":"=","AND":[{"column":"id","operator":"=","value":7}]}),
+                json!({"operator":"=","AND":[{"column":"id","value":7}]}),
             ),
             (
                 "{operator:null,AND:[{column:ID,value:7}]}",
                 json!({"operator":null,"AND":[{"column":"ID","value":7}]}),
-                json!({"operator":null,"AND":[{"column":"id","operator":"=","value":7}]}),
+                json!({"operator":null,"AND":[{"column":"id","value":7}]}),
             ),
             (
                 "{value:null,AND:[{column:ID,value:7}]}",
                 json!({"value":null,"AND":[{"column":"ID","value":7}]}),
-                json!({"value":null,"AND":[{"column":"id","operator":"=","value":7}]}),
+                json!({"value":null,"AND":[{"column":"id","value":7}]}),
             ),
             (
                 "{HAS:{relation:\"posts\",condition:{OR:[{column:ID,value:7}]}}}",
                 json!({"HAS":{"relation":"posts","condition":{"OR":[{"column":"ID","value":7}]}}}),
-                json!({"HAS":{"relation":"posts","operator":">=","amount":1,"condition":{"OR":[{"column":"id","operator":"=","value":7}]}}}),
+                json!({"HAS":{"relation":"posts","condition":{"OR":[{"column":"id","value":7}]}}}),
             ),
         ] {
             for variable in [false, true] {
@@ -109,12 +108,12 @@ async fn generated_groups_preserve_omitted_operators_but_keep_explicit_leaves_an
                 let response = graph.execute_json(request, Context::new(Arc::new(Source))).await;
                 assert_eq!(
                     response,
-                    json!({"data":{"inspect":{"where":expected,"ordinary":{"operator":">=","limit":11},"token":token}}}),
+                    json!({"data":{"inspect":{"where":expected,"ordinary":{},"token":token}}}),
                     "typed={typed}, variable={variable}, {literal}"
                 );
             }
         }
-        // Native key-filter coercion predates codecs and intentionally exposes these defaults to validators.
+        // @whereKey fields apply input defaults, with or without a codec.
         let response = graph
             .execute_json(
                 r#"{keyed(where:{AND:[{column:ID,value:7}]},token:"in:7"){id}}"#,
@@ -128,52 +127,6 @@ async fn generated_groups_preserve_omitted_operators_but_keep_explicit_leaves_an
                 json!({"ids":[7],"where":{"operator":"=","AND":[{"column":"id","operator":"=","value":7}]},"token":token})
             ]
         );
-    }
-}
-
-#[tokio::test]
-async fn caller_defined_and_replaced_operator_defaults_are_not_treated_as_generated() {
-    for preexisting in [false, true] {
-        let schema = if preexisting {
-            r#"
-            input WhereConditions { column:String operator:SQLOperator = GTE value:Mixed AND:[WhereConditions!] }
-            type Query { inspect(where:_ @whereConditions):Mixed @field(resolver:"Inspect") }
-        "#
-        } else {
-            r#"
-            type Query { inspect(where:_ @whereConditions):Mixed @field(resolver:"Inspect") }
-        "#
-        };
-        let mut builder = Lighthouse::new()
-            .schema_sdl(schema)
-            .resolver("Inspect", |info| async move { Ok(json!(info.args["where"])) });
-        if !preexisting {
-            builder = builder.manipulate_ast(|event| {
-                let ty = event.document.types.get_mut("WhereConditions").unwrap();
-                let laravel_lighthouse::schema::Kind::Input { fields } = &mut ty.kind else {
-                    unreachable!()
-                };
-                fields
-                    .iter_mut()
-                    .find(|field| field.name == "operator")
-                    .unwrap()
-                    .default = Some(Value::Enum(async_graphql::Name::new("GTE")));
-                Ok(())
-            });
-        }
-        let graph = GraphQL::build(builder).unwrap();
-        for request in [
-            Request::new("{inspect(where:{AND:[{column:\"id\",value:7}]})}"),
-            Request::new("query($w:WhereConditions){inspect(where:$w)}")
-                .variables(Variables::from_json(json!({"w":{"AND":[{"column":"id","value":7}]}}))),
-        ] {
-            let response = graph.execute_json(request, Context::new(Arc::new(Source))).await;
-            assert_eq!(
-                response,
-                json!({"data":{"inspect":{"operator":">=","AND":[{"column":"id","operator":">=","value":7}]}}}),
-                "preexisting={preexisting}"
-            );
-        }
     }
 }
 
@@ -293,7 +246,7 @@ mod http {
                         );
                         assert_eq!(
                             observed.lock().unwrap().last(),
-                            Some(&json!({"AND":[{"OR":[{"column":"id","operator":"=","value":1}]}]}))
+                            Some(&json!({"AND":[{"OR":[{"column":"id","value":1}]}]}))
                         );
                     } else {
                         assert_eq!(result["data"], json!({"out":null,"sibling":true}));

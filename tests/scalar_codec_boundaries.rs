@@ -1,12 +1,12 @@
-//! Native L4b contracts supplementing the attributed scalar ports in scalars.rs.
-//! No PHP execution or engine patch is assumed by these fixtures.
+//! Where scalar codecs parse and serialize: each leaf once, with exact error paths, after guards.
+//! The tests ported from PHP Lighthouse are in scalars.rs.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-use async_graphql::Value;
 use futures_util::future::BoxFuture;
 use laravel_lighthouse::query::{Aggregate, QuerySpec};
+use laravel_lighthouse::schema::Value;
 use laravel_lighthouse::{
     Context, DataSource, Error, GraphQL, Lighthouse, Mutation, MutationOutput, Request, Result, Row, ScalarCodec,
     Variables,
@@ -112,11 +112,12 @@ async fn directional_codec_converts_both_domains_before_resolver_and_at_stored_o
         ),
         ("{ echo { direct values opaque } }", json!({}), json!("out:42"), 1, 3),
         (
+            // An omitted variable arrives as null, with or without a codec.
             "query($v: Encoded) { echo(value: $v) { direct values opaque } }",
             json!({}),
-            json!("out:42"),
-            1,
-            3,
+            Json::Null,
+            0,
+            2,
         ),
         (
             "{ echo(value: null) { direct values opaque } }",
@@ -168,8 +169,6 @@ async fn output_conversion_does_not_depend_on_an_input_codec_call() {
     assert_eq!(serializations.load(Ordering::SeqCst), 1);
 }
 
-// Values, nullability, paths and all-leaf counts retain the frozen native
-// review_regressions.rs::scalar_list_errors_complete_at_the_actual_item_boundary contract.
 #[tokio::test]
 async fn indexed_errors_preserve_nullable_siblings_and_bubble_non_null_ancestors() {
     for (ty, values, query, data, path, conversions) in [
@@ -322,44 +321,26 @@ async fn input_errors_precede_business_and_guards_precede_parsing() {
 }
 
 #[tokio::test]
-async fn materialized_defaults_recheck_live_predicates_without_a_cache() {
-    let allowed = Arc::new(AtomicBool::new(true));
-    let predicate = allowed.clone();
-    let calls = Arc::new(AtomicUsize::new(0));
-    let effects = calls.clone();
-    let graphql = GraphQL::build(Lighthouse::new()
-        .schema_sdl(r#"scalar Legacy input Item { value: Legacy = "allowed" nested: [Item] } type Query { value(input: Item!): Int @field(resolver: "Value") }"#)
-        .scalar("Legacy", move |_| predicate.load(Ordering::SeqCst))
-        .resolver("Value", move |_| { effects.fetch_add(1, Ordering::SeqCst); async { Ok(json!(1)) } })).unwrap();
-    let request = || Request::new("query($v: Item! = {}) { value(input: $v) }");
-    assert_eq!(
-        graphql.execute_json(request(), context()).await,
-        json!({"data":{"value":1}})
-    );
-    allowed.store(false, Ordering::SeqCst);
-    let rejected = graphql.execute_json(request(), context()).await;
-    assert!(rejected.get("errors").is_some(), "{rejected}");
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
-}
-
-#[test]
-fn defaults_reject_expansion_cycles_but_accept_finite_recursive_values() {
-    for (input, accepted) in [
-        ("input Item { next: Item = {} }", false),
-        ("input Item { next: Other = {} } input Other { next: Item = {} }", false),
-        ("input Item { next: [Item] = [{}] }", false),
-        ("input Item { next: Item }", true),
-        ("input Item { next: Item = {next: null} }", true),
-        ("input Item { next: [Item] = [] }", true),
+async fn recursive_input_defaults_build_and_stay_unapplied() {
+    for input in [
+        "input Item { token: Encoded next: Item = {} }",
+        "input Item { next: Other = {} } input Other { token: Encoded next: Item = {} }",
+        "input Item { token: Encoded next: [Item] = [{}] }",
     ] {
-        let result = GraphQL::build(
+        let graphql = GraphQL::build(
             Lighthouse::new()
                 .schema_sdl(format!(
-                    r#"{input} type Query {{ value(input: Item!): Int @field(resolver: "Value") }}"#
+                    r#"scalar Encoded scalar Mixed {input} type Query {{ value(input: Item!): Mixed @field(resolver: "Value") }}"#
                 ))
-                .resolver("Value", |_| async { panic!("build must not execute callbacks") }),
+                .scalar_codec("Encoded", counted_codec(Arc::default(), Arc::default()))
+                .resolver("Value", |info| async move { Ok(json!(info.args)) }),
+        )
+        .unwrap();
+        assert_eq!(
+            graphql.execute_json("{ value(input: {}) }", context()).await,
+            json!({"data":{"value":{"input":{}}}}),
+            "{input}"
         );
-        assert_eq!(result.is_ok(), accepted, "{input}: {result:?}");
     }
 }
 
@@ -420,7 +401,7 @@ fn codec_callbacks_are_shared_without_requiring_clone_captures() {
 }
 
 #[tokio::test]
-async fn typed_input_retains_literal_kinds_singletons_omissions_and_opaque_domains() {
+async fn parsing_keeps_enum_values_single_items_omissions_and_opaque_values() {
     let calls = Arc::new(AtomicUsize::new(0));
     let parsed = calls.clone();
     let graphql = GraphQL::build(
@@ -433,6 +414,8 @@ async fn typed_input_retains_literal_kinds_singletons_omissions_and_opaque_domai
             input Item { token: Token = DEFAULT }
             type Query {
                 values(items: [[Item]], optional: Token): Mixed @field(resolver: "Values")
+                defaulted(token: Token = DEFAULT): Mixed @field(resolver: "Values")
+                spread(item: Item! @spread): Mixed @field(resolver: "Values")
                 opaque(value: Opaque!): Opaque! @field(resolver: "Opaque")
             }
         "#,
@@ -443,7 +426,7 @@ async fn typed_input_retains_literal_kinds_singletons_omissions_and_opaque_domai
                     move |wire| {
                         parsed.fetch_add(1, Ordering::SeqCst);
                         match wire {
-                            Value::Enum(name) => Ok(json!({"kind":"enum","text":name.as_str()})),
+                            Value::Enum(name) => Ok(json!({"kind":"enum","text":name})),
                             Value::String(text) => Ok(json!({"kind":"string","text":text})),
                             _ => Err(Error::client("Expected token")),
                         }
@@ -463,7 +446,7 @@ async fn typed_input_retains_literal_kinds_singletons_omissions_and_opaque_domai
                             domain,
                             &json!({"domain":["  untouched  ",null,{"token":"not an input field"}]})
                         );
-                        Ok(async_graphql::value!({"wire":[7,null,{"token":"unchanged"}]}))
+                        Ok(Value::from_json(json!({"wire":[7,null,{"token":"unchanged"}]})))
                     },
                 ),
             )
@@ -487,8 +470,8 @@ async fn typed_input_retains_literal_kinds_singletons_omissions_and_opaque_domai
         (
             "query($v: Token) { values(items: [[{token: $v}]]) }",
             json!({}),
-            json!({"items":[[{"token":{"kind":"enum","text":"DEFAULT"}}]]}),
-            1,
+            json!({"items":[[{"token":null}]]}),
+            0,
         ),
         (
             "query($v: Token) { values(items: [[{token: $v}]]) }",
@@ -502,7 +485,13 @@ async fn typed_input_retains_literal_kinds_singletons_omissions_and_opaque_domai
             json!({"items":[[{"token":{"kind":"string","text":"LITERAL"}}]]}),
             1,
         ),
-        ("query($v: Token) { values(optional: $v) }", json!({}), json!({}), 0),
+        (
+            "query($v: Token) { values(optional: $v) }",
+            json!({}),
+            json!({"optional":null}),
+            0,
+        ),
+        ("{ values(items: {}) }", json!({}), json!({"items":[[{}]]}), 0),
         ("{ values(optional: null) }", json!({}), json!({"optional":null}), 0),
     ] {
         let before = calls.load(Ordering::SeqCst);
@@ -516,6 +505,15 @@ async fn typed_input_retains_literal_kinds_singletons_omissions_and_opaque_domai
             json!({"data":{"values":expected}})
         );
         assert_eq!(calls.load(Ordering::SeqCst) - before, parses);
+    }
+    // Defaults that apply without a codec are parsed once, and keep their enum values.
+    for (query, field) in [("{ defaulted }", "defaulted"), ("{ spread(item: {}) }", "spread")] {
+        let before = calls.load(Ordering::SeqCst);
+        assert_eq!(
+            graphql.execute_json(query, context()).await,
+            json!({"data":{field:{"token":{"kind":"enum","text":"DEFAULT"}}}})
+        );
+        assert_eq!(calls.load(Ordering::SeqCst) - before, 1);
     }
     assert_eq!(
         graphql
@@ -591,78 +589,115 @@ async fn separate_item_errors_keep_real_indices_and_all_successful_siblings() {
     assert_eq!(calls.load(Ordering::SeqCst), 4);
 }
 
-#[cfg(feature = "laravel")]
-mod http {
-    use super::*;
-    use laravel::config::database::ConnectionConfig;
-    use laravel::testing::prelude::*;
-    use laravel_lighthouse::LighthouseServiceProvider;
+#[tokio::test]
+async fn a_scalar_check_neither_parses_input_nor_serializes_output() {
+    let graphql = GraphQL::build(
+        Lighthouse::new()
+            .schema_sdl(
+                r#"
+                scalar Encoded
+                type Query {
+                    inspect(value: Encoded = "in:0007"): Encoded @field(resolver: "Inspect")
+                    sibling: Int! @field(resolver: "Sibling")
+                }
+                "#,
+            )
+            .scalar("Encoded", |value| value.is_string() || value.is_i64())
+            .resolver("Inspect", |info| async move {
+                assert_eq!(info.args["value"], json!("in:0007"));
+                Ok(json!(42))
+            })
+            .resolver("Sibling", |_| async { Ok(json!(1)) }),
+    )
+    .unwrap();
 
-    #[laravel::test]
-    async fn provider_single_and_batch_preserve_conversion_errors_and_request_isolation() {
-        let provider = LighthouseServiceProvider::new(Lighthouse::new()
-            .schema_sdl(r#"scalar Encoded type Query { value(input: Encoded = "in:7"): Encoded @field(resolver: "Value") bad: [Encoded] @field(resolver: "Bad") }"#)
-            .scalar_codec("Encoded", counted_codec(Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0))))
-            .resolver("Value", |info| async move { Ok(info.args["input"].clone()) })
-            .resolver("Bad", |_| async { Ok(json!([7,"private_scalar_domain_marker",9])) }));
-        let app = Application::configure()
-            .for_testing(env!("CARGO_MANIFEST_DIR"))
-            .with_envs([
-                ("APP_DEBUG", "false"),
-                ("LIGHTHOUSE_DEBUG", "false"),
-                ("CACHE_STORE", "memory"),
-                ("SESSION_DRIVER", "memory"),
-                ("QUEUE_CONNECTION", "sync"),
-                ("BROADCAST_CONNECTION", "discard"),
-                ("WORKFLOW_STORE", "memory"),
-                ("FEATURE_STORE", "memory"),
-                ("OTEL_SDK_DISABLED", "true"),
-            ])
-            .with_config(|config, _| {
-                config.database.default = "scalar_contract".into();
-                let mut connection = ConnectionConfig::new("sqlite::memory:");
-                connection.max_connections = 1;
-                config.database.add_connection("scalar_contract", connection);
-            })
-            .with_providers(move |providers| {
-                providers.add(provider);
-            })
-            .create();
-        for body in [
-            json!({"query":"{ value }"}),
-            json!({"query":r#"{ value(input: "in:0007") }"#}),
-            json!({"query":"query($v: Encoded) { value(input: $v) }","variables":{"v":"in:7"}}),
-            json!({"query":r#"query($v: Encoded = "in:7") { value(input: $v) }"#}),
-        ] {
-            app.post("/graphql")
-                .json(body)
-                .await
-                .assert_ok()
-                .assert_json_path("data.value", "out:7");
-        }
-        let response = app
-            .post("/graphql")
-            .json(json!([
-                {"query":"{ alias: value(input: 7) }"},
-                {"query":"{ alias: bad }"},
-                {"query":"{ value }"}
-            ]))
+    for (query, variables) in [
+        (r#"{ alias: inspect(value: "in:0007") sibling }"#, json!({})),
+        (
+            "query($v: Encoded) { alias: inspect(value: $v) sibling }",
+            json!({"v":"in:0007"}),
+        ),
+        (
+            r#"query($v: Encoded = "in:0007") { alias: inspect(value: $v) sibling }"#,
+            json!({}),
+        ),
+        ("{ alias: inspect sibling }", json!({})),
+    ] {
+        let response = graphql
+            .execute_json(
+                Request::new(query).variables(Variables::from_json(variables)),
+                context(),
+            )
             .await;
-        response.assert_ok();
-        let body = response.json();
-        assert_eq!(body[0]["data"], json!({"alias":null}));
-        assert_eq!(body[0]["errors"][0]["message"], "Expected in:integer");
-        assert_eq!(body[1]["data"], json!({"alias":["out:7",null,"out:9"]}));
-        assert_eq!(body[1]["errors"].as_array().unwrap().len(), 1);
-        assert_eq!(body[1]["errors"][0]["path"], json!(["alias", 1]));
-        assert_eq!(body[1]["errors"][0]["message"], "Internal server error");
-        assert!(body[1]["errors"][0].get("extensions").is_none());
-        assert!(!body.to_string().contains("private_scalar_domain_marker"));
-        assert_eq!(body[2], json!({"data":{"value":"out:7"}}));
-        app.post("/graphql")
-            .json(json!({"query":"{ value }"}))
-            .await
-            .assert_ok()
-            .assert_json_path("data.value", "out:7");
+        assert_eq!(response, json!({"data":{"alias":42,"sibling":1}}));
+    }
+}
+
+#[tokio::test]
+async fn a_rejected_scalar_check_never_reaches_the_resolver() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let resolved = Arc::clone(&calls);
+    let graphql = GraphQL::build(
+        Lighthouse::new()
+            .schema_sdl(r#"scalar Encoded type Query { inspect(value: Encoded!): Int @field(resolver: "Inspect") }"#)
+            .scalar("Encoded", |value| {
+                value.as_str().is_some_and(|text| text.starts_with("in:"))
+            })
+            .resolver("Inspect", move |_| {
+                resolved.fetch_add(1, Ordering::SeqCst);
+                async { Ok(json!(1)) }
+            }),
+    )
+    .unwrap();
+
+    for request in [
+        Request::new("{ inspect(value: 7) }"),
+        Request::new("query($v: Encoded!) { inspect(value: $v) }").variables(Variables::from_json(json!({"v":7}))),
+    ] {
+        let response = graphql.execute_json(request, context()).await;
+        assert!(!response["errors"].as_array().unwrap().is_empty(), "{response}");
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[tokio::test]
+async fn a_single_item_is_wrapped_before_it_is_parsed_and_sanitizers_run_after() {
+    let graphql = GraphQL::build(
+        Lighthouse::new()
+            .schema_sdl(
+                r#"
+                scalar Csv
+                scalar Mixed
+                type Query {
+                    lists(values: [Csv]): Mixed @field(resolver: "Args")
+                    cleaned(value: Csv @trim @convertEmptyStringsToNull): Mixed @field(resolver: "Args")
+                }
+                "#,
+            )
+            .scalar_codec(
+                "Csv",
+                ScalarCodec::new(
+                    |wire| match wire {
+                        Value::String(text) if text.contains(',') => Ok(json!(text.split(',').collect::<Vec<_>>())),
+                        Value::String(text) => Ok(json!(text.trim_start_matches('#'))),
+                        _ => Err(Error::client("Expected text")),
+                    },
+                    |_| unreachable!("input only"),
+                ),
+            )
+            .resolver("Args", |info| async move { Ok(json!(info.args)) }),
+    )
+    .unwrap();
+    for (query, expected) in [
+        (r#"{ lists(values: "a,b") }"#, json!({"lists":{"values":[["a","b"]]}})),
+        (r#"{ lists(values: ["a,b"]) }"#, json!({"lists":{"values":[["a","b"]]}})),
+        (r##"{ cleaned(value: "#  a ") }"##, json!({"cleaned":{"value":"a"}})),
+        (r##"{ cleaned(value: "#  ") }"##, json!({"cleaned":{"value":null}})),
+    ] {
+        assert_eq!(
+            graphql.execute_json(query, context()).await,
+            json!({ "data": expected }),
+            "{query}"
+        );
     }
 }

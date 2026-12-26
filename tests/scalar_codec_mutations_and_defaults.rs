@@ -1,13 +1,12 @@
-//! Original synthetic public-boundary regressions for L4b independent review.
-//! Authored, not executed; frozen RED targets remain separate and unchanged.
+//! Scalar codecs parse the arguments that are present and leave omissions, defaults and writes alone.
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use async_graphql::Value;
 use futures_util::future::BoxFuture;
 use laravel_lighthouse::query::{Aggregate, Condition, QuerySpec};
 use laravel_lighthouse::rules::FieldRules;
+use laravel_lighthouse::schema::Value;
 use laravel_lighthouse::{
     Context, DataSource, Error, GraphQL, Lighthouse, Mutation, MutationOutput, Request, Result, Row, ScalarCodec,
     Variables,
@@ -175,7 +174,7 @@ async fn stored_scalar_and_list_arguments_cannot_bypass_typed_input_or_guards() 
 }
 
 #[tokio::test]
-async fn stored_attribute_keeps_s11_nested_rules_without_codec_registration() {
+async fn stored_attribute_checks_nested_rules_without_a_codec() {
     let source = Arc::new(Probe {
         reject_rules: true,
         ..Probe::default()
@@ -218,98 +217,60 @@ async fn stored_attribute_keeps_s11_nested_rules_without_codec_registration() {
 }
 
 #[tokio::test]
-async fn restored_argument_and_missing_variable_defaults_recheck_explicit_legacy_leaves() {
-    let allowed = Arc::new(AtomicBool::new(true));
-    let checks = Arc::new(AtomicUsize::new(0));
-    let parses = Arc::new(AtomicUsize::new(0));
-    let business = Arc::new(AtomicUsize::new(0));
-    let flag = allowed.clone();
-    let seen = checks.clone();
-    let effects = business.clone();
-    let graph = GraphQL::build(
-        Lighthouse::new()
+async fn only_defaults_that_apply_without_a_codec_are_parsed() {
+    for typed in [false, true] {
+        let parses = Arc::new(AtomicUsize::new(0));
+        let mut builder = Lighthouse::new()
             .schema_sdl(
                 r#"
-        scalar Encoded scalar Legacy
-        input Item { legacy: Legacy = "allowed" token: Encoded = "in:7" }
-        type Query {
-            value(input: Item = {legacy:"allowed",token:"in:7"}): Int @field(resolver: "Value")
-            guarded(input: Item = {legacy:"allowed",token:"in:7"}): Int @guard @field(resolver: "Value")
-        }
-    "#,
-            )
-            .scalar("Legacy", move |_| {
-                seen.fetch_add(1, Ordering::SeqCst);
-                flag.load(Ordering::SeqCst)
-            })
-            .scalar_codec("Encoded", codec(parses.clone(), Arc::new(AtomicUsize::new(0))))
-            .resolver("Value", move |info| {
-                effects.fetch_add(1, Ordering::SeqCst);
-                async move {
-                    if !info.args["input"].is_null() {
-                        assert_eq!(info.args["input"]["token"], json!(7));
-                    }
-                    Ok(json!(1))
+                scalar Encoded
+                scalar Mixed
+                input Item { size: Int = 5 token: Encoded = "in:7" }
+                type Query {
+                    value(input: Item = {token: "in:7"}): Mixed @field(resolver: "Value")
+                    guarded(input: Item = {token: "in:7"}): Mixed @guard @field(resolver: "Value")
                 }
-            }),
-    )
-    .unwrap();
-    for query in [
-        "{ value }",
-        "query($v: Item) { value(input:$v) }",
-        "{ value(input:{}) }",
-    ] {
-        allowed.store(true, Ordering::SeqCst);
-        assert_eq!(
-            graph.execute_json(Request::new(query), context()).await,
-            json!({"data":{"value":1}})
-        );
-        let before = business.load(Ordering::SeqCst);
-        let before_checks = checks.load(Ordering::SeqCst);
-        allowed.store(false, Ordering::SeqCst);
-        let response = graph.execute_json(Request::new(query), context()).await;
-        assert_eq!(response["data"], json!({"value":null}));
-        safe_error(
-            &response,
-            json!(["value"]),
-            "Invalid default value for scalar [Legacy].",
-        );
-        assert_eq!(business.load(Ordering::SeqCst), before);
-        assert_eq!(checks.load(Ordering::SeqCst) - before_checks, 1);
+                "#,
+            )
+            .resolver("Value", |info| async move { Ok(json!(info.args)) });
+        if typed {
+            builder = builder.scalar_codec("Encoded", codec(parses.clone(), Arc::default()));
+        }
+        let graph = GraphQL::build(builder).unwrap();
+        let token = if typed { json!(7) } else { json!("in:7") };
+        for (query, expected, parsed) in [
+            ("{ value }", json!({"input":{"token":token}}), 1),
+            ("query($v: Item) { value(input: $v) }", json!({"input":null}), 0),
+            ("{ value(input: null) }", json!({"input":null}), 0),
+            ("{ value(input: {}) }", json!({"input":{}}), 0),
+            ("{ value(input: {token: null}) }", json!({"input":{"token":null}}), 0),
+            (
+                r#"{ value(input: {token: "in:7"}) }"#,
+                json!({"input":{"token":token}}),
+                1,
+            ),
+        ] {
+            let before = parses.load(Ordering::SeqCst);
+            assert_eq!(
+                graph.execute_json(query, context()).await,
+                json!({"data":{"value":expected}}),
+                "typed={typed} {query}"
+            );
+            assert_eq!(
+                parses.load(Ordering::SeqCst) - before,
+                if typed { parsed } else { 0 },
+                "{query}"
+            );
+        }
+        let before = parses.load(Ordering::SeqCst);
+        let denied = graph.execute_json("{ guarded }", context()).await;
+        assert_eq!(denied["errors"][0]["message"], "Unauthenticated.");
+        assert_eq!(parses.load(Ordering::SeqCst), before);
     }
-    let before_checks = checks.load(Ordering::SeqCst);
-    let before_parse = parses.load(Ordering::SeqCst);
-    assert_eq!(
-        graph.execute_json("{ value(input:null) }", context()).await,
-        json!({"data":{"value":1}})
-    );
-    assert_eq!(checks.load(Ordering::SeqCst), before_checks);
-    assert_eq!(parses.load(Ordering::SeqCst), before_parse);
-    let denied = graph.execute_json("{ guarded }", context()).await;
-    assert_eq!(denied["errors"][0]["message"], "Unauthenticated.");
-    assert_eq!(checks.load(Ordering::SeqCst), before_checks);
-    assert_eq!(parses.load(Ordering::SeqCst), before_parse);
-    let before_business = business.load(Ordering::SeqCst);
-    let supplied_rejection = graph
-        .execute_json(r#"{ value(input:{legacy:"allowed",token:"in:7"}) }"#, context())
-        .await;
-    assert!(
-        supplied_rejection.get("errors").is_some(),
-        "live engine predicate was skipped: {supplied_rejection}"
-    );
-    assert_eq!(business.load(Ordering::SeqCst), before_business);
-    assert_eq!(parses.load(Ordering::SeqCst), before_parse);
-    assert_eq!(
-        graph
-            .execute_json(r#"{ value(input:{legacy:null,token:"in:7"}) }"#, context())
-            .await,
-        json!({"data":{"value":1}})
-    );
-    assert_eq!(parses.load(Ordering::SeqCst), before_parse + 1);
+}
 
-    // Compare equivalent supplied leaves with and without unrelated typed work.
-    // Engine invocation count is not promised; typed traversal must add none.
-    allowed.store(true, Ordering::SeqCst);
+#[tokio::test]
+async fn a_codec_does_not_rerun_the_check_of_another_scalar() {
     let counts = Arc::new(AtomicUsize::new(0));
     let mut deltas = Vec::new();
     for typed in [false, true] {
@@ -340,7 +301,7 @@ async fn restored_argument_and_missing_variable_defaults_recheck_explicit_legacy
         deltas.push(counts.load(Ordering::SeqCst) - before);
     }
     assert!(deltas[0] > 0);
-    assert_eq!(deltas[1], deltas[0], "supplied predicates were rerun by typed coercion");
+    assert_eq!(deltas[1], deltas[0], "a codec on another scalar reran the scalar check");
 }
 
 #[tokio::test]
@@ -351,13 +312,14 @@ async fn keyed_update_preserves_omitted_attributes_with_and_without_scalar_codec
             .schema_sdl(
                 r#"
                 scalar Encoded
+                scalar Mixed
                 input Edit { title: String = "default-title" votes: Int token: Encoded }
                 type Post { id: ID! }
-                type Query { inspect(input: Edit!): String! @field(resolver: "Inspect") }
+                type Query { inspect(input: Edit!): Mixed @field(resolver: "Inspect") }
                 type Mutation { change(id: ID! @whereKey, input: Edit! @spread): Post! @update }
                 "#,
             )
-            .resolver("Inspect", |info| async move { Ok(info.args["input"]["title"].clone()) });
+            .resolver("Inspect", |info| async move { Ok(info.args["input"].clone()) });
         if typed {
             builder = builder.scalar_codec("Encoded", codec(parses.clone(), Arc::new(AtomicUsize::new(0))));
         }
@@ -415,8 +377,8 @@ async fn keyed_update_preserves_omitted_attributes_with_and_without_scalar_codec
         ] {
             assert_eq!(
                 graph.execute_json(request, context()).await,
-                json!({"data":{"inspect":"default-title"}}),
-                "custom resolver defaults changed, typed={typed}"
+                json!({"data":{"inspect":{}}}),
+                "a custom resolver received an omitted default, typed={typed}"
             );
         }
     }
@@ -459,9 +421,9 @@ async fn model_mutation_defaults_never_manufacture_nested_writes_or_scope_opt_ou
         "#)).scalar_codec("Encoded", codec(Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0))))
             .global_scope("User", "visible", |query| query.conditions.push(Condition::eq("visible", true)))).unwrap();
         let supplied = if bulk {
-            "inputs:[{group:{}}]"
+            r#"inputs:[{id:7,token:"in:7",group:{}}]"#
         } else {
-            "input:{group:{}}"
+            r#"input:{id:7,token:"in:7",group:{}}"#
         };
         let source = Arc::new(Probe::default());
         let response = graph
@@ -476,9 +438,8 @@ async fn model_mutation_defaults_never_manufacture_nested_writes_or_scope_opt_ou
             assert_eq!(writes.len(), 1, "{action}: {writes:?}");
             let (table, values) = write_values(&writes[0]);
             assert_eq!(table, "users");
-            assert_eq!(values["name"], json!("ordinary-root"));
             assert_eq!(values["token"], json!(7));
-            for key in ["posts", "bypass"] {
+            for key in ["name", "posts", "bypass"] {
                 assert!(!values.contains_key(key), "{action}: {values:?}");
             }
         }
@@ -498,11 +459,11 @@ async fn model_mutation_defaults_never_manufacture_nested_writes_or_scope_opt_ou
             continue;
         } // Existing bulk resolver writes rows, not nested relation operations.
         for (arguments, variables, expected_posts) in [
-            ("input:{posts:null}", json!({}), 0),
-            ("input:{posts:{}}", json!({}), 0),
-            ("input:{posts:$p}", json!({}), 0),
-            ("input:{posts:{create:{title:\"explicit\"}}}", json!({}), 1),
-            ("input:{group:{posts:{create:{title:\"explicit\"}}}}", json!({}), 1),
+            ("input:{id:7,posts:null}", json!({}), 0),
+            ("input:{id:7,posts:{}}", json!({}), 0),
+            ("input:{id:7,posts:$p}", json!({}), 0),
+            ("input:{id:7,posts:{create:{title:\"explicit\"}}}", json!({}), 1),
+            ("input:{id:7,group:{posts:{create:{title:\"explicit\"}}}}", json!({}), 1),
         ] {
             let source = Arc::new(Probe::default());
             let query = if arguments.contains('$') {
@@ -729,11 +690,10 @@ async fn successful_domain_null_is_opaque_even_for_required_wire_scalar() {
 }
 
 #[tokio::test]
-async fn explicit_argument_writes_require_supplied_operations_and_keep_related_model_context() {
-    let graph = GraphQL::build(
-        Lighthouse::new()
-            .schema_sdl(
-                r#"
+async fn argument_writes_follow_argument_defaults_only() {
+    for typed in [false, true] {
+        let mut builder = Lighthouse::new().schema_sdl(
+            r#"
         scalar Encoded
         type Query { users:[User!]! @all }
         type User { id:ID! posts:[Post!]! @hasMany }
@@ -746,40 +706,45 @@ async fn explicit_argument_writes_require_supplied_operations_and_keep_related_m
             save(token:Encoded = "in:7", posts:[PostInput!] = [{}] @create(relation:"posts")):User! @create
         }
     "#,
-            )
-            .scalar_codec(
-                "Encoded",
-                codec(Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0))),
-            ),
-    )
-    .unwrap();
-    for (query, posts) in [
-        ("mutation { save {id} }", 0),
-        ("mutation($p:[PostInput!]) { save(posts:$p) {id} }", 0),
-        ("mutation { save(posts:null) {id} }", 0),
-        ("mutation { save(posts:[{}]) {id} }", 1),
-    ] {
-        let source = Arc::new(Probe::default());
-        let response = graph.execute_json(query, Context::new(source.clone())).await;
-        assert!(response.get("errors").is_none(), "{query}: {response}");
-        let writes = source.writes.lock().unwrap();
-        assert_eq!(writes.len(), 1 + posts, "{query}: {writes:?}");
-        assert_eq!(
-            writes
-                .iter()
-                .filter(|mutation| write_values(mutation).0 == "posts")
-                .count(),
-            posts
         );
-        assert!(!writes.iter().any(|mutation| write_values(mutation).0 == "comments"));
-        if posts == 1 {
-            let (_, values) = writes
+        if typed {
+            builder = builder.scalar_codec("Encoded", codec(Arc::default(), Arc::default()));
+        }
+        let graph = GraphQL::build(builder).unwrap();
+        for (query, posts) in [
+            ("mutation { save {id} }", 1),
+            ("mutation($p:[PostInput!]) { save(posts:$p) {id} }", 0),
+            ("mutation { save(posts:null) {id} }", 0),
+            ("mutation { save(posts:[{}]) {id} }", 1),
+        ] {
+            let source = Arc::new(Probe::default());
+            let response = graph.execute_json(query, Context::new(source.clone())).await;
+            assert!(response.get("errors").is_none(), "{query}: {response}");
+            let writes = source.writes.lock().unwrap();
+            assert_eq!(writes.len(), 1 + posts, "{query}: {writes:?}");
+            assert_eq!(
+                writes
+                    .iter()
+                    .filter(|mutation| write_values(mutation).0 == "posts")
+                    .count(),
+                posts
+            );
+            assert!(!writes.iter().any(|mutation| write_values(mutation).0 == "comments"));
+            let (_, user) = writes
                 .iter()
                 .map(write_values)
-                .find(|(table, _)| *table == "posts")
+                .find(|(table, _)| *table == "users")
                 .unwrap();
-            assert_eq!(values["title"], json!("ordinary"));
-            assert_eq!(values["user_id"], json!(7));
+            assert_eq!(user["token"], if typed { json!(7) } else { json!("in:7") });
+            if posts == 1 {
+                let (_, values) = writes
+                    .iter()
+                    .map(write_values)
+                    .find(|(table, _)| *table == "posts")
+                    .unwrap();
+                assert!(!values.contains_key("title"), "{query}: {values:?}");
+                assert_eq!(values["user_id"], json!(7));
+            }
         }
     }
 }

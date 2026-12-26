@@ -25,9 +25,9 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
-use async_graphql::Value;
 use futures_util::future::BoxFuture;
 use laravel_lighthouse::query::{Aggregate, QuerySpec};
+use laravel_lighthouse::schema::Value;
 use laravel_lighthouse::{
     Context, DataSource, Error, GraphQL, Lighthouse, Mutation, MutationOutput, Request, Result, Row, ScalarCodec,
     Variables,
@@ -122,8 +122,8 @@ async fn test_named_and_explicit_scalar_bindings() {
     }
 }
 
-// Additional Rust coercion contract: literal/variable/argument/input-field
-// defaults traverse nested lists and objects; parse exactly once per leaf.
+// Not a PHP port: literals, variables and argument defaults are parsed inside
+// nested lists and objects, exactly once per leaf.
 #[tokio::test]
 async fn nested_defaults_and_once_only_parsing() {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -131,13 +131,17 @@ async fn nested_defaults_and_once_only_parsing() {
     let count = Arc::clone(&parses);
 
     let graphql = GraphQL::build(Lighthouse::new()
-        .schema_sdl(r#"scalar Encoded input Item { value: Encoded! = "n:7" } type Query { foo(items: [Item!]! = [{}]): Int! @field(resolver: "Foo") }"#)
+        .schema_sdl(r#"scalar Encoded input Item { value: Encoded! } type Query { foo(items: [Item!]! = [{value: "n:7"}]): Int! @field(resolver: "Foo") }"#)
         .scalar_codec("Encoded", ScalarCodec::new(move |value| { count.fetch_add(1, Ordering::SeqCst); match value { Value::String(text) => text.strip_prefix("n:").and_then(|n| n.parse::<i64>().ok()).map(Json::from).ok_or_else(|| Error::client("Expected n:integer")), _ => Err(Error::client("Expected n:integer")) } }, |_| unreachable!()))
         .resolver("Foo", |info| async move { Ok(info.args["items"][0]["value"].clone()) })).unwrap();
     for (query, vars, expected) in [
         ("{ foo }", json!({}), 7),
         (r#"{ foo(items: [{value: "n:42"}]) }"#, json!({}), 42),
-        ("query($items: [Item!]! = [{}]) { foo(items: $items) }", json!({}), 7),
+        (
+            r#"query($items: [Item!]! = [{value: "n:7"}]) { foo(items: $items) }"#,
+            json!({}),
+            7,
+        ),
         (
             "query($items: [Item!]!) { foo(items: $items) }",
             json!({"items":[{"value":"n:9"}]}),

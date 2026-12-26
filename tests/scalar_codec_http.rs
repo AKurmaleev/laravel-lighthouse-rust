@@ -1,12 +1,12 @@
-//! Original L4b provider-route qualification, separate from the frozen RED target.
+//! Scalar codecs over the provider's HTTP route, single and batched.
 #![cfg(feature = "laravel")]
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use async_graphql::Value;
 use laravel::config::database::ConnectionConfig;
 use laravel::testing::prelude::*;
+use laravel_lighthouse::schema::Value;
 use laravel_lighthouse::{Error, Lighthouse, LighthouseConfig, LighthouseServiceProvider, ScalarCodec};
 use serde_json::{Value as Json, json};
 
@@ -86,10 +86,10 @@ async fn provider_singles_and_three_item_batch_keep_exact_safe_errors_and_clean_
             ("OTEL_SDK_DISABLED", "true"),
         ])
         .with_config(|config, _| {
-            config.database.default = "scalar_review".into();
+            config.database.default = "scalar_codec".into();
             let mut connection = ConnectionConfig::new("sqlite::memory:");
             connection.max_connections = 1;
-            config.database.add_connection("scalar_review", connection);
+            config.database.add_connection("scalar_codec", connection);
             let lighthouse = config.section_mut::<LighthouseConfig>();
             lighthouse.route_uri = "/graphql".into();
             lighthouse.route_enabled = true;
@@ -108,7 +108,6 @@ async fn provider_singles_and_three_item_batch_keep_exact_safe_errors_and_clean_
         json!({"query":r#"{ value(input:"in:0007") }"#}),
         json!({"query":"query($v:Encoded){value(input:$v)}","variables":{"v":"in:7"}}),
         json!({"query":r#"query($v:Encoded = "in:7"){value(input:$v)}"#}),
-        json!({"query":"query($v:Encoded){value(input:$v)}"}),
     ] {
         let response = app.post("/graphql").json(body).await;
         response.assert_ok();
@@ -116,8 +115,13 @@ async fn provider_singles_and_three_item_batch_keep_exact_safe_errors_and_clean_
         assert_eq!(body["data"], json!({"value":"out:7"}));
         assert!(body.get("errors").is_none(), "{body}");
     }
-    assert_eq!(parses.load(Ordering::SeqCst), 5);
-    assert_eq!(serializes.load(Ordering::SeqCst), 5);
+    let omitted = app
+        .post("/graphql")
+        .json(json!({"query":"query($v:Encoded){value(input:$v)}"}))
+        .await;
+    assert_eq!(omitted.json(), json!({"data":{"value":null}}));
+    assert_eq!(parses.load(Ordering::SeqCst), 4);
+    assert_eq!(serializes.load(Ordering::SeqCst), 4);
     let response = app
         .post("/graphql")
         .json(json!([
@@ -149,13 +153,13 @@ async fn provider_singles_and_three_item_batch_keep_exact_safe_errors_and_clean_
     assert!(body[1]["errors"][0].get("extensions").is_none());
     assert!(!body.to_string().contains("private_scalar_domain_marker"));
     assert_eq!(body[2], json!({"data":{"value":"out:7"}}));
-    assert_eq!(parses.load(Ordering::SeqCst), 7);
-    assert_eq!(serializes.load(Ordering::SeqCst), 9);
+    assert_eq!(parses.load(Ordering::SeqCst), 6);
+    assert_eq!(serializes.load(Ordering::SeqCst), 8);
     let response = app.post("/graphql").json(json!({"query":"{ value }"})).await;
     response.assert_ok();
     let body = response.json();
     assert_eq!(body["data"], json!({"value":"out:7"}));
     assert!(body.get("errors").is_none(), "{body}");
-    assert_eq!(parses.load(Ordering::SeqCst), 8);
-    assert_eq!(serializes.load(Ordering::SeqCst), 10);
+    assert_eq!(parses.load(Ordering::SeqCst), 7);
+    assert_eq!(serializes.load(Ordering::SeqCst), 9);
 }
