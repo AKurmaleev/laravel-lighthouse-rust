@@ -828,6 +828,8 @@ Uploads follow the GraphQL multipart request specification: declare
 - `@find` needs at least one argument with a query directive (`@eq`, `@whereKey`, ...).
 - Plain relations are batched by default. The framework can batch [paginated relations](#paginated-relations)
   on SQLite and loads unsupported queries separately for each parent.
+- A negative page size on a paginated relation is reported for every parent, at that parent's path. Lighthouse
+  reports it once, at the first parent.
 - `@guard` checks the one user type you register; the `with` guard names are reported, not selected.
 - `@throttle(name:)` (named limiters) is not supported. `@upload` ignores `public`, and a multipart request carries at
   most ten files, named `0` to `9`. Nested mutations do not create through relations or `@morphTo` targets.
