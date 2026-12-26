@@ -45,6 +45,10 @@ Run `composer test -- --filter test_model_read` for the following groups.
   aliases, zero-sized pages, pivot captions and nested inverse relations.
   With `first: -1`, a nullable parent becomes `null`. The test checks the
   full `errorPath` to the relation. An empty parent list never resolves it.
+  With several parents PHP reports the error once, at the first parent, and
+  omits `data`. Rust reports it at every parent's path. This difference is
+  kept on purpose, so the comparison uses one parent; the Rust test
+  `negative_relation_page_size_reports_an_error_for_every_parent` covers several.
   The fixtures use `note` as the morph type and include a different type with
   the same ID and a soft-deleted note. Run `composer test -- --filter Many`
   for these comparisons. Rust integration tests measure SQL reads separately.

@@ -100,7 +100,7 @@ let graphql = GraphQL::build(
 Stage order is start → complexity/engine validation and execution → extension contributions → result mutation →
 end. Within a stage, factory order then callback registration order applies. Later duplicate extension keys win;
 `None` contributes nothing, while explicit null is retained. Parse rejection creates no hooks. Complexity uses
-`Request::parsed_query`, selected operation name and variable defaults, not potentially mismatching source text.
+the parsed query document, the selected operation name and variable defaults.
 
 Start/extension/result errors stop later non-final callbacks. All constructed end callbacks are attempted once;
 errors append after existing primary errors, followed by end errors in order. Successful contributions and prior
@@ -879,6 +879,8 @@ Uploads follow the GraphQL multipart request specification: declare
 - `@find` needs at least one argument with a query directive (`@eq`, `@whereKey`, ...).
 - Plain relations are batched by default. The framework can batch [paginated relations](#paginated-relations)
   on SQLite and loads unsupported queries separately for each parent.
+- A negative page size on a paginated relation is reported for every parent, at that parent's path. Lighthouse
+  reports it once, at the first parent.
 - `@guard` checks the one user type you register; the `with` guard names are reported, not selected.
 - `@throttle(name:)` (named limiters) is not supported. `@upload` ignores `public`, and a multipart request carries at
   most ten files, named `0` to `9`. Nested mutations do not create through relations or `@morphTo` targets.

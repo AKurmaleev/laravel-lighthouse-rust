@@ -18,12 +18,12 @@ mod value;
 
 use std::sync::Arc;
 
-use async_graphql::dataloader::DataLoader;
-use async_graphql::dynamic::{
+use crate::engine::dataloader::DataLoader;
+use crate::engine::dynamic::{
     Enum, EnumItem, Field, FieldFuture, FieldValue, InputObject, InputValue, Interface, InterfaceField, Object, Scalar,
     Schema, Union,
 };
-use async_graphql::{QueryPathNode, Request, Response, SDLExportOptions};
+use crate::engine::{QueryPathNode, SDLExportOptions};
 
 use self::loader::BatchLoader;
 use self::plan::{FieldPlan, Resolver, plan_field};
@@ -33,6 +33,7 @@ use self::value::{Enums, date_scalar, to_field_value, to_json, valid_date_input}
 use crate::datasource::{Context, Row};
 use crate::error::{Error, SchemaError};
 use crate::registry::{Lighthouse, SchemaSource};
+use crate::request::{Request, Response};
 use crate::schema::{Document, HasDirectives, InputValueDef, Kind, TypeDef, directives, load_schema_file, manipulate};
 
 /// An executable GraphQL schema built from SDL and a [`Lighthouse`] configuration; the counterpart of
@@ -62,7 +63,7 @@ fn input_value(def: &InputValueDef) -> InputValue {
         value = value.description(description.clone());
     }
     if let Some(default) = &def.default {
-        value = value.default_value(default.clone());
+        value = value.default_value(crate::engine::value(default.clone()));
     }
     if let Some(reason) = deprecation(def) {
         value = value.deprecation(reason.as_deref());
@@ -75,7 +76,7 @@ fn row_from_parent<'a>(parent: &'a FieldValue<'_>) -> Option<&'a Row> {
     parent.downcast_ref::<Record>().map(|record| &record.0)
 }
 
-fn row_from_args(args: &async_graphql::dynamic::ObjectAccessor<'_>) -> Row {
+fn row_from_args(args: &crate::engine::dynamic::ObjectAccessor<'_>) -> Row {
     args.as_index_map()
         .iter()
         .map(|(name, value)| (name.to_string(), to_json(value.clone())))
@@ -84,7 +85,7 @@ fn row_from_args(args: &async_graphql::dynamic::ObjectAccessor<'_>) -> Row {
 
 // async-graphql resolves omitted nullable variables to null, suppressing argument defaults.
 fn omit_undefined<'a>(
-    ctx: &async_graphql::Context<'_>,
+    ctx: &crate::engine::Context<'_>,
     args: &mut Row,
     plan: &'a FieldPlan,
     document: &Document,
@@ -92,8 +93,8 @@ fn omit_undefined<'a>(
 ) {
     use std::collections::HashSet;
 
-    use async_graphql::Name;
-    use async_graphql_value::Value;
+    use crate::engine::Name;
+    use crate::engine::QueryValue as Value;
     use serde_json::Value as Json;
 
     fn supplied(literal: Option<&Value>, value: &mut Json, missing: &HashSet<Name>) -> bool {
@@ -143,7 +144,7 @@ fn omit_undefined<'a>(
         let spread = def.has_directive("spread");
         // An empty object enables field defaults without copying unrelated
         // argument values into a custom resolver.
-        let empty_default = matches!(&def.default, Some(async_graphql::Value::Object(row)) if row.is_empty());
+        let empty_default = matches!(&def.default, Some(crate::schema::Value::Object(row)) if row.is_empty());
         if spread
             && let Value::Object(input) = literal
             && let Json::Object(values) = value
@@ -165,7 +166,7 @@ fn omit_undefined<'a>(
             if let Some(default) = &def.default
                 && can_restore
             {
-                *value = to_json(default.clone());
+                *value = default.to_json();
             } else {
                 row.remove(&def.name);
             }
@@ -221,7 +222,7 @@ fn omit_undefined<'a>(
                 && let Some(Value::Variable(name)) = argument(&def.name)
                 && missing.0.contains(name)
             {
-                args.insert(def.name.clone(), to_json(default.clone()));
+                args.insert(def.name.clone(), default.to_json());
             }
             if def.has_directive("spread")
                 && let Some(raw) = argument(&def.name)
@@ -247,7 +248,7 @@ fn omit_undefined<'a>(
                 && !args.contains_key(&def.name)
                 && let Some(default) = &def.default
             {
-                args.insert(def.name.clone(), to_json(default.clone()));
+                args.insert(def.name.clone(), default.to_json());
             }
         }
         return;
@@ -272,7 +273,7 @@ fn omit_undefined<'a>(
     }
 }
 
-fn graphql_error(shared: &Shared, error: Error, path: Option<QueryPathNode<'_>>) -> async_graphql::Error {
+fn graphql_error(shared: &Shared, error: Error, path: Option<QueryPathNode<'_>>) -> crate::engine::Error {
     let error = match error {
         Error::Validation { field, messages } if field.is_empty() => Error::Validation {
             field: path.map(|node| node.to_string()).unwrap_or_default(),
@@ -322,7 +323,7 @@ fn object_field(shared: &Arc<Shared>, plan: FieldPlan) -> Field {
         FieldFuture::new(async move {
             let context = ctx
                 .data::<Context>()
-                .map_err(|_| async_graphql::Error::new("Internal server error"))?;
+                .map_err(|_| crate::engine::Error::new("Internal server error"))?;
             let loader = ctx.data::<DataLoader<BatchLoader>>().ok();
             let root = row_from_parent(ctx.parent_value);
             let mut args = row_from_args(&ctx.args);
@@ -576,14 +577,16 @@ impl GraphQL {
 
     /// Run a request with a per-request [`Context`].
     pub async fn execute(&self, request: impl Into<Request>, context: Context) -> Response {
-        let mut request = request.into();
+        let request = request.into();
         let lifecycle = &self.shared.lighthouse.lifecycle;
         if lifecycle.is_empty() {
-            return self.execute_operation(request, context).await;
+            let operation = crate::engine::request(request);
+            return crate::engine::response(self.execute_operation(operation, context).await);
         }
 
-        if let Err(error) = request.parsed_query() {
-            return Response::from_errors(vec![error]);
+        let mut operation = crate::engine::request(request.clone());
+        if let Err(error) = operation.parsed_query() {
+            return Response::from_errors(vec![crate::engine::response_error(error)]);
         }
         let mut hooks = crate::lifecycle::OperationHooks::new(lifecycle);
         let started = hooks
@@ -594,7 +597,7 @@ impl GraphQL {
             })
             .await;
         let response = if started.is_ok() {
-            self.execute_operation(request, context.clone()).await
+            crate::engine::response(self.execute_operation(operation, context.clone()).await)
         } else {
             Response::default()
         };
@@ -603,8 +606,12 @@ impl GraphQL {
             .await
     }
 
-    async fn execute_operation(&self, mut request: Request, context: Context) -> Response {
-        // The engine reports parse failures; a supplied AST is authoritative even when source differs.
+    async fn execute_operation(
+        &self,
+        mut request: crate::engine::Request,
+        context: Context,
+    ) -> crate::engine::Response {
+        // The engine reports parse failures.
         if let Some(max) = self.shared.lighthouse.settings.max_query_complexity
             && let Ok(document) = request.parsed_query().cloned()
         {
@@ -615,7 +622,7 @@ impl GraphQL {
                 &request.variables,
             );
             if complexity > max {
-                return Response::from_errors(vec![async_graphql::ServerError::new(
+                return crate::engine::Response::from_errors(vec![crate::engine::ServerError::new(
                     format!("Max query complexity should be {max} but got {complexity}."),
                     None,
                 )]);
@@ -639,7 +646,7 @@ impl GraphQL {
     /// `max-age=N, public` or `no-cache, private` and so on, as Lighthouse sends it.
     #[must_use]
     pub fn cache_control(&self, query: &str, operation_name: Option<&str>) -> Option<String> {
-        let document = async_graphql::parser::parse_query(query).ok()?;
+        let document = crate::engine::parser::parse_query(query).ok()?;
         Some(analysis::cache_control(&self.shared, &document, operation_name))
     }
 
@@ -774,7 +781,7 @@ fn scalar(shared: &Arc<Shared>, ty: &TypeDef) -> Result<Scalar, SchemaError> {
         .map(|class| class.rsplit(['\\', '/', ':']).next().unwrap_or(class).to_owned());
     if ty.name == "Upload" || class_name.as_deref() == Some("Upload") {
         return Ok(scalar.validator(
-            |value| matches!(value, async_graphql::Value::Object(map) if map.contains_key(uploads::UPLOAD_KEY)),
+            |value| matches!(value, crate::engine::Value::Object(map) if map.contains_key(uploads::UPLOAD_KEY)),
         ));
     }
     if ty.name == "Mixed" && !shared.lighthouse.scalars.contains_key("Mixed") {

@@ -108,7 +108,11 @@ pub(crate) async fn clear(
         return Ok(());
     };
 
-    let id_source = directive.args.get("idSource").cloned().map(super::value::to_json);
+    let id_source = directive
+        .args
+        .get("idSource")
+        .cloned()
+        .map(crate::schema::Value::into_json);
     let ids: Vec<String> = match &id_source {
         None | Some(Json::Null) => Vec::new(),
         Some(source) => {

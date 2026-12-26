@@ -2,11 +2,11 @@
 
 use std::sync::{Arc, Mutex};
 
-use async_graphql::{Request, Variables};
 use futures_util::future::BoxFuture;
 use laravel_lighthouse::query::{Aggregate, QuerySpec};
 use laravel_lighthouse::rules::FieldRules;
 use laravel_lighthouse::{Context, DataSource, GraphQL, Lighthouse, Mutation, MutationOutput, Row};
+use laravel_lighthouse::{Request, Variables};
 use serde_json::{Value, json};
 
 /// Records the core's validation boundary; actual rule enforcement is tested over Laravel HTTP below.

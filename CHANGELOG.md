@@ -26,6 +26,21 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **Breaking:** the public API no longer contains async-graphql types (step 1 of #74). To migrate:
+  - `Request`, `Response` and `Variables` are this crate's own types, still exported from the crate root.
+    `Request::new(query).variables(...).operation_name(...)` and `Variables::from_json` work as before.
+    `Response::data` is a `serde_json::Value`, `Response::extensions` a `serde_json::Map` and `Response::errors` a
+    list of `ResponseError` with `message`, `locations`, `path` and `extensions`. The serialized JSON is unchanged.
+  - Replace `async_graphql::value!` and `async_graphql::Value` on responses and in
+    `lifecycle::ExtensionResponse::content` with `serde_json::json!` and `serde_json::Value`.
+  - `schema::Directive::args`, `Directive::arg` and `InputValueDef::default` use `schema::Value`. It has the
+    variants `Null`, `Number`, `String`, `Boolean`, `Enum`, `List` and `Object`; enum names are `String`s, and
+    `Value::from_json` and `into_json` convert from and to JSON.
+  - `schema::DirectiveDefinition::locations` uses `schema::DirectiveLocation`, with the same variant names.
+  - `Request` no longer accepts a parsed query, request data, or the per-request introspection switches, and
+    `Response` has no HTTP headers or cache control. `Error::to_graphql` is private.
+- `serde_json` is built with `preserve_order`, also without the `laravel` feature, so response fields keep the
+  order of the selection.
 - A model `@aggregate(function: SUM)` with no matching rows returns `0`, as PHP Lighthouse does. An empty
   relation sum still returns `null`.
 - With `first: 0`, a paginator or connection reports `lastPage: 0` and echoes the requested `currentPage`.

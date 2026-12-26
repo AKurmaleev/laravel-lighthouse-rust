@@ -8,8 +8,8 @@ use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use async_graphql::extensions::{Extension, ExtensionContext, ExtensionFactory, NextExecute, NextResolve, ResolveInfo};
-use async_graphql::{PathSegment, QueryPathNode, QueryPathSegment, Response, ServerError, ServerResult, Value};
+use crate::engine::extensions::{Extension, ExtensionContext, ExtensionFactory, NextExecute, NextResolve, ResolveInfo};
+use crate::engine::{PathSegment, QueryPathNode, QueryPathSegment, Response, ServerError, ServerResult, Value};
 
 /// Creates the per-request [`NullPropagation`].
 pub(super) struct NullPropagationFactory(pub(super) Arc<super::resolve::Shared>);
@@ -72,7 +72,7 @@ fn set_null(data: &mut Value, path: &[String]) {
     }
 }
 
-#[async_graphql::async_trait::async_trait]
+#[crate::engine::async_trait]
 impl Extension for NullPropagation {
     async fn execute(
         &self,

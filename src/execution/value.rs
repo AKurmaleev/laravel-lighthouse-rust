@@ -2,8 +2,8 @@
 
 use std::collections::HashMap;
 
-use async_graphql::dynamic::FieldValue;
-use async_graphql::{Name, Value};
+use crate::engine::dynamic::FieldValue;
+use crate::engine::{Name, Value};
 use serde_json::Value as Json;
 
 use super::resolve::Shared;
