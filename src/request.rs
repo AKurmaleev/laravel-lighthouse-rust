@@ -105,6 +105,12 @@ impl From<&str> for Request {
     }
 }
 
+impl From<&String> for Request {
+    fn from(query: &String) -> Self {
+        Self::new(query)
+    }
+}
+
 impl From<String> for Request {
     fn from(query: String) -> Self {
         Self::new(query)
@@ -381,7 +387,7 @@ mod tests {
     #[test]
     fn request_from_borrowed_string_serializes_defaults() {
         let query = String::from("{ a }");
-        let request = Request::new(&query);
+        let request: Request = (&query).into();
 
         assert_eq!(
             serde_json::to_value(request).unwrap(),
