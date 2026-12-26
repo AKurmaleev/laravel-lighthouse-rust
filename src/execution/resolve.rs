@@ -42,6 +42,8 @@ pub(crate) struct Call<'a> {
     pub(crate) loader: Option<&'a DataLoader<BatchLoader>>,
     pub(crate) root: Option<&'a Row>,
     pub(crate) args: Row,
+    /// The arguments as sent, when one of them can hold a scalar with a codec.
+    pub(crate) sent: Option<crate::schema::Value>,
     pub(crate) omitted: Vec<&'a InputValueDef>,
 }
 
@@ -135,6 +137,9 @@ pub(crate) async fn run(shared: &Shared, plan: &FieldPlan, call: Call<'_>) -> Re
     }
     if matches!(plan.resolver, Resolver::ForceDelete) {
         super::args::spread_trashed_defaults(document, &plan.field.args, &mut args, 0);
+    }
+    if let Some(sent) = &call.sent {
+        super::input::parse(shared, &plan.field.args, &mut args, sent)?;
     }
     prepare(
         document,

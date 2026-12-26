@@ -1178,6 +1178,7 @@ pub(crate) fn plan_field(
         && matches!(resolver, Resolver::Attribute(_))
         && !has_rules
         && validator.is_none()
+        && !super::input::needed(document, lighthouse, &field.args)
         && guards.is_none()
         && cans.is_empty()
         && throttle.is_none()

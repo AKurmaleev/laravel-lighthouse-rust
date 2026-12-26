@@ -18,6 +18,9 @@ All notable changes to this project are documented here. The format follows
 - `ResolveInfo::enhance_builder` runs operators registered with `Lighthouse::where_operator` at non-relation
   `@whereConditions` leaves. Such a field used to fail with an internal error. The callback may return scalar
   comparisons and `All`/`Any` groups on model columns; `Not`, raw text and table-qualified columns are rejected.
+- `Lighthouse::scalar_codec` converts a custom scalar in both directions: `ScalarCodec::new(parse, serialize)`
+  parses arguments before validation and serializes values in the response. `Lighthouse::scalar_alias` lets
+  several scalars share a codec. Schemas without a codec behave as before.
 
 ### Changed
 
@@ -68,7 +71,7 @@ All notable changes to this project are documented here. The format follows
   schema defaults ([#79](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/79)), the empty sum ([#78](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/78)), 61 more PHP Lighthouse comparisons ([#81](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/81)), the `@forceDelete` filters ([#83](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/83)) and the `@spread`
   defaults ([#84](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/84)).
 - [@AKurmaleev](https://github.com/AKurmaleev) for registered operators in `enhance_builder` ([#77](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/77)), nested input
-  validation ([#85](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/85)) and seven new test files ([#86](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/86), [#87](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/87), [#88](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/88),
+  validation ([#85](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/85)), scalar codecs ([#95](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/95)) and seven new test files ([#86](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/86), [#87](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/87), [#88](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/88),
   [#89](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/89), [#90](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/90), [#91](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/91), [#92](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/92)).
 
 ## [0.14.0] - 2026-12-25

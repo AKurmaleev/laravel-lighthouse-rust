@@ -29,6 +29,32 @@ The where-conditions handler adaptation uses **nuwave/lighthouse v6.77.1**, comm
 | `tests/Unit/Schema/DirectiveLocatorTest.php::testThrowsIfDirectiveNameCanNotBeResolved` | `extensions.rs::test_throws_if_directive_name_cannot_be_resolved` | Unknown foobar yields native SchemaError, not PHP exception identity. |
 | `tests/Unit/Schema/DirectiveLocatorTest.php::testThrowsExceptionWhenMultipleFieldResolverDirectives` | `extensions.rs::test_throws_when_multiple_field_resolver_directives` | Rejects custom/custom and custom/builtin resolver combinations; PHP fixture uses hasMany/belongsTo. |
 
+## Scalar codecs
+
+Oracle: **nuwave/lighthouse v6.72.5**, commit **`574cdcfe20331cb8bb8c3a82288a3d78f9656561`**.
+Selected roles are adapted in `scalars.rs`, preserving its complete original MIT notice. PHP was consulted,
+not executed; this is not full PHP/date-provider parity.
+
+| PHP source/method | Rust test | Adaptation |
+|---|---|---|
+| `tests/Unit/Schema/TypeRegistryTest.php::testTransformScalars` | `test_parses_value_string` | Observe integer domain JSON through public execution, not PHP scalar-object identity. |
+| `TypeRegistryTest.php::{testPointToScalarClassThroughDirective,testPointToScalarClassThroughDirectiveWithoutNamespace}` | `test_named_and_explicit_scalar_bindings`, `asymmetric_directions_and_legacy_predicates` | Explicit native registration replaces PHP namespace discovery; aliases are additional Rust behavior. |
+| `tests/Unit/Schema/Types/Scalars/DateScalarTestBase.php::testParsesValueString` | `test_parses_value_string`, `date_scalar_provider_values_cross_the_public_execution_boundary` | Supplied variable crosses the wire/domain boundary; synthetic integer and Jiff replace Carbon. |
+| `DateScalarTestBase.php::testParsesLiteral` | `nested_defaults_and_once_only_parsing`, `date_scalar_provider_values_cross_the_public_execution_boundary` | Literal parsing roles, with native list/default controls labeled separately. |
+| `DateScalarTestBase.php::{testThrowsIfParseValueInvalidDate,testThrowsIfParseLiteralNonString,testThrowsClientSafeErrorIfParseLiteralInvalidDate}` | `invalid_inputs_never_reach_resolver`, `date_scalar_provider_values_cross_the_public_execution_boundary` | Safe error before the affected callback, both input forms; GraphQL owns non-null rejection. |
+| `DateScalarTestBase.php::testThrowsIfSerializingInvalidDates` | `invalid_output_is_client_safe`, `date_scalar_provider_values_cross_the_public_execution_boundary` | Private invalid-domain errors are masked; nullable output bypasses serialization for null. |
+| `DateScalarTestBase.php::testCanonicalizesValidDateString` | `test_canonicalizes_valid_domain_output`, `date_scalar_provider_values_cross_the_public_execution_boundary` | Canonical wire output; no PHP object identity or every-date-provider claim. |
+
+These files are native tests, not PHP ports:
+
+- `scalar_codec_boundaries.rs`: where codecs parse and serialize, defaults, enum values, guards, error paths, alias
+  precedence, and scalars that only have a `Lighthouse::scalar` check.
+- `scalar_codec_mutations.rs`: the rows native mutations write and delete on SQLite, with and without a codec.
+- `scalar_codec_mutations_and_defaults.rs`: omitted defaults, nested writes, scopes and custom handlers over a
+  recording data source.
+- `scalar_condition_defaults.rs`: `@whereConditions` inputs beside a codec argument.
+- `scalar_codec_http.rs`: single and batched requests over the provider's route.
+
 ## Blank unrestricted helper ordering (native regression, not a PHP port)
 
 `builder_enhancement.rs::enhancement_rejects_blank_unrestricted_order_lists_before_scopes_or_reads`

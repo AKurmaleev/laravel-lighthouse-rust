@@ -7,6 +7,7 @@ mod conditions;
 mod eager;
 #[cfg(feature = "laravel")]
 pub(crate) mod enhancement;
+mod input;
 mod loader;
 mod nested;
 mod nulls;
@@ -296,6 +297,7 @@ fn object_field(shared: &Arc<Shared>, plan: FieldPlan) -> Field {
             .document
             .get(field_def.ty.base())
             .is_none_or(|ty| matches!(ty.kind, Kind::Scalar | Kind::Enum { .. }));
+    let has_codec_args = input::needed(&shared.document, &shared.lighthouse, &field_def.args);
     let plan = Arc::new(plan);
     let resolver_shared = Arc::clone(shared);
 
@@ -329,11 +331,14 @@ fn object_field(shared: &Arc<Shared>, plan: FieldPlan) -> Field {
             if plan.tracks_missing_variables || plan.coerce_spread {
                 omit_undefined(ctx.ctx, &mut args, &plan, &shared.document, &mut omitted);
             }
+            let sent = has_codec_args
+                .then(|| crate::engine::schema_value(crate::engine::Value::Object(ctx.args.as_index_map().clone())));
             let call = Call {
                 context,
                 loader,
                 root,
                 args,
+                sent,
                 omitted,
             };
 
@@ -412,6 +417,7 @@ impl GraphQL {
         directives::validate_discarded_constants(&document, &generated.discarded_fields)?;
         check_type_hooks(&document, &lighthouse)?;
         crate::schema::operators::validate(&document, &lighthouse)?;
+        lighthouse.validate_scalar_aliases(&document)?;
 
         if document.types.contains_key("Subscription") {
             return Err(SchemaError::definition(
@@ -461,7 +467,8 @@ impl GraphQL {
 
         let document = &shared.document;
         let mutation = document.types.contains_key("Mutation").then_some("Mutation");
-        let mut builder = Schema::build("Query", mutation, None).extension(nulls::NullPropagationFactory);
+        let mut builder =
+            Schema::build("Query", mutation, None).extension(nulls::NullPropagationFactory(Arc::clone(&shared)));
         let tracks_missing_variables = plans
             .iter()
             .any(|plan| plan.tracks_missing_variables || plan.coerce_spread);
@@ -755,6 +762,10 @@ fn scalar(shared: &Arc<Shared>, ty: &TypeDef) -> Result<Scalar, SchemaError> {
         scalar = scalar.description(description.clone());
     }
 
+    if shared.lighthouse.codec_for(&shared.document, &ty.name).is_some() {
+        // The codec checks each direction itself. A validator here would see input and output alike.
+        return Ok(scalar);
+    }
     if let Some(kind) = date_scalar(&shared.document, &ty.name) {
         return Ok(scalar.validator(move |value| valid_date_input(kind, value)));
     }

@@ -33,7 +33,7 @@ pub mod integration;
 pub use datasource::{AuthUser, Context, DataSource, InjectionValues, Mutation, MutationOutput, Row, Spawner};
 pub use error::{Error, Result, SchemaError, ValidationMessages};
 pub use execution::{GraphQL, Record};
-pub use registry::{GateCheck, Lighthouse, ModelInfo, ResolveInfo, SchemaSource, Settings};
+pub use registry::{GateCheck, Lighthouse, ModelInfo, ResolveInfo, ScalarCodec, SchemaSource, Settings};
 pub use schema::extensions::{ArgumentBuilderInfo, DirectiveExtension, Next};
 
 pub use request::{Location, PathSegment, Request, Response, ResponseError, Variables};

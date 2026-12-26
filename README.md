@@ -110,9 +110,71 @@ resolver/callback effects are not rolled back; callers own deadlines, idempotenc
 
 See [`lifecycle` rustdoc](https://docs.rs/laravel-lighthouse/latest/laravel_lighthouse/lifecycle/) for event types
 and [`tests/PORTS.md`](tests/PORTS.md) for test provenance. Executable custom directives use the separate
-[registration API](#executable-directives-and-field-middleware). Hooks add no directional scalar codecs,
+[registration API](#executable-directives-and-field-middleware). Hooks add no [scalar codecs](#scalar-codecs),
 automatic document cache or subscription support. Existing field-result `@cache`,
 authorization and native mutation transaction ownership remain unchanged; Subscription roots are still rejected.
+
+## Scalar codecs
+
+A scalar codec converts a custom scalar between its GraphQL form and the value your code works with. `parse` runs on
+input, `serialize` runs on output. Use [`Lighthouse::scalar`](https://docs.rs/laravel-lighthouse/latest/laravel_lighthouse/struct.Lighthouse.html#method.scalar)
+when you only need to accept or reject input.
+
+This codec takes and returns amounts such as `"12.50"`, while resolvers and the database see the integer `1250`:
+
+```rust
+use laravel_lighthouse::schema::Value;
+use laravel_lighthouse::{Error, Lighthouse, ScalarCodec};
+use serde_json::json;
+
+fn parse_money(value: &Value) -> Option<u64> {
+    let Value::String(text) = value else { return None };
+    let (units, cents) = text.split_once('.')?;
+    (cents.len() == 2).then(|| format!("{units}{cents}").parse().ok())?
+}
+
+let money = ScalarCodec::new(
+    |value| {
+        parse_money(value)
+            .map(|cents| json!(cents))
+            .ok_or_else(|| Error::client("Expected an amount like 12.50."))
+    },
+    |stored| {
+        let cents = stored.as_u64().ok_or_else(|| Error::internal("The amount is not an integer."))?;
+        Ok(Value::String(format!("{}.{:02}", cents / 100, cents % 100)))
+    },
+);
+
+let lighthouse = Lighthouse::new()
+    .schema_sdl("scalar Money type Product { id: ID! price: Money! } type Query { products: [Product!]! @all }")
+    .scalar_codec("Money", money);
+```
+
+The name is the scalar's name, or the class in `@scalar(class: "...")` with or without its namespace. To share one
+codec between scalars, add `.scalar_alias("Price", "Money")` for each of them. A codec replaces the `scalar` check and
+the built-in date format of its scalar. `Int`, `Float`, `String`, `Boolean` and `ID` cannot have a codec.
+
+**Input.** `parse` runs once for each value of the scalar in a field's arguments, also inside lists and input objects.
+It runs after `@guard` and `@throttle` and before validation, `@can*` and the resolver. Enum values and strings
+arrive as different `Value` variants. `@trim`, `@convertEmptyStringsToNull` and the matching settings run after
+`parse`, so they still change a string that `parse` returns.
+
+**Defaults.** A codec does not change which defaults apply. A default that applies without a codec is parsed like a
+value the client sent. A default that does not apply, such as an omitted input field in an `@update`, stays absent.
+
+**Output.** `serialize` runs for each value of the scalar in the response, whether it comes from a resolver or a
+database column.
+
+**Null.** Neither function is called for `null`.
+
+**Errors.** When `parse` fails, the field's resolver does not run and the field returns the error. When `serialize`
+fails, that value becomes `null` and the error has its path, including the list index. If the value is non-null, the
+nearest nullable parent becomes `null`. Clients see the message of `Error::client` and the messages of
+`Error::validation`. They see `Error::internal` as "Internal server error" unless `LIGHTHOUSE_DEBUG` is on.
+
+Both functions are synchronous and can run for several requests at once, so they must not block. See
+[`ScalarCodec`](https://docs.rs/laravel-lighthouse/latest/laravel_lighthouse/struct.ScalarCodec.html) for the full
+contract.
 
 ## Configuration
 
