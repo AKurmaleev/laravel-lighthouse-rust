@@ -116,10 +116,16 @@ notes. The default blue label excludes 55 (no label) and 66 (green), even
 when the visibility default selects only soft-deleted notes.
 Run `composer test -- --filter 'test_force_delete.*spread'` to compare them.
 
-Rust also supports an implicit key on mutations without `@whereKey`. A default
-on a sibling input field must not replace that key or turn an empty condition
-into a bulk delete. PHP can ignore the unannotated ID in that combination.
-The Rust mutation tests check the stricter behavior separately.
+Without `@whereKey`, a default never selects rows in Rust. It can only narrow the
+rows that the client's own arguments select. Two results differ from PHP, and the
+case names say so:
+
+- `forceDeleteNotesInSelection` and `forceDeleteGreenNotes` without arguments.
+  PHP removes the notes that match the default label. Rust removes none.
+- `forceDeleteGreenNotes(id: 22)`. PHP ignores the unannotated ID and removes the
+  green note 44. Rust treats `id` as the key, and the default label excludes note 22.
+
+Run `composer test -- --filter 'Rust removes none'` to compare them.
 
 When clients omit `ids` on `deleteNotesByTitle` or `restoreNotesByTitle`,
 PHP selects rows by title alone. Rust rejects the mutation and leaves every row
@@ -132,7 +138,7 @@ expected GraphQL error.
 For a mutation, list the ordered response IDs as strings. Use `deleted`
 for all IDs that should be soft-deleted afterwards,
 including previously deleted rows, or `removed` for IDs physically removed by
-`@forceDelete`. Use `rustDeleted`, `rustRemoved` or `rustError` for a known
+`@forceDelete`. Use `rustDeleted`, `rustRemoved`, `rustIds` or `rustError` for a known
 mutation difference and explain it in the case name. Remove the separate
 expectation when Rust matches PHP.
 

@@ -299,7 +299,9 @@ final class MutationCases
      * @return array<string, array{
      *     request: array{query: string, variables: array},
      *     ids: list<string>,
-     *     removed: list<int>
+     *     removed: list<int>,
+     *     rustIds?: list<string>,
+     *     rustRemoved?: list<int>
      * }>
      */
     public static function spreadForceDeletes(): array
@@ -309,6 +311,8 @@ final class MutationCases
         $trashed = ['ids' => ['33'], 'removed' => [33]];
         $both = ['ids' => ['33', '22'], 'removed' => [22, 33]];
         $neither = ['ids' => [], 'removed' => []];
+        // Rust never lets a default select the rows on its own.
+        $rustNone = ['rustIds' => [], 'rustRemoved' => []];
 
         $case = static fn (string $query, array $variables, array $expected): array => [
             'request' => ['query' => $query, 'variables' => $variables],
@@ -486,8 +490,8 @@ final class MutationCases
             ),
 
             '@spread combines the ONLY object default with the blue field default' => $case($selection, [], $trashed),
-            '@spread uses the default label as the only selector' => $case(
-                'mutation { notes: forceDeleteNotesInSelection { id } }', [], $trashed,
+            '@spread with only a default label (PHP removes the match, Rust removes none)' => $case(
+                'mutation { notes: forceDeleteNotesInSelection { id } }', [], [...$trashed, ...$rustNone],
             ),
             '@spread combines the default label with a null equality filter' => $case(
                 'mutation { notes: forceDeleteNotesInSelection(deletedAt: null, options: { trashed: WITH }) { id } }',
@@ -514,13 +518,20 @@ final class MutationCases
             '@spread keeps the blue label for a single ID passed to @in' => $case($idOrFilter, ['ids' => 55], $neither),
             '@spread keeps the same restriction for a one-item ID list' => $case($idOrFilter, ['ids' => [55]], $neither),
             '@spread matches a blue note for a single ID passed to @in' => $case($idOrFilter, ['ids' => 33], $trashed),
-            '@spread keeps a selector set in the object default alongside an optional ID' => $case(
-                'mutation { notes: forceDeleteGreenNotes { id } }', [], ['ids' => ['44'], 'removed' => [44]],
+            '@spread with a selector only in the object default (PHP removes the match, Rust removes none)' => $case(
+                'mutation { notes: forceDeleteGreenNotes { id } }',
+                [],
+                ['ids' => ['44'], 'removed' => [44], ...$rustNone],
             ),
-            '@spread restores the object selector for an omitted variable alongside an optional ID' => $case(
+            '@spread with an omitted variable and a default selector (PHP removes the match, Rust removes none)' => $case(
                 'mutation ($o: NoteLabelVisibility) { notes: forceDeleteGreenNotes(options: $o) { id } }',
                 [],
-                ['ids' => ['44'], 'removed' => [44]],
+                ['ids' => ['44'], 'removed' => [44], ...$rustNone],
+            ),
+            '@spread with a default selector and an unannotated ID (PHP ignores the ID, Rust removes none)' => $case(
+                'mutation { notes: forceDeleteGreenNotes(id: 22) { id } }',
+                [],
+                ['ids' => ['44'], 'removed' => [44], ...$rustNone],
             ),
 
             'Nested @spread narrows @in with both the label and tag defaults' => $case(
