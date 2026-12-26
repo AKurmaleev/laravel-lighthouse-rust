@@ -1048,8 +1048,8 @@ fn injection_values_reject_reserved_and_invalid_roots_without_exposing_contents(
             values.insert("client".to_owned(), json!({ "id": "valid-other-root" }));
             values.insert(root.to_owned(), value);
             let error = InjectionValues::try_new(values).expect_err("invalid roots must reject the whole projection");
-            assert_eq!(error.to_graphql(false).message, "Internal server error");
-            let diagnostic = format!("{error:?} {:?}", error.to_graphql(true));
+            assert!(matches!(error, laravel_lighthouse::Error::Internal(_)));
+            let diagnostic = format!("{error:?} {error}");
             assert!(!diagnostic.contains("private_value_marker"));
             assert!(!diagnostic.contains("private_payload_marker"));
             if !root.is_empty() {
@@ -1080,8 +1080,8 @@ fn injection_values_attach_only_once_even_when_empty_or_cloned() {
             .clone()
             .with_injection_values(second)
             .expect_err("attachment must not replace or merge");
-        assert_eq!(error.to_graphql(false).message, "Internal server error");
-        let diagnostic = format!("{error:?} {:?}", error.to_graphql(true));
+        assert!(matches!(error, laravel_lighthouse::Error::Internal(_)));
+        let diagnostic = format!("{error:?} {error}");
         assert!(!diagnostic.contains("private_first_marker"));
         assert!(!diagnostic.contains("private_second_marker"));
     }
@@ -1419,7 +1419,7 @@ async fn where_key_keeps_each_constraint_on_the_model_key() {
 
 #[tokio::test]
 async fn where_key_uses_defaults_from_the_selected_operation() {
-    use async_graphql::{Request, Variables};
+    use laravel_lighthouse::{Request, Variables};
 
     let graphql = GraphQL::build(Lighthouse::new().schema_sdl(
         r#"
@@ -1453,14 +1453,12 @@ async fn where_key_uses_defaults_from_the_selected_operation() {
         ("Second", json!({"k":["3"]}), json!([{"id":"3"}])),
     ];
 
-    // The pre-parsed document takes precedence over the request text.
     let check = |(name, vars, expected): (&'static str, Value, Value)| {
         let graphql = &graphql;
         async move {
-            let mut req = Request::new("query { rows { id } }")
+            let req = Request::new(doc)
                 .operation_name(name)
                 .variables(Variables::from_json(vars));
-            req.set_parsed_query(async_graphql::parser::parse_query(doc).unwrap());
             let result = graphql.execute_json(req, Context::new(source())).await;
             assert_eq!(
                 result,
@@ -1972,15 +1970,15 @@ async fn where_conditions_validates_handlers_after_ast_changes() {
     for (source_handler, final_handler, expected_error) in [
         (
             "\"ValueTwice\"",
-            async_graphql::Value::from("Missing"),
+            laravel_lighthouse::schema::Value::from("Missing"),
             Some("no builder method [Missing]"),
         ),
         (
             "\"ValueTwice\"",
-            async_graphql::Value::Null,
+            laravel_lighthouse::schema::Value::Null,
             Some("must be a non-empty string"),
         ),
-        ("null", async_graphql::Value::from("ValueTwice"), None),
+        ("null", laravel_lighthouse::schema::Value::from("ValueTwice"), None),
     ] {
         let result = GraphQL::build(
             where_conditions_with_handler(source_handler).manipulate_ast(move |event| {
@@ -2965,7 +2963,7 @@ fn registered_where_operators_reject_final_ast_remapping() {
             s5a_with_operators(s5a_registered_operator_schema(), move |values| {
                 let value = values.iter_mut().find(|value| value.name == "DOUBLE_EQ").unwrap();
                 value.directives.push(
-                    Directive::new("enum").arg("value", async_graphql::Value::from_json(target.clone()).unwrap()),
+                    Directive::new("enum").arg("value", laravel_lighthouse::schema::Value::from_json(target.clone())),
                 );
             }),
             &["DOUBLE_EQ", "must map to itself"],
@@ -3351,7 +3349,7 @@ async fn argument_builder_runs_after_builder_methods_and_before_where_conditions
 
 #[tokio::test]
 async fn single_values_are_one_item_lists_for_every_list_argument() {
-    use async_graphql::{Request, Variables};
+    use laravel_lighthouse::{Request, Variables};
 
     let graphql = GraphQL::build(
         Lighthouse::new()

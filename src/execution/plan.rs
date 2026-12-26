@@ -1,10 +1,9 @@
 //! Planning each field once, when the schema is built: which resolver runs, against which model, guarded how.
 
-use async_graphql::Value;
+use crate::schema::Value;
 use serde_json::Value as Json;
 
 use super::args::{has_builder_args, like_condition, parse_rules, where_condition, where_null_condition};
-use super::value::to_json;
 use crate::error::SchemaError;
 use crate::naming::{plural, singular, snake, table_for};
 use crate::query::{Aggregate, Condition, HasPivot, Order, QuerySpec};
@@ -574,7 +573,7 @@ fn check_args(
             && let Some(handler) = super::args::where_handler(directive.args.get("handler"))
         {
             let name = match handler {
-                async_graphql::Value::String(name) if !name.is_empty() => name,
+                crate::schema::Value::String(name) if !name.is_empty() => name,
                 _ => {
                     return Err(SchemaError::definition(format!(
                         "{place}({}:): @whereConditions(handler:) must be a non-empty string.",
@@ -936,7 +935,12 @@ pub(crate) fn plan_field(
                         format!("@{} on a field needs a `key`.", directive.name),
                     ));
                 };
-                let value = directive.args.get("value").cloned().map(to_json).unwrap_or(Json::Null);
+                let value = directive
+                    .args
+                    .get("value")
+                    .cloned()
+                    .map(crate::schema::Value::into_json)
+                    .unwrap_or(Json::Null);
                 let condition = match directive.name.as_str() {
                     "eq" => Some(Condition::eq(column, value)),
                     "like" => like_condition(column.to_owned(), directive.string("template"), &value),
@@ -1021,7 +1025,11 @@ pub(crate) fn plan_field(
         .filter_map(|directive| {
             Some((
                 directive.string("method")?.to_owned(),
-                directive.args.get("value").cloned().map_or(Json::Null, to_json),
+                directive
+                    .args
+                    .get("value")
+                    .cloned()
+                    .map_or(Json::Null, crate::schema::Value::into_json),
             ))
         })
         .collect();
