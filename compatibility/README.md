@@ -190,9 +190,6 @@ Nested writes:
   index in PHP. With a pivot value on only one of two connected rows, PHP fails.
 - A nested `update` of an unattached `belongsToMany` row edits it in both. PHP
   also attaches it.
-- A nested `hasOne` `create` adds a second row in Rust when one exists. PHP
-  refuses. A nested `hasOne` or `morphOne` `upsert` without an ID adds a second
-  row in Rust. PHP updates the existing one.
 - Rust limits `disconnect` and `delete` to the parent's own rows and refuses an
   `upsert` of another parent's row. PHP applies all of them to any row.
 - A nested `update` of another parent's row edits it in both. PHP also moves it

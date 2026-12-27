@@ -678,6 +678,10 @@ each input row must supply a non-null value for every configured column. On a ne
 If a relation would change a supplied identifying value, the mutation returns an error.
 If those columns match no row, the Laravel integration tries the supplied primary key before inserting.
 
+As in Lighthouse, a `hasOne` or `morphOne` input keeps the parent to one related row: `create` returns an error
+when the row exists, and `upsert` updates it, returning an error for a different `id`. The `@create` and `@upsert`
+directives on an input field do not check this.
+
 A nested upsert below `@hasOne`, `@hasMany`, `@morphOne` or `@morphMany` only matches the parent's own rows.
 In the example below, a user can update the body of one of their posts by its title without its ID. A post
 with the same title that belongs to another user is not changed; the user gets a new post instead. An `id`

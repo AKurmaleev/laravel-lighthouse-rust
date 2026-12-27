@@ -247,6 +247,12 @@ enum Write<'a> {
     Create,
     Update,
     Upsert(&'a [String]),
+    /// The upsert of a `hasOne` or `morphOne` input whose parent, a model of this name, already has this related
+    /// row.
+    UpsertRelated {
+        current: &'a Row,
+        parent: &'a str,
+    },
 }
 
 fn one(outputs: Vec<MutationOutput>) -> Option<Row> {
@@ -305,6 +311,22 @@ async fn write(
         },
         Write::Upsert(identifying) if link.is_empty() => upsert_mutation(&model, identifying, attributes),
         Write::Upsert(identifying) => parent_upsert(context, &model, identifying, attributes, link).await?,
+        Write::UpsertRelated { current, parent } => {
+            let current_id = current.get(&model.key).cloned().unwrap_or(Json::Null);
+            if let Some(id) = attributes.get(&model.key).filter(|id| !id.is_null())
+                && !same_value(id, &current_id)
+            {
+                let related = &model.name;
+                return Err(Error::client(format!(
+                    "Cannot upsert a related model: the {related} of this {parent} has a different ID than {}. To modify \
+                     the {related}, omit the ID or use its own. To replace it, delete it in a separate mutation first, \
+                     then create the new one.",
+                    id.as_str().map_or_else(|| id.to_string(), str::to_owned)
+                )));
+            }
+            attributes.insert(model.key.clone(), current_id);
+            parent_upsert(context, &model, &[], attributes, link).await?
+        }
         Write::Update => {
             let id = attributes
                 .remove(&model.key)
@@ -336,6 +358,25 @@ async fn write(
 async fn find(context: &Context, table: &str, key: &str, id: &Json) -> Result<Option<Row>> {
     let mut spec = QuerySpec::table(table);
     spec.filter(Condition::eq(key, id.clone()));
+    spec.limit(1);
+    Ok(context.source().select(spec).await?.into_iter().next())
+}
+
+/// Whether two column values hold the same key, such as `1` and `"1"`.
+fn same_value(a: &Json, b: &Json) -> bool {
+    a == b || matches!((KeyValue::from_json(a), KeyValue::from_json(b)), (Some(a), Some(b)) if a == b)
+}
+
+/// The related row a `hasOne` or `morphOne` parent has, without soft-deleted rows.
+async fn current_related(context: &Context, table: &str, link: &Row) -> Result<Option<Row>> {
+    // A parent without its key has no related row. Comparing with `null` would match unrelated rows.
+    if link.values().any(Json::is_null) {
+        return Ok(None);
+    }
+    let mut spec = QuerySpec::table(table);
+    for (column, value) in link {
+        spec.filter(Condition::eq(column.clone(), value.clone()));
+    }
     spec.limit(1);
     Ok(context.source().select(spec).await?.into_iter().next())
 }
@@ -376,15 +417,9 @@ async fn parent_upsert(
         let mut columns = Row::new();
         columns.insert(model.key.clone(), id.clone());
         if let Some(row) = first_where(context, &model.table, &columns).await?
-            && !link.iter().all(|(column, value)| {
-                row.get(column).is_some_and(|current| {
-                    current == value
-                        || matches!(
-                            (KeyValue::from_json(current), KeyValue::from_json(value)),
-                            (Some(a), Some(b)) if a == b
-                        )
-                })
-            })
+            && !link
+                .iter()
+                .all(|(column, value)| row.get(column).is_some_and(|current| same_value(current, value)))
         {
             return Err(Error::client(format!(
                 "The {} {} belongs to another parent and cannot be upserted through this relation.",
@@ -410,8 +445,7 @@ pub(crate) async fn apply_before(
     let set_link = |attributes: &mut Row, column: &str, value: Json| -> Result<()> {
         if identifying.iter().any(|key| key == column)
             && let Some(input) = attributes.get(column)
-            && input != &value
-            && !matches!((KeyValue::from_json(input), KeyValue::from_json(&value)), (Some(a), Some(b)) if a == b)
+            && !same_value(input, &value)
         {
             return Err(Error::client(format!(
                 "The relation conflicts with upsert identifying column {column}."
@@ -579,14 +613,34 @@ pub(crate) async fn apply_after(
                     link.insert(column.clone(), Json::String(value.clone()));
                 }
 
+                // Lighthouse keeps an implicit `hasOne` or `morphOne` input to one related row. The `@create` and
+                // `@upsert` arg resolvers do not.
+                let single = !op.explicit && matches!(relation.kind, RelationKind::HasOne | RelationKind::MorphOne);
+
                 for (operation, value) in ordered(&op.ops, HAS_ORDER) {
                     let defs = op_fields(shared, &op, operation);
                     match operation.as_str() {
                         "create" | "upsert" => {
-                            let mode = if operation == "create" {
-                                Write::Create
+                            let current = if single && !value.is_null() {
+                                current_related(context, &related.table, &link).await?
                             } else {
-                                Write::Upsert(&op.identifying_columns)
+                                None
+                            };
+                            let parent_model = model_for_type(&shared.document, &shared.lighthouse, type_name);
+                            let mode = match (operation.as_str(), &current) {
+                                ("create", None) => Write::Create,
+                                ("create", Some(_)) => {
+                                    return Err(Error::client(format!(
+                                        "Cannot create a related model: a {} already exists for this {}. Use upsert \
+                                         to modify the existing model.",
+                                        related.name, parent_model.name
+                                    )));
+                                }
+                                (_, Some(current)) => Write::UpsertRelated {
+                                    current,
+                                    parent: &parent_model.name,
+                                },
+                                (_, None) => Write::Upsert(&op.identifying_columns),
                             };
                             for item in items(value) {
                                 write(shared, context, &relation.related_type, &defs, item, mode, &link).await?;

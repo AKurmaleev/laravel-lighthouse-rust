@@ -1205,7 +1205,7 @@ final class NestedWriteCases
                     'add' => ['profiles' => [[21, 3, 'm']]],
                 ],
             ],
-            'Nested hasOne create when a related row already exists (PHP refuses, Rust adds a second row)' => [
+            'Nested hasOne create when a related row already exists' => [
                 'request' => [
                     'query' => 'mutation { updateWriter(input: {id: 1, profile: {create: {motto: "m"}}}) { id name bio articles { id title } profile { id motto } avatar { id url } } }',
                     'variables' => [],
@@ -1218,19 +1218,6 @@ final class NestedWriteCases
                             'path' => ['updateWriter'],
                         ],
                     ],
-                ],
-                'rust' => [
-                    'data' => [
-                        'updateWriter' => [
-                            'id' => '1',
-                            'name' => 'Ada',
-                            'bio' => 'Analyst',
-                            'articles' => [['id' => '100', 'title' => 'Engines'], ['id' => '101', 'title' => 'Notes']],
-                            'profile' => ['id' => '10', 'motto' => 'Count on it'],
-                            'avatar' => ['id' => '900', 'url' => 'ada.png'],
-                        ],
-                    ],
-                    'add' => ['profiles' => [[21, 1, 'm']]],
                 ],
             ],
             'Nested hasOne update edits the related row' => [
@@ -1306,7 +1293,7 @@ final class NestedWriteCases
                     'add' => ['profiles' => [[21, 3, 'u']]],
                 ],
             ],
-            'Nested hasOne upsert without an ID updates the related row (Rust adds a second row)' => [
+            'Nested hasOne upsert without an ID updates the related row' => [
                 'request' => [
                     'query' => 'mutation { updateWriter(input: {id: 1, profile: {upsert: {motto: "u"}}}) { id name bio articles { id title } profile { id motto } avatar { id url } } }',
                     'variables' => [],
@@ -1325,21 +1312,8 @@ final class NestedWriteCases
                     'add' => ['profiles' => [[10, 1, 'u']]],
                     'drop' => ['profiles' => [[10, 1, 'Count on it']]],
                 ],
-                'rust' => [
-                    'data' => [
-                        'updateWriter' => [
-                            'id' => '1',
-                            'name' => 'Ada',
-                            'bio' => 'Analyst',
-                            'articles' => [['id' => '100', 'title' => 'Engines'], ['id' => '101', 'title' => 'Notes']],
-                            'profile' => ['id' => '10', 'motto' => 'Count on it'],
-                            'avatar' => ['id' => '900', 'url' => 'ada.png'],
-                        ],
-                    ],
-                    'add' => ['profiles' => [[21, 1, 'u']]],
-                ],
             ],
-            'Nested hasOne upsert with another parent\'s ID fails without writing (error wording differs)' => [
+            'Nested hasOne upsert with another parent\'s ID fails without writing' => [
                 'request' => [
                     'query' => 'mutation { updateWriter(input: {id: 1, profile: {upsert: {id: 20, motto: "u"}}}) { id name bio articles { id title } profile { id motto } avatar { id url } } }',
                     'variables' => [],
@@ -1349,15 +1323,6 @@ final class NestedWriteCases
                     'errors' => [
                         [
                             'message' => 'Cannot upsert a related model: the Profile of this Writer has a different ID than 20. To modify the Profile, omit the ID or use its own. To replace it, delete it in a separate mutation first, then create the new one.',
-                            'path' => ['updateWriter'],
-                        ],
-                    ],
-                ],
-                'rust' => [
-                    'data' => ['updateWriter' => null],
-                    'errors' => [
-                        [
-                            'message' => 'The Profile 20 belongs to another parent and cannot be upserted through this relation.',
                             'path' => ['updateWriter'],
                         ],
                     ],
@@ -1432,7 +1397,7 @@ final class NestedWriteCases
                     'add' => ['images' => [[903, 'b.png', 2, 'writer']]],
                 ],
             ],
-            'Nested morphOne upsert without an ID updates the related row (Rust adds a second row)' => [
+            'Nested morphOne upsert without an ID updates the related row' => [
                 'request' => [
                     'query' => 'mutation { updateWriter(input: {id: 1, avatar: {upsert: {url: "new.png"}}}) { id name bio articles { id title } profile { id motto } avatar { id url } } }',
                     'variables' => [],
@@ -1450,19 +1415,6 @@ final class NestedWriteCases
                     ],
                     'add' => ['images' => [[900, 'new.png', 1, 'writer']]],
                     'drop' => ['images' => [[900, 'ada.png', 1, 'writer']]],
-                ],
-                'rust' => [
-                    'data' => [
-                        'updateWriter' => [
-                            'id' => '1',
-                            'name' => 'Ada',
-                            'bio' => 'Analyst',
-                            'articles' => [['id' => '100', 'title' => 'Engines'], ['id' => '101', 'title' => 'Notes']],
-                            'profile' => ['id' => '10', 'motto' => 'Count on it'],
-                            'avatar' => ['id' => '900', 'url' => 'ada.png'],
-                        ],
-                    ],
-                    'add' => ['images' => [[903, 'new.png', 1, 'writer']]],
                 ],
             ],
             'Nested morphOne delete removes the related row' => [

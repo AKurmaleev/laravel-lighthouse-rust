@@ -229,3 +229,89 @@ async fn sync_operations_write_pivot_values_to_attached_rows() {
         .await;
     app.assert_database_count("role_user", 2).await;
 }
+
+const ONE_TO_ONE: &str = r#"
+type Query { users: [User!]! @all }
+type Mutation { editUser(input: UserEdit! @spread): User! @update }
+type User {
+    id: ID!
+    draft: Post @hasOne
+    avatar: Image @morphOne(morphName: "imageable")
+}
+type Post { id: ID!, title: String! }
+type Image { id: ID!, url: String! }
+input UserEdit { id: ID!, draft: DraftInput, avatar: AvatarInput }
+input DraftInput { create: DraftValues, upsert: DraftUpsert }
+input DraftValues { title: String! }
+input DraftUpsert { id: ID, title: String! }
+input AvatarInput { create: AvatarValues, upsert: AvatarValues }
+input AvatarValues { url: String! }
+"#;
+
+async fn one_to_one() -> Application {
+    let schema = Lighthouse::new().schema_sdl(ONE_TO_ONE);
+    common::app_from(common::configure_with(LighthouseServiceProvider::new(schema))).await
+}
+
+#[laravel::test]
+async fn a_one_to_one_create_refuses_a_second_related_row() {
+    let app = one_to_one().await;
+
+    app.graphql(r#"mutation { editUser(input: { id: 1, draft: { create: { title: "Second" } } }) { id } }"#)
+        .await
+        .assert_graphql_error_message(
+            "Cannot create a related model: a Post already exists for this User. Use upsert to modify the existing model.",
+        );
+    app.assert_database_count("posts", 4).await;
+
+    // The seeded image belongs to the post with the same key, so the user has none yet.
+    let create = r#"mutation { editUser(input: { id: 1, avatar: { create: { url: "me.png" } } }) { avatar { url } } }"#;
+    app.graphql(create)
+        .await
+        .assert_graphql_ok()
+        .assert_json_path("data.editUser.avatar.url", "me.png");
+    app.graphql(create).await.assert_graphql_error_message(
+        "Cannot create a related model: a Image already exists for this User. Use upsert to modify the existing model.",
+    );
+    app.assert_database_count("images", 2).await;
+}
+
+#[laravel::test]
+async fn a_one_to_one_upsert_without_an_id_updates_the_related_row() {
+    let app = one_to_one().await;
+
+    for url in ["first.png", "second.png"] {
+        app.graphql(&format!(
+            r#"mutation {{ editUser(input: {{ id: 2, avatar: {{ upsert: {{ url: "{url}" }} }} }}) {{ id }} }}"#
+        ))
+        .await
+        .assert_graphql_ok();
+    }
+    app.assert_database_count("images", 2).await;
+    app.assert_database_has(
+        "images",
+        json!({ "imageable_id": 2, "imageable_type": "user", "url": "second.png" }),
+    )
+    .await;
+}
+
+#[laravel::test]
+async fn a_one_to_one_upsert_refuses_the_id_of_another_row() {
+    let app = one_to_one().await;
+
+    app.graphql(r#"mutation { editUser(input: { id: 1, draft: { upsert: { id: 3, title: "Taken" } } }) { id } }"#)
+        .await
+        .assert_graphql_error_message(
+            "Cannot upsert a related model: the Post of this User has a different ID than 3. To modify the Post, omit \
+             the ID or use its own. To replace it, delete it in a separate mutation first, then create the new one.",
+        );
+    // A parent without a related row cannot take over another parent's row either.
+    app.graphql(r#"mutation { editUser(input: { id: 3, draft: { upsert: { id: 3, title: "Taken" } } }) { id } }"#)
+        .await
+        .assert_graphql_error_message(
+            "The Post 3 belongs to another parent and cannot be upserted through this relation.",
+        );
+    app.assert_database_has("posts", json!({ "id": 3, "user_id": 2, "title": "GraphQL 101" }))
+        .await;
+    app.assert_database_count("posts", 4).await;
+}
