@@ -211,6 +211,24 @@ pub(crate) enum Resolver {
     Node,
 }
 
+impl Resolver {
+    /// Whether the arguments are written or handed to a registered function, instead of filtering a model.
+    pub(crate) fn passes_args(&self) -> bool {
+        matches!(
+            self,
+            Self::Method(_)
+                | Self::Custom(_)
+                | Self::CustomPaginate(..)
+                | Self::Create
+                | Self::CreateMany
+                | Self::Update
+                | Self::UpdateMany
+                | Self::Upsert(_)
+                | Self::UpsertMany(_)
+        )
+    }
+}
+
 /// `@cache` settings of a field.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CacheSpec {
@@ -1222,6 +1240,7 @@ pub(crate) fn plan_field(
     );
     let has_where_key = where_key && (model_read || deletes);
     let tracks_missing_variables = has_where_key
+        || (resolver.passes_args() && !field.args.is_empty())
         || (model_read && field.args.iter().any(super::args::tracks_omission))
         // Only the arguments that the client sent may select rows to modify.
         || deletes;

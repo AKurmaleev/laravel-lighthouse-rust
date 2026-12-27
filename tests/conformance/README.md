@@ -55,16 +55,12 @@ A reason that starts with `crate:` comes from code outside the engine. A new eng
 | 3.9 | `{ args(color: "RED") }` | request error | accepted |
 | 3.10 | `{ args(point: {x: 1}) }` where `y` defaults to 5, also as a variable | `y` is 5 | `y` is absent |
 | 3.10 | `{ args(point: 1) }` | request error | the resolver receives `1` |
-| 3.10 | `query($v: Int) { args(point: {x: 1, y: $v}) }` without `v` | `y` is 5 | `y` is null |
-| 3.10 | `query($v: Color) { args(point: {x: 1, y: 2, color: $v}) }` without `v` | no `color` | `color` is null |
 | 5.8.5 | `query($v: Int) { required(n: $v) one }` with `{"v": 1}` | request error | accepted |
 | 6.1.2 | `query($v: Int!) { required(n: $v) one }` without `v` | request error | `one` runs, `required` is left out of `data` |
 | 6.1.2 | `query($v: Int!, $s: Boolean!) { one required(n: $v) @skip(if: $s) }` with `{"s": true}` | request error | no error |
 | 6.3.1 | `mutation { touch { a } save touch { slow } }` | `slow` runs before `save` | `slow` runs after `save` |
 | 6.3.2 | `{ pet { ... on Pet { ... on Cat { lives } } } }` | `lives` is 9 | `pet` is null |
 | 6.3.2 | `{ animal { ... on Pet { ... on Dog { barks } } } }` | `barks` is true | `animal` is null |
-| 6.4.1 | `query($v: Int) { args(int: $v) }` without `v` | no `int` argument | `int` is null |
-| 6.4.1 | `query($v: Int) { defaulted(n: $v) }` without `v`, where `n` defaults to 7 | `n` is 7 | `n` is null |
 | 6.4.1 | `query($v: Int = 3) { required(n: $v) one }` with `{"v": null}` | field error on `required` | the request is rejected |
 | 6.4.3 | `{ boxGrid { a } boxGrid { b } }`, a list of lists | items have `a` and `b` | items have `a` |
 | 6.4.3 | `{ boxesWithNull { a } }`, a `[Box]` with a null item | the item is null | the item is `{"a": null}` |

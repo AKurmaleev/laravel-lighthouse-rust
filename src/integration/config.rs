@@ -44,7 +44,7 @@ pub struct LighthouseConfig {
     /// Trim every string argument.
     #[env("LIGHTHOUSE_TRIM_STRINGS", default = true)]
     pub trim_strings: bool,
-    /// Turn empty string arguments into `null`.
+    /// Turn empty strings into `null` where the type is a nullable `String`.
     #[env("LIGHTHOUSE_CONVERT_EMPTY_STRINGS_TO_NULL", default = true)]
     pub convert_empty_strings_to_null: bool,
     /// Batch relation queries (the N+1 dataloader).

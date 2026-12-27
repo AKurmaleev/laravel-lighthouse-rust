@@ -32,7 +32,8 @@ pub struct Settings {
     pub debug: bool,
     /// Trim every string argument, like Lighthouse's default `TrimDirective` field middleware.
     pub trim_strings: bool,
-    /// Turn empty string arguments into `null`, like Lighthouse's default `ConvertEmptyStringsToNull` middleware.
+    /// Turn empty strings into `null` where the type is a nullable `String`, like Lighthouse's default
+    /// `ConvertEmptyStringsToNull` middleware. Input objects inside lists keep their empty strings.
     pub convert_empty_strings_to_null: bool,
     /// Batch relation queries per request (the N+1 dataloader).
     pub batchload_relations: bool,

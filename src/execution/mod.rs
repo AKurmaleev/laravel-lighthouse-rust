@@ -13,6 +13,7 @@ mod loader;
 mod merging;
 mod nested;
 mod nulls;
+mod omitted;
 mod plan;
 mod repeats;
 mod resolve;
@@ -89,7 +90,13 @@ fn row_from_args(args: &crate::engine::dynamic::ObjectAccessor<'_>) -> Row {
 }
 
 // async-graphql resolves omitted nullable variables to null, suppressing argument defaults.
-fn omit_undefined(ctx: &crate::engine::Context<'_>, args: &mut Row, plan: &FieldPlan, document: &Document) {
+// Returns the fields inside @spread arguments whose defaults still have to be merged.
+fn omit_undefined<'a>(
+    ctx: &crate::engine::Context<'_>,
+    args: &mut Row,
+    plan: &'a FieldPlan,
+    shared: &'a Shared,
+) -> Vec<omitted::SpreadField<'a>> {
     use std::collections::HashSet;
 
     use crate::engine::Name;
@@ -141,9 +148,6 @@ fn omit_undefined(ctx: &crate::engine::Context<'_>, args: &mut Row, plan: &Field
         }
         let Some(value) = row.get_mut(&def.name) else { return };
         let spread = def.has_directive("spread");
-        // An empty object enables field defaults without copying unrelated
-        // argument values into a custom resolver.
-        let empty_default = matches!(&def.default, Some(crate::schema::Value::Object(row)) if row.is_empty());
         if spread
             && let Value::Object(input) = literal
             && let Json::Object(values) = value
@@ -161,7 +165,7 @@ fn omit_undefined(ctx: &crate::engine::Context<'_>, args: &mut Row, plan: &Field
                     }
                 }
             }
-        } else if (!spread || direct_model_read || empty_default) && !supplied(Some(literal), value, missing) {
+        } else if (!spread || direct_model_read) && !supplied(Some(literal), value, missing) {
             if let Some(default) = &def.default
                 && can_restore
             {
@@ -198,6 +202,7 @@ fn omit_undefined(ctx: &crate::engine::Context<'_>, args: &mut Row, plan: &Field
         });
     }
 
+    let document = &shared.document;
     let missing = ctx.data_opt::<analysis::MissingVariables>();
     // Only the raw field still identifies which nulls came from omitted variables.
     let argument = |name: &str| ctx.item.node.get_argument(name).map(|arg| &arg.node);
@@ -207,7 +212,7 @@ fn omit_undefined(ctx: &crate::engine::Context<'_>, args: &mut Row, plan: &Field
         let none = HashSet::new();
         let missing = missing.map_or(&none, |missing| &missing.0);
         keep_sent(document, &plan.field.args, args, &argument, missing);
-        return;
+        return Vec::new();
     }
     if matches!(plan.resolver, Resolver::ForceDelete) {
         // Restore omitted arguments through filter coercion. Even an object
@@ -227,9 +232,12 @@ fn omit_undefined(ctx: &crate::engine::Context<'_>, args: &mut Row, plan: &Field
         }
     }
 
-    let Some(missing) = missing else { return };
+    let Some(missing) = missing else { return Vec::new() };
+    if plan.resolver.passes_args() {
+        return omitted::apply(shared, plan, args, &argument, &missing.0);
+    }
 
-    let model_read = !plan.is_mutation() && !matches!(plan.resolver, plan::Resolver::Custom(_));
+    let model_read = !plan.is_mutation();
     if plan.has_where_key {
         // Key filters apply defaults recursively in coerce_filters.
         args.retain(|name, value| supplied(argument(name), value, &missing.0));
@@ -244,7 +252,7 @@ fn omit_undefined(ctx: &crate::engine::Context<'_>, args: &mut Row, plan: &Field
                 args.insert(def.name.clone(), default.to_json());
             }
         }
-        return;
+        return Vec::new();
     }
 
     for def in &plan.field.args {
@@ -253,6 +261,7 @@ fn omit_undefined(ctx: &crate::engine::Context<'_>, args: &mut Row, plan: &Field
             restore_filter(document, def, raw, args, &missing.0, model_read);
         }
     }
+    Vec::new()
 }
 
 /// The arguments the client did not send: left out of the query, or given an omitted variable. Their values are
@@ -325,9 +334,11 @@ fn object_field(shared: &Arc<Shared>, plan: FieldPlan) -> Field {
                 let loader = ctx.data::<DataLoader<BatchLoader>>().ok();
                 let root = row_from_parent(ctx.parent_value);
                 let mut args = row_from_args(&ctx.args);
-                if plan.tracks_missing_variables || plan.coerce_spread {
-                    omit_undefined(ctx.ctx, &mut args, &plan, &shared.document);
-                }
+                let unsent_fields = if plan.tracks_missing_variables || plan.coerce_spread {
+                    omit_undefined(ctx.ctx, &mut args, &plan, &shared)
+                } else {
+                    Vec::new()
+                };
                 let sent = has_codec_args.then(|| {
                     crate::engine::schema_value(crate::engine::Value::Object(ctx.args.as_index_map().clone()))
                 });
@@ -338,6 +349,7 @@ fn object_field(shared: &Arc<Shared>, plan: FieldPlan) -> Field {
                     args,
                     sent,
                     unsent: unsent_args(ctx.ctx, &plan),
+                    unsent_fields,
                 };
                 run(&shared, &plan, call).await
             });

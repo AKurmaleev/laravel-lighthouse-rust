@@ -119,9 +119,9 @@ async fn provider_singles_and_three_item_batch_keep_exact_safe_errors_and_clean_
         .post("/graphql")
         .json(json!({"query":"query($v:Encoded){value(input:$v)}"}))
         .await;
-    assert_eq!(omitted.json(), json!({"data":{"value":null}}));
-    assert_eq!(parses.load(Ordering::SeqCst), 4);
-    assert_eq!(serializes.load(Ordering::SeqCst), 4);
+    assert_eq!(omitted.json(), json!({"data":{"value":"out:7"}}));
+    assert_eq!(parses.load(Ordering::SeqCst), 5);
+    assert_eq!(serializes.load(Ordering::SeqCst), 5);
     let response = app
         .post("/graphql")
         .json(json!([
@@ -153,13 +153,13 @@ async fn provider_singles_and_three_item_batch_keep_exact_safe_errors_and_clean_
     assert!(body[1]["errors"][0].get("extensions").is_none());
     assert!(!body.to_string().contains("private_scalar_domain_marker"));
     assert_eq!(body[2], json!({"data":{"value":"out:7"}}));
-    assert_eq!(parses.load(Ordering::SeqCst), 6);
-    assert_eq!(serializes.load(Ordering::SeqCst), 8);
+    assert_eq!(parses.load(Ordering::SeqCst), 7);
+    assert_eq!(serializes.load(Ordering::SeqCst), 9);
     let response = app.post("/graphql").json(json!({"query":"{ value }"})).await;
     response.assert_ok();
     let body = response.json();
     assert_eq!(body["data"], json!({"value":"out:7"}));
     assert!(body.get("errors").is_none(), "{body}");
-    assert_eq!(parses.load(Ordering::SeqCst), 7);
-    assert_eq!(serializes.load(Ordering::SeqCst), 9);
+    assert_eq!(parses.load(Ordering::SeqCst), 8);
+    assert_eq!(serializes.load(Ordering::SeqCst), 10);
 }

@@ -137,10 +137,8 @@ async fn absent_null_and_default_values_differ() {
         ),
         sent("null", "Int", "int: $v", json!({ "v": null }), json!({ "int": null })),
         // 6.4.1: an absent variable leaves the argument out, so the argument's own default applies.
-        sent("absent", "Int", "int: $v", json!({}), json!({}))
-            .known_failure("an absent variable reaches the resolver as null"),
-        defaulted("absent uses the argument default", "Int", json!({}), json!({ "n": 7 }))
-            .known_failure("an absent variable reaches the resolver as null"),
+        sent("absent", "Int", "int: $v", json!({}), json!({})),
+        defaulted("absent uses the argument default", "Int", json!({}), json!({ "n": 7 })),
         defaulted(
             "null keeps the argument default out",
             "Int",
@@ -195,16 +193,14 @@ async fn variables_inside_lists_and_objects() {
             "point: {x: 1, y: $v}",
             json!({}),
             json!({ "point": { "x": 1, "y": 5 } }),
-        )
-        .known_failure("an absent variable reaches the resolver as null"),
+        ),
         sent(
             "absent in an input field without a default",
             "Color",
             "point: {x: 1, y: 2, color: $v}",
             json!({}),
             json!({ "point": { "x": 1, "y": 2 } }),
-        )
-        .known_failure("an absent variable reaches the resolver as null"),
+        ),
         sent(
             "null in an input field",
             "Int",

@@ -26,7 +26,7 @@ pub(crate) struct NestedOp {
     identifying_columns: Vec<String>,
 }
 
-const ARG_RESOLVERS: [&str; 4] = ["create", "update", "upsert", "delete"];
+pub(super) const ARG_RESOLVERS: [&str; 4] = ["create", "update", "upsert", "delete"];
 
 /// The order in which the operations of one relation input run, whatever order the client wrote them in. It is
 /// the order of Lighthouse's nested arg resolvers.

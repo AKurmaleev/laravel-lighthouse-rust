@@ -416,19 +416,14 @@ async fn explicit_lists_nulls_and_omission_are_preserved() {
             }
             let omitted = harness.observe(Request::new("{ out: inspect sibling }")).await;
             assert_success(&omitted, &json!({}), &[], "omitted argument");
-            for variables in [json!({}), json!({"v": null})] {
+            for (variables, expected) in [(json!({}), json!({})), (json!({"v": null}), json!({"input": null}))] {
                 let observed = harness
                     .observe(
                         Request::new("query($v: Envelope) { out: inspect(input: $v) sibling }")
                             .variables(Variables::from_json(variables)),
                     )
                     .await;
-                assert_success(
-                    &observed,
-                    &json!({"input": null}),
-                    &[],
-                    "missing or explicit-null variable",
-                );
+                assert_success(&observed, &expected, &[], "missing or explicit-null variable");
             }
         }
     }
