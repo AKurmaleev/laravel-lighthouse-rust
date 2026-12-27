@@ -1,6 +1,7 @@
 //! Per-parent pagination. The builder applies the model predicates and binds the values.
 
 mod mysql;
+mod postgres;
 mod via;
 
 use ::laravel::Result;
@@ -284,8 +285,13 @@ pub(super) async fn select(
                 result => result.map_err(internal),
             };
         }
+        db::Driver::Postgres => {
+            return match postgres::load(&connection, source, query, pivot, partition).await {
+                Err(error) if postgres::cannot_batch(&error) => Ok(None),
+                result => result.map_err(internal),
+            };
+        }
         db::Driver::Sqlite => {}
-        _ => return Ok(None),
     }
     // Direct counts never evaluate the requested sort columns.
     if partition.limit == 0 && pivot.is_none() {
