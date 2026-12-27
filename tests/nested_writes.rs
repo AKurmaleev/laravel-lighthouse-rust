@@ -97,3 +97,83 @@ async fn a_failing_nested_operation_rolls_back_every_item_of_create_many() {
         .assert_graphql_error_message("No query results for model [User] 99");
     app.assert_database_count("posts", 4).await;
 }
+
+const RELATIONS: &str = r#"
+type Query { users: [User!]! @all }
+type Mutation { editUser(input: UserEdit! @spread): User! @update }
+type User {
+    id: ID!
+    country: Country @belongsTo
+    comments: [Comment!]! @morphMany(morphName: "commentable") @orderBy(column: "id")
+    posts: [Post!]! @hasMany @orderBy(column: "id")
+    roles: [Role!]! @belongsToMany @orderBy(column: "id")
+}
+type Post { id: ID! }
+type Role { id: ID! }
+type Comment { id: ID! }
+type Country { id: ID! }
+input UserEdit { id: ID!, country: UserCountry, comments: UserComments, posts: UserPosts, roles: UserRoles }
+input UserCountry { connect: ID, disconnect: Boolean }
+input UserComments { connect: [ID!], disconnect: [ID!] }
+input UserPosts { update: [PostChange!], delete: [ID!] }
+input PostChange { id: ID!, title: String! }
+input UserRoles { sync: [ID!], create: [RoleCreate!], connect: [ID!], disconnect: [ID!] }
+input RoleCreate { name: String! }
+"#;
+
+async fn relations() -> Application {
+    let schema = Lighthouse::new().schema_sdl(RELATIONS);
+    common::app_from(common::configure_with(LighthouseServiceProvider::new(schema))).await
+}
+
+#[laravel::test]
+async fn many_to_many_operations_run_in_a_fixed_order() {
+    let app = relations().await;
+
+    // Sync runs first, so it does not detach the row that `create` adds.
+    app.graphql(
+        r#"mutation { editUser(input: { id: 1, roles: { create: [{ name: "new" }], sync: [2] } }) { roles { id } } }"#,
+    )
+    .await
+    .assert_graphql_ok()
+    .assert_json_path("data.editUser.roles", json!([{ "id": "2" }, { "id": "3" }]));
+
+    // Connect runs before disconnect.
+    app.graphql(
+        r#"mutation { editUser(input: { id: 1, roles: { disconnect: [1], connect: [1] } }) { roles { id } } }"#,
+    )
+    .await
+    .assert_graphql_ok()
+    .assert_json_path("data.editUser.roles", json!([{ "id": "2" }, { "id": "3" }]));
+}
+
+#[laravel::test]
+async fn has_many_operations_run_in_a_fixed_order() {
+    let app = relations().await;
+
+    // Connect runs before disconnect.
+    app.graphql(
+        r#"mutation { editUser(input: { id: 2, comments: { disconnect: [2], connect: [2] } }) { comments { id } } }"#,
+    )
+    .await
+    .assert_graphql_ok()
+    .assert_json_path("data.editUser.comments", json!([]));
+
+    // Update runs before delete, so it still finds the row.
+    app.graphql(r#"mutation { editUser(input: { id: 1, posts: { delete: [2], update: [{ id: 2, title: "Gone" }] } }) { posts { id } } }"#)
+        .await
+        .assert_graphql_ok()
+        .assert_json_path("data.editUser.posts", json!([{ "id": "1" }]));
+}
+
+#[laravel::test]
+async fn belongs_to_disconnect_runs_after_connect() {
+    let app = relations().await;
+
+    app.graphql(
+        r#"mutation { editUser(input: { id: 1, country: { disconnect: true, connect: 1 } }) { country { id } } }"#,
+    )
+    .await
+    .assert_graphql_ok()
+    .assert_json_path("data.editUser.country", json!(null));
+}

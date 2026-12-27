@@ -186,14 +186,6 @@ Omitted variables and empty strings:
 
 Nested writes:
 
-- Rust runs the operations of a `belongsToMany` input in the order that the
-  client wrote them. PHP uses a fixed order: `sync`, `syncWithoutDetaching`,
-  `create`, `update`, `upsert`, `delete`, `connect`, `disconnect`. With `create`
-  before `sync`, Rust detaches the row it has just created. `disconnect` before
-  `connect` of one ID ends attached in Rust and detached in PHP.
-- On `hasMany`, `disconnect` before `connect` of one ID keeps the row in Rust.
-  `delete` before `update` of one ID fails in Rust and succeeds in PHP, which
-  runs `update` first.
 - `sync` and `syncWithoutDetaching` do not write new pivot values to rows that
   are already attached.
 - A `connect` of an attached row is ignored in Rust and fails on the unique pivot

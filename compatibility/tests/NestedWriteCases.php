@@ -346,7 +346,7 @@ final class NestedWriteCases
                     'add' => ['articles' => [[104, null, 'N', null, 'draft']], 'article_topic' => [[104, 2, null]]],
                 ],
             ],
-            'Nested belongsToMany create and sync in one input (Rust detaches the created row)' => [
+            'Nested belongsToMany create and sync in one input' => [
                 'request' => [
                     'query' => 'mutation { createArticle(input: {title: "N", topics: {create: [{name: "a"}], sync: [2]}}) { id title summary status writer { id name } topics { id name pivot { weight } } } }',
                     'variables' => [],
@@ -369,23 +369,6 @@ final class NestedWriteCases
                         'articles' => [[104, null, 'N', null, 'draft']],
                         'topics' => [[4, 'a']],
                         'article_topic' => [[104, 2, null], [104, 4, null]],
-                    ],
-                ],
-                'rust' => [
-                    'data' => [
-                        'createArticle' => [
-                            'id' => '104',
-                            'title' => 'N',
-                            'summary' => null,
-                            'status' => 'draft',
-                            'writer' => null,
-                            'topics' => [['id' => '2', 'name' => 'history', 'pivot' => ['weight' => null]]],
-                        ],
-                    ],
-                    'add' => [
-                        'articles' => [[104, null, 'N', null, 'draft']],
-                        'topics' => [[4, 'a']],
-                        'article_topic' => [[104, 2, null]],
                     ],
                 ],
             ],
@@ -594,7 +577,7 @@ final class NestedWriteCases
                     'errors' => [['message' => 'No query results for model [Topic]', 'path' => ['updateArticle']]],
                 ],
             ],
-            'Nested belongsToMany create and sync on update (Rust detaches the created row)' => [
+            'Nested belongsToMany create and sync on update' => [
                 'request' => [
                     'query' => 'mutation { updateArticle(input: {id: 100, topics: {create: [{name: "x"}], sync: [2]}}) { id topics { id name pivot { weight } } } }',
                     'variables' => [],
@@ -612,16 +595,6 @@ final class NestedWriteCases
                     'add' => ['topics' => [[4, 'x']], 'article_topic' => [[100, 4, null]]],
                     'drop' => ['article_topic' => [[100, 1, 5]]],
                 ],
-                'rust' => [
-                    'data' => [
-                        'updateArticle' => [
-                            'id' => '100',
-                            'topics' => [['id' => '2', 'name' => 'history', 'pivot' => ['weight' => null]]],
-                        ],
-                    ],
-                    'add' => ['topics' => [[4, 'x']]],
-                    'drop' => ['article_topic' => [[100, 1, 5]]],
-                ],
             ],
             'Nested belongsToMany connect then disconnect of the same ID' => [
                 'request' => [
@@ -630,16 +603,12 @@ final class NestedWriteCases
                 ],
                 'expected' => ['data' => ['updateArticle' => ['topics' => [['id' => '1'], ['id' => '2']]]]],
             ],
-            'Nested belongsToMany disconnect then connect of the same ID (PHP leaves it detached, Rust attached)' => [
+            'Nested belongsToMany disconnect then connect of the same ID' => [
                 'request' => [
                     'query' => 'mutation { updateArticle(input: {id: 100, topics: {disconnect: [3], connect: [3]}}) { topics { id } } }',
                     'variables' => [],
                 ],
                 'expected' => ['data' => ['updateArticle' => ['topics' => [['id' => '1'], ['id' => '2']]]]],
-                'rust' => [
-                    'data' => ['updateArticle' => ['topics' => [['id' => '1'], ['id' => '2'], ['id' => '3']]]],
-                    'add' => ['article_topic' => [[100, 3, null]]],
-                ],
             ],
             'Nested belongsToMany connect stores pivot values' => [
                 'request' => [
@@ -1130,7 +1099,7 @@ final class NestedWriteCases
                     ],
                 ],
             ],
-            'Nested hasMany disconnect and connect of the same ID (PHP disconnects it, Rust keeps it)' => [
+            'Nested hasMany disconnect and connect of the same ID' => [
                 'request' => [
                     'query' => 'mutation { updateWriter(input: {id: 1, articles: {disconnect: [101], connect: [101]}}) { articles { id } } }',
                     'variables' => [],
@@ -1140,7 +1109,6 @@ final class NestedWriteCases
                     'add' => ['articles' => [[101, null, 'Notes', null, 'draft']]],
                     'drop' => ['articles' => [[101, 1, 'Notes', null, 'draft']]],
                 ],
-                'rust' => ['data' => ['updateWriter' => ['articles' => [['id' => '100'], ['id' => '101']]]]],
             ],
             'Nested hasMany delete removes the parent\'s row' => [
                 'request' => [
@@ -1210,7 +1178,7 @@ final class NestedWriteCases
                     ],
                 ],
             ],
-            'Nested hasMany delete and update of the same ID (PHP deletes it, Rust fails on the update)' => [
+            'Nested hasMany delete and update of the same ID' => [
                 'request' => [
                     'query' => 'mutation { updateWriter(input: {id: 1, articles: {delete: [101], update: [{id: 101, title: "x"}]}}) { articles { id title } } }',
                     'variables' => [],
@@ -1218,10 +1186,6 @@ final class NestedWriteCases
                 'expected' => [
                     'data' => ['updateWriter' => ['articles' => [['id' => '100', 'title' => 'Engines']]]],
                     'drop' => ['articles' => [[101, 1, 'Notes', null, 'draft']]],
-                ],
-                'rust' => [
-                    'data' => ['updateWriter' => null],
-                    'errors' => [['message' => 'No query results for model [Article]', 'path' => ['updateWriter']]],
                 ],
             ],
             'A null nested hasMany input on update (PHP fails, Rust ignores it)' => [

@@ -881,7 +881,7 @@ async fn nested_pivot_mutations_preserve_existing_links_and_skip_duplicate_inser
     })
     .await;
 
-    // Disconnect removes role 2 and sync removes role 1. Both can be linked again in the same mutation.
+    // Sync removes role 1, which the same mutation can link again. Disconnect runs last, whatever the order.
     app.graphql(
         r#"mutation {
             updateUser(id: 1, roles: {
@@ -898,10 +898,9 @@ async fn nested_pivot_mutations_preserve_existing_links_and_skip_duplicate_inser
     .await
     .assert_graphql_ok();
 
-    app.assert_database_count("role_user", 5).await;
+    app.assert_database_count("role_user", 4).await;
     for (user, role, label) in [
         (1, 1, "reconnected"),
-        (1, 2, "synced"),
         (1, 3, "first"),
         (1, 3, "second"),
         (2, 2, "original"),

@@ -28,6 +28,30 @@ pub(crate) struct NestedOp {
 
 const ARG_RESOLVERS: [&str; 4] = ["create", "update", "upsert", "delete"];
 
+/// The order in which the operations of one relation input run, whatever order the client wrote them in. It is
+/// the order of Lighthouse's nested arg resolvers.
+const BELONGS_TO_ORDER: &[&str] = &["create", "connect", "update", "upsert", "disconnect", "delete"];
+const MORPH_TO_ORDER: &[&str] = &["connect", "disconnect", "delete"];
+/// For `hasOne`, `hasMany`, `morphOne` and `morphMany`.
+const HAS_ORDER: &[&str] = &["create", "update", "upsert", "connect", "disconnect", "delete"];
+const MANY_TO_MANY_ORDER: &[&str] = &[
+    "sync",
+    "syncWithoutDetaching",
+    "create",
+    "update",
+    "upsert",
+    "delete",
+    "connect",
+    "disconnect",
+];
+
+/// The operations of one input in the given order. An unknown name comes last, where it is rejected.
+fn ordered<'a>(ops: &'a Row, order: &[&str]) -> Vec<(&'a String, &'a Json)> {
+    let mut ops: Vec<_> = ops.iter().collect();
+    ops.sort_by_key(|(name, _)| order.iter().position(|known| known == name).unwrap_or(order.len()));
+    ops
+}
+
 fn input_fields<'a>(shared: &'a Shared, type_name: &str) -> &'a [InputValueDef] {
     match shared.document.get(type_name).map(|ty| &ty.kind) {
         Some(Kind::Input { fields }) => fields,
@@ -413,7 +437,7 @@ pub(crate) async fn apply_before(
             let name = crate::naming::snake(directive.string("relation").unwrap_or(&op.relation));
             let id_column = format!("{name}_id");
             let type_column = format!("{name}_type");
-            for (operation, value) in &op.ops {
+            for (operation, value) in ordered(&op.ops, MORPH_TO_ORDER) {
                 match operation.as_str() {
                     "connect" => {
                         let target = value.get("type").and_then(Json::as_str).unwrap_or_default();
@@ -447,7 +471,7 @@ pub(crate) async fn apply_before(
         }
 
         let fk = relation.parent_key.clone();
-        for (operation, value) in &op.ops {
+        for (operation, value) in ordered(&op.ops, BELONGS_TO_ORDER) {
             let defs = op_fields(shared, &op, operation);
             match operation.as_str() {
                 "connect" => {
@@ -555,7 +579,7 @@ pub(crate) async fn apply_after(
                     link.insert(column.clone(), Json::String(value.clone()));
                 }
 
-                for (operation, value) in &op.ops {
+                for (operation, value) in ordered(&op.ops, HAS_ORDER) {
                     let defs = op_fields(shared, &op, operation);
                     match operation.as_str() {
                         "create" | "upsert" => {
@@ -637,7 +661,7 @@ pub(crate) async fn apply_after(
                         .filter_map(|row| row.get(&pivot.related_pivot_key).and_then(KeyValue::from_json)),
                 );
 
-                for (operation, value) in &op.ops {
+                for (operation, value) in ordered(&op.ops, MANY_TO_MANY_ORDER) {
                     let defs = op_fields(shared, &op, operation);
                     let mut attach_ids: Vec<(Json, Row)> = Vec::new();
 
