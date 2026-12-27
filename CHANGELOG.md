@@ -29,13 +29,20 @@ All notable changes to this project are documented here. The format follows
   ([#111](https://github.com/ozkanozcan/laravel-lighthouse-rust/issues/111)). Arguments that use such a variable are
   now validated as if the client had sent it: an input object or list with an invalid or missing value next to the
   variable is now rejected.
+- A field selected more than once with the same response key now runs its resolver once, as the GraphQL
+  specification asks, and every occurrence uses that result
+  ([#110](https://github.com/ozkanozcan/laravel-lighthouse-rust/issues/110)). Before, `mutation { save save }`
+  ran the resolver twice, and a repeated `@create` wrote two rows but returned one. This also holds through fragments
+  and for nested fields. Different aliases still run separately. If two such fields have different arguments and the
+  engine's validation misses the conflict, the second one is now an error.
 
 ### Thanks
 
 - [@paulfbusch](https://github.com/paulfbusch) for batched relation pages on MySQL and MariaDB
   ([#105](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/105)) and indexed `@hasManyThrough` pages on SQLite
   ([#109](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/109)), and for reporting the ignored
-  variable defaults ([#111](https://github.com/ozkanozcan/laravel-lighthouse-rust/issues/111)).
+  variable defaults ([#111](https://github.com/ozkanozcan/laravel-lighthouse-rust/issues/111)) and the repeated
+  fields that ran twice ([#110](https://github.com/ozkanozcan/laravel-lighthouse-rust/issues/110)).
 - [@AKurmaleev](https://github.com/AKurmaleev) for finding the lost list coercion below `@globalId`
   ([#113](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/113)) and the `@spread` default that a codec
   rejected after another argument had replaced it

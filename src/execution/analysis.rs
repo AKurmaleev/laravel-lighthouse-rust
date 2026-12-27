@@ -71,6 +71,15 @@ pub(super) fn missing_variables(request: &mut crate::engine::Request) -> Option<
     (!missing.is_empty()).then_some(MissingVariables(missing))
 }
 
+/// Whether the selected operation can select a field twice with the same response path.
+pub(super) fn repeats_a_field(request: &mut crate::engine::Request) -> bool {
+    let name = request.operation_name.clone();
+    let Ok(document) = request.parsed_query() else {
+        return false;
+    };
+    operation(document, name.as_deref()).is_some_and(|op| super::repeats::repeats_a_field(document, op))
+}
+
 fn root_type(kind: OperationType) -> &'static str {
     match kind {
         OperationType::Query => "Query",
