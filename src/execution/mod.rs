@@ -5,6 +5,7 @@ mod args;
 mod cache;
 mod conditions;
 mod eager;
+mod empty;
 #[cfg(feature = "laravel")]
 pub(crate) mod enhancement;
 mod input;
@@ -27,6 +28,7 @@ use crate::engine::dynamic::{
 };
 use crate::engine::{QueryPathNode, SDLExportOptions};
 
+use self::empty::{EmptyObjects, Finder};
 use self::loader::BatchLoader;
 use self::plan::{FieldPlan, Resolver, plan_field};
 use self::repeats::Resolutions;
@@ -288,12 +290,8 @@ fn graphql_error(shared: &Shared, error: Error, path: Option<QueryPathNode<'_>>)
 
 fn object_field(shared: &Arc<Shared>, plan: FieldPlan) -> Field {
     let field_def = plan.field.clone();
-    let simple_leaf = plan.simple
-        && !field_def.ty.is_list()
-        && shared
-            .document
-            .get(field_def.ty.base())
-            .is_none_or(|ty| matches!(ty.kind, Kind::Scalar | Kind::Enum { .. }));
+    let composite = shared.document.is_composite(field_def.ty.base());
+    let simple_leaf = plan.simple && !field_def.ty.is_list() && !composite;
     let has_codec_args = input::needed(&shared.document, &shared.lighthouse, &field_def.args);
     let plan = Arc::new(plan);
     let resolver_shared = Arc::clone(shared);
@@ -305,7 +303,7 @@ fn object_field(shared: &Arc<Shared>, plan: FieldPlan) -> Field {
             && ctx.data_opt::<Context>().is_some()
         {
             let json = resolve::attribute_value(row_from_parent(ctx.parent_value), attribute);
-            return match to_field_value(&resolver_shared, &plan.field.ty, json, Some(&plan.model.name)) {
+            return match to_field_value(&resolver_shared, &plan.field.ty, json, Some(&plan.model.name), None) {
                 Ok(value) => FieldFuture::Value(value),
                 Err(error) => {
                     let error = graphql_error(&resolver_shared, error, ctx.path_node);
@@ -349,10 +347,10 @@ fn object_field(shared: &Arc<Shared>, plan: FieldPlan) -> Field {
                 (Some(resolutions), Some(path)) if !plan.simple => resolutions.once(path, resolution).await,
                 _ => resolution.await,
             };
-            let result = match result {
-                Ok(json) => to_field_value(&shared, &plan.field.ty, json, Some(&plan.model.name)),
-                Err(error) => Err(error),
-            };
+            let result = result.and_then(|json| {
+                let mut empty = composite.then(|| Finder::new(&shared.document, ctx.ctx)).flatten();
+                to_field_value(&shared, &plan.field.ty, json, Some(&plan.model.name), empty.as_mut())
+            });
 
             // `NullPropagation` adds the path and decides which position becomes null.
             result.map_err(|error| graphql_error(&shared, error, ctx.path_node))
@@ -648,7 +646,9 @@ impl GraphQL {
             // `NullPropagation` checks the document with `merging` once the engine has validated it.
             request = request.data(Resolutions::default()).data(document);
         }
-        self.schema.execute(request.data(context)).await
+        self.schema
+            .execute(request.data(context).data(EmptyObjects::default()))
+            .await
     }
 
     /// The `Cache-Control` header value for a request, from the `@cacheControl` directives of the fields it selects:

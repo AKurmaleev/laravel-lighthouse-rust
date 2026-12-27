@@ -8,6 +8,7 @@ use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use super::empty::EmptyObjects;
 use super::resolve::Shared;
 use crate::engine::extensions::{Extension, ExtensionContext, ExtensionFactory, NextExecute, NextResolve, ResolveInfo};
 use crate::engine::parser::types::ExecutableDocument;
@@ -119,6 +120,10 @@ impl Extension for NullPropagation {
         }
 
         let mut response = next.run(ctx, operation_name).await;
+        // Without an error, the engine only leaves `data` out when no root field is selected.
+        if response.data == Value::Null && response.errors.is_empty() {
+            response.data = Value::Object(Default::default());
+        }
         let State { errors, nulls, .. } = std::mem::take(&mut *self.state());
 
         response.errors.extend(errors);
@@ -152,6 +157,12 @@ impl Extension for NullPropagation {
             });
 
         let mut outcome = next.run(ctx, info).await;
+        if let Ok(Some(value)) = &mut outcome
+            && *value == Value::Null
+            && ctx.data_opt::<EmptyObjects>().is_some_and(|empty| empty.contains(node))
+        {
+            *value = Value::Object(Default::default());
+        }
         let mut codec_failed = false;
         if let Some((codec, position)) = codec
             && let Ok(Some(domain)) = &mut outcome
