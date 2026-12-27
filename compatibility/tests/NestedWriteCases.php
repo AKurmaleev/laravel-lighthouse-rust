@@ -650,7 +650,7 @@ final class NestedWriteCases
                     'add' => ['article_topic' => [[101, 1, 7], [101, 2, null]]],
                 ],
             ],
-            'Nested belongsToMany sync writes new pivot values to attached rows (Rust keeps the old value)' => [
+            'Nested belongsToMany sync writes new pivot values to attached rows' => [
                 'request' => [
                     'query' => 'mutation { weighArticle(input: {id: 100, topics: {sync: [{id: 1, weight: 9}, {id: 3, weight: 2}]}}) { id topics { id pivot { weight } } } }',
                     'variables' => [],
@@ -668,19 +668,6 @@ final class NestedWriteCases
                     'add' => ['article_topic' => [[100, 1, 9], [100, 3, 2]]],
                     'drop' => ['article_topic' => [[100, 1, 5], [100, 2, null]]],
                 ],
-                'rust' => [
-                    'data' => [
-                        'weighArticle' => [
-                            'id' => '100',
-                            'topics' => [
-                                ['id' => '1', 'pivot' => ['weight' => 5]],
-                                ['id' => '3', 'pivot' => ['weight' => 2]],
-                            ],
-                        ],
-                    ],
-                    'add' => ['article_topic' => [[100, 3, 2]]],
-                    'drop' => ['article_topic' => [[100, 2, null]]],
-                ],
             ],
             'Nested belongsToMany sync without pivot values keeps them' => [
                 'request' => [
@@ -694,7 +681,7 @@ final class NestedWriteCases
                     'drop' => ['article_topic' => [[100, 2, null]]],
                 ],
             ],
-            'Nested belongsToMany syncWithoutDetaching writes new pivot values (Rust keeps the old value)' => [
+            'Nested belongsToMany syncWithoutDetaching writes new pivot values' => [
                 'request' => [
                     'query' => 'mutation { weighArticle(input: {id: 100, topics: {syncWithoutDetaching: [{id: 2, weight: 4}]}}) { id topics { id pivot { weight } } } }',
                     'variables' => [],
@@ -711,17 +698,6 @@ final class NestedWriteCases
                     ],
                     'add' => ['article_topic' => [[100, 2, 4]]],
                     'drop' => ['article_topic' => [[100, 2, null]]],
-                ],
-                'rust' => [
-                    'data' => [
-                        'weighArticle' => [
-                            'id' => '100',
-                            'topics' => [
-                                ['id' => '1', 'pivot' => ['weight' => 5]],
-                                ['id' => '2', 'pivot' => ['weight' => null]],
-                            ],
-                        ],
-                    ],
                 ],
             ],
             'Nested morphMany create sets the morph columns' => [

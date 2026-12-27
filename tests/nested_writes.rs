@@ -177,3 +177,55 @@ async fn belongs_to_disconnect_runs_after_connect() {
     .assert_graphql_ok()
     .assert_json_path("data.editUser.country", json!(null));
 }
+
+#[laravel::test]
+async fn sync_operations_write_pivot_values_to_attached_rows() {
+    let schema = Lighthouse::new().schema_sdl(
+        r#"
+        type Query { users: [User!]! @all }
+        type Mutation { editUser(id: ID!, roles: UserRoles): User! @update }
+        type User { id: ID!, roles: [Role!]! @belongsToMany }
+        type Role { id: ID! }
+        input UserRoles {
+            connect: [Membership!]
+            sync: [Membership!]
+            syncWithoutDetaching: [Membership!]
+        }
+        input Membership { id: ID!, label: String }
+        "#,
+    );
+    let app = common::app_from(common::configure_with(LighthouseServiceProvider::new(schema))).await;
+    app.scope(async || {
+        let db = laravel::db::default_connection().unwrap();
+        db.query("ALTER TABLE role_user ADD COLUMN label TEXT DEFAULT 'original'")
+            .statement()
+            .await
+            .unwrap();
+    })
+    .await;
+
+    // `connect` leaves an attached row alone.
+    app.graphql(r#"mutation { editUser(id: 1, roles: { connect: [{ id: 1, label: "connected" }] }) { id } }"#)
+        .await
+        .assert_graphql_ok();
+    app.assert_database_has("role_user", json!({ "user_id": 1, "role_id": 1, "label": "original" }))
+        .await;
+
+    app.graphql(r#"mutation { editUser(id: 1, roles: { syncWithoutDetaching: [{ id: 1, label: "added" }] }) { id } }"#)
+        .await
+        .assert_graphql_ok();
+    app.assert_database_has("role_user", json!({ "user_id": 1, "role_id": 1, "label": "added" }))
+        .await;
+    app.assert_database_has("role_user", json!({ "user_id": 1, "role_id": 2, "label": "original" }))
+        .await;
+
+    app.graphql(r#"mutation { editUser(id: 1, roles: { sync: [{ id: 2, label: "synced" }] }) { id } }"#)
+        .await
+        .assert_graphql_ok();
+    app.assert_database_has("role_user", json!({ "user_id": 1, "role_id": 2, "label": "synced" }))
+        .await;
+    // Another user's row of the same role keeps its value.
+    app.assert_database_has("role_user", json!({ "user_id": 2, "role_id": 2, "label": "original" }))
+        .await;
+    app.assert_database_count("role_user", 2).await;
+}

@@ -850,7 +850,7 @@ async fn nested_belongs_to_morph_to_many_and_morph_many_creates() {
 }
 
 #[laravel::test]
-async fn nested_pivot_mutations_preserve_existing_links_and_skip_duplicate_inserts() {
+async fn nested_pivot_mutations_update_existing_links_and_skip_duplicate_inserts() {
     use laravel_lighthouse::{Lighthouse, LighthouseServiceProvider};
 
     let schema = Lighthouse::new().schema_sdl(
@@ -889,7 +889,7 @@ async fn nested_pivot_mutations_preserve_existing_links_and_skip_duplicate_inser
                 sync: [
                     { id: 2, label: "synced" }
                     { id: "2", label: "duplicate" }
-                    { id: 3, label: "ignored" }
+                    { id: 3, label: "updated" }
                 ]
                 syncWithoutDetaching: [{ id: 1, label: "reconnected" }]
             }) { id }
@@ -899,12 +899,7 @@ async fn nested_pivot_mutations_preserve_existing_links_and_skip_duplicate_inser
     .assert_graphql_ok();
 
     app.assert_database_count("role_user", 4).await;
-    for (user, role, label) in [
-        (1, 1, "reconnected"),
-        (1, 3, "first"),
-        (1, 3, "second"),
-        (2, 2, "original"),
-    ] {
+    for (user, role, label) in [(1, 1, "reconnected"), (1, 3, "updated"), (2, 2, "original")] {
         app.assert_database_has("role_user", json!({ "user_id": user, "role_id": role, "label": label }))
             .await;
     }

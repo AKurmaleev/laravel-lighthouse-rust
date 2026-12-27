@@ -758,9 +758,19 @@ pub(crate) async fn apply_after(
                         }
                     }
 
+                    // Like Eloquent, the sync operations write their pivot values to rows that are attached already.
+                    let update_attached = matches!(operation.as_str(), "sync" | "syncWithoutDetaching");
                     for (id, extra) in attach_ids {
                         let Some(key) = KeyValue::from_json(&id) else { continue };
                         if !attached.insert(key) {
+                            if update_attached && !extra.is_empty() {
+                                let mut query = pivot_query();
+                                query.filter(Condition::eq(pivot.related_pivot_key.clone(), id));
+                                context
+                                    .source()
+                                    .mutate(vec![Mutation::UpdateWhere { query, values: extra }])
+                                    .await?;
+                            }
                             continue;
                         }
                         let mut values = base.clone();

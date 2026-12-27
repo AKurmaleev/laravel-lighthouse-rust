@@ -186,8 +186,6 @@ Omitted variables and empty strings:
 
 Nested writes:
 
-- `sync` and `syncWithoutDetaching` do not write new pivot values to rows that
-  are already attached.
 - A `connect` of an attached row is ignored in Rust and fails on the unique pivot
   index in PHP. With a pivot value on only one of two connected rows, PHP fails.
 - A nested `update` of an unattached `belongsToMany` row edits it in both. PHP
