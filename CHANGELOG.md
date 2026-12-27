@@ -4,6 +4,17 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project follows
 [Semantic Versioning](https://semver.org/) (0.x releases may change the API between minor versions).
 
+## [Unreleased]
+
+### Changed
+
+- As in Lighthouse, a nested operation given as `null` is ignored. `sync: null` no longer detaches every row and a
+  `belongsTo` `connect: null` no longer clears the foreign key.
+
+### Fixed
+
+- `@upsertMany` runs nested relation operations for each item.
+
 ## [0.18.0] - 2026-12-27
 
 ### Added
