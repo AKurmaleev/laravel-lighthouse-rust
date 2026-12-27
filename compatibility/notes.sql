@@ -75,3 +75,56 @@ INSERT INTO linkables VALUES
     (22, 'note', 41),
     (33, 'note', 43),
     (11, 'comment', 43);
+
+-- A second domain for writes, single-model relations, input directives and access checks.
+CREATE TABLE users (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    password TEXT NOT NULL,
+    remember_token TEXT NULL
+);
+INSERT INTO users (id, name, password) VALUES (1, 'Ada', 'x'), (2, 'Brian', 'x');
+
+CREATE TABLE writers (id INTEGER PRIMARY KEY, name TEXT NOT NULL, bio TEXT NULL);
+INSERT INTO writers VALUES (1, 'Ada', 'Analyst'), (2, 'Brian', NULL), (3, 'Cleo', 'Poet');
+
+CREATE TABLE profiles (id INTEGER PRIMARY KEY, writer_id INTEGER NULL, motto TEXT NULL);
+INSERT INTO profiles VALUES (10, 1, 'Count on it'), (20, 2, NULL);
+
+CREATE TABLE badges (id INTEGER PRIMARY KEY, profile_id INTEGER NULL, label TEXT NOT NULL);
+INSERT INTO badges VALUES (500, 10, 'gold');
+
+CREATE TABLE articles (
+    id INTEGER PRIMARY KEY,
+    writer_id INTEGER NULL,
+    title TEXT NOT NULL,
+    summary TEXT NULL,
+    status TEXT NOT NULL DEFAULT 'draft'
+);
+INSERT INTO articles VALUES
+    (100, 1, 'Engines', 'Gears', 'published'),
+    (101, 1, 'Notes', NULL, 'draft'),
+    (102, 2, 'Compilers', 'Passes', 'draft'),
+    (103, NULL, 'Orphan', NULL, 'draft');
+
+CREATE TABLE topics (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE);
+INSERT INTO topics VALUES (1, 'math'), (2, 'history'), (3, 'poetry');
+
+CREATE TABLE article_topic (
+    article_id INTEGER NOT NULL,
+    topic_id INTEGER NOT NULL,
+    weight INTEGER NULL,
+    UNIQUE (article_id, topic_id)
+);
+INSERT INTO article_topic VALUES (100, 1, 5), (100, 2, NULL), (102, 1, 1);
+
+CREATE TABLE images (
+    id INTEGER PRIMARY KEY,
+    url TEXT NOT NULL,
+    imageable_id INTEGER NULL,
+    imageable_type TEXT NULL
+);
+INSERT INTO images VALUES
+    (900, 'ada.png', 1, 'writer'),
+    (901, 'engines.png', 100, 'article'),
+    (902, 'loose.png', NULL, NULL);
