@@ -86,13 +86,7 @@ fn row_from_args(args: &crate::engine::dynamic::ObjectAccessor<'_>) -> Row {
 }
 
 // async-graphql resolves omitted nullable variables to null, suppressing argument defaults.
-fn omit_undefined<'a>(
-    ctx: &crate::engine::Context<'_>,
-    args: &mut Row,
-    plan: &'a FieldPlan,
-    document: &Document,
-    omitted: &mut Vec<&'a InputValueDef>,
-) {
+fn omit_undefined(ctx: &crate::engine::Context<'_>, args: &mut Row, plan: &FieldPlan, document: &Document) {
     use std::collections::HashSet;
 
     use crate::engine::Name;
@@ -252,21 +246,28 @@ fn omit_undefined<'a>(
 
     for def in &plan.field.args {
         let Some(raw) = argument(&def.name) else { continue };
-        let spread = def.has_directive("spread");
-        if plan.tracks_missing_variables || spread {
+        if plan.tracks_missing_variables || def.has_directive("spread") {
             restore_filter(document, def, raw, args, &missing.0, model_read);
         }
-
-        // An omitted direct argument must not shadow a spread default as an explicit null.
-        if plan.coerce_spread
-            && !spread
-            && let Value::Variable(name) = raw
-            && missing.0.contains(name)
-            && args.get(&def.name).is_some_and(Json::is_null)
-        {
-            omitted.push(def);
-        }
     }
+}
+
+/// The arguments the client did not send: left out of the query, or given an omitted variable. Their values are
+/// defaults, which matter only when @spread merges them with other arguments.
+fn unsent_args<'a>(ctx: &crate::engine::Context<'_>, plan: &'a FieldPlan) -> Vec<&'a InputValueDef> {
+    if !plan.field.args.iter().any(|def| def.has_directive("spread")) {
+        return Vec::new();
+    }
+    let missing = ctx.data_opt::<analysis::MissingVariables>();
+    plan.field
+        .args
+        .iter()
+        .filter(|def| match ctx.item.node.get_argument(&def.name).map(|arg| &arg.node) {
+            None => true,
+            Some(crate::engine::QueryValue::Variable(name)) => missing.is_some_and(|missing| missing.0.contains(name)),
+            Some(_) => false,
+        })
+        .collect()
 }
 
 fn graphql_error(shared: &Shared, error: Error, path: Option<QueryPathNode<'_>>) -> crate::engine::Error {
@@ -325,9 +326,8 @@ fn object_field(shared: &Arc<Shared>, plan: FieldPlan) -> Field {
                 let loader = ctx.data::<DataLoader<BatchLoader>>().ok();
                 let root = row_from_parent(ctx.parent_value);
                 let mut args = row_from_args(&ctx.args);
-                let mut omitted = Vec::new();
                 if plan.tracks_missing_variables || plan.coerce_spread {
-                    omit_undefined(ctx.ctx, &mut args, &plan, &shared.document, &mut omitted);
+                    omit_undefined(ctx.ctx, &mut args, &plan, &shared.document);
                 }
                 let sent = has_codec_args.then(|| {
                     crate::engine::schema_value(crate::engine::Value::Object(ctx.args.as_index_map().clone()))
@@ -338,7 +338,7 @@ fn object_field(shared: &Arc<Shared>, plan: FieldPlan) -> Field {
                     root,
                     args,
                     sent,
-                    omitted,
+                    unsent: unsent_args(ctx.ctx, &plan),
                 };
                 run(&shared, &plan, call).await
             });
@@ -477,9 +477,11 @@ impl GraphQL {
         let mutation = document.types.contains_key("Mutation").then_some("Mutation");
         let mut builder =
             Schema::build("Query", mutation, None).extension(nulls::NullPropagationFactory(Arc::clone(&shared)));
-        let tracks_missing_variables = plans
-            .iter()
-            .any(|plan| plan.tracks_missing_variables || plan.coerce_spread);
+        let tracks_missing_variables = plans.iter().any(|plan| {
+            // `unsent_args` needs the omitted variables of every field with a spread argument.
+            let spread = plan.field.args.iter().any(|def| def.has_directive("spread"));
+            plan.tracks_missing_variables || plan.coerce_spread || spread
+        });
         let mut plans = plans.into_iter().peekable();
 
         for ty in document.types.values() {

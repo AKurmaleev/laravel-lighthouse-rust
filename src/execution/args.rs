@@ -290,7 +290,13 @@ fn coerce_filters<'a>(
             && expanding.is_empty()
             && args.contains_key(&def.name)
         {
-            defaults.used.extend(SpreadDefaults::names(def));
+            if defaults.unsent {
+                defaults
+                    .added
+                    .push((Origin::SpreadArgument, defaults.path.clone(), def));
+            } else {
+                defaults.sent.push((defaults.path.clone(), def));
+            }
         }
 
         // A filter default must never start a write or opt out of an existing scope.
@@ -307,7 +313,11 @@ fn coerce_filters<'a>(
         let (value, defaulted) = if let Some(value) = args.get_mut(&def.name) {
             (value, false)
         } else {
-            let Some(default) = &def.default else { continue };
+            // Without field defaults, only the defaults that the engine already added take part.
+            let fill = defaults.as_deref().is_none_or(|defaults| defaults.fill);
+            let Some(default) = def.default.as_ref().filter(|_| fill) else {
+                continue;
+            };
             if expanding.contains(&def) {
                 return Err(Error::internal("Cyclic input field default."));
             }
@@ -320,7 +330,7 @@ fn coerce_filters<'a>(
             if spread {
                 defaults.expand(document, def, value, expanding)?;
             } else if !expanding.is_empty() {
-                defaults.added.push((defaults.path.clone(), def));
+                defaults.added.push((Origin::InputField, defaults.path.clone(), def));
             }
         } else {
             coerce_filter_value(document, &def.ty, value, mutation.filter(|_| spread), expanding)?;
@@ -360,13 +370,33 @@ fn coerce_filter_value<'a>(
     Ok(())
 }
 
-/// Validate the complete input, then discard only defaults that would
-/// override an argument supplied by the caller or injected by the server.
+/// Where a default came from. It loses against a default from an earlier origin.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Origin {
+    DirectArgument,
+    SpreadArgument,
+    InputField,
+}
+
+/// Settles which value wins when direct arguments and `@spread` fields share a name: a sent direct value, then
+/// the direct argument's default, then a sent spread value, then the spread argument's default, then an input
+/// field default. `@inject` beats them all.
+///
+/// A losing default is discarded as if it were not declared. A losing value that the client sent is still parsed
+/// and validated.
 #[derive(Default)]
 pub(super) struct SpreadDefaults<'a> {
     path: Vec<&'a str>,
-    added: Vec<(Vec<&'a str>, &'a InputValueDef)>,
-    used: std::collections::HashSet<&'a str>,
+    added: Vec<(Origin, Vec<&'a str>, &'a InputValueDef)>,
+    /// The fields that the client sent inside spread inputs.
+    sent: Vec<(Vec<&'a str>, &'a InputValueDef)>,
+    /// The names of the direct arguments that the client sent, and of those left on their default.
+    direct: std::collections::HashSet<&'a str>,
+    direct_defaults: std::collections::HashSet<&'a str>,
+    /// Whether to add input field defaults. Writes keep omitted fields absent.
+    fill: bool,
+    /// Whether the spread argument being expanded holds its own default.
+    unsent: bool,
 }
 
 impl<'a> SpreadDefaults<'a> {
@@ -398,47 +428,102 @@ impl<'a> SpreadDefaults<'a> {
         document: &'a Document,
         plan: &'a FieldPlan,
         args: &mut Row,
-        omitted: Vec<&InputValueDef>,
+        unsent: &[&InputValueDef],
     ) -> Result<Self> {
-        let mut defaults = Self::default();
+        let is_unsent = |def: &InputValueDef| unsent.iter().any(|other| other.name == def.name);
+        let mut defaults = Self {
+            fill: plan.coerce_spread,
+            ..Self::default()
+        };
         for def in &plan.field.args {
             if def.has_directive("spread")
                 && let Some(value) = args.get_mut(&def.name)
             {
+                defaults.unsent = is_unsent(def);
                 defaults.expand(document, def, value, &mut Vec::new())?;
             }
         }
-        if defaults.added.is_empty() {
-            return Ok(defaults);
-        }
 
-        // Only repair omitted direct variables that could hide a new default.
-        for def in omitted {
+        // A direct default competes only if a spread input has its name.
+        let spread_names: std::collections::HashSet<_> = defaults
+            .added
+            .iter()
+            .map(|(_, _, field)| *field)
+            .chain(defaults.sent.iter().map(|(_, field)| *field))
+            .flat_map(Self::names)
+            .collect();
+        for def in &plan.field.args {
+            if def.has_directive("spread") {
+                continue;
+            }
             let names = Self::names(def);
-            if defaults
-                .added
-                .iter()
-                .any(|(_, field)| Self::names(field).iter().any(|key| names.contains(key)))
-            {
+            // A dropped argument never reaches the final arguments, so it replaces no spread value.
+            let dropped = def.has_directive("drop");
+            if !is_unsent(def) {
+                if !dropped && args.contains_key(&def.name) {
+                    defaults.direct.extend(names);
+                }
+                continue;
+            }
+            if !names.iter().any(|key| spread_names.contains(key)) {
+                continue;
+            }
+            // An omitted variable leaves null here, which must not hide a spread value.
+            if args.get(&def.name).is_none_or(Json::is_null) {
                 if let Some(value) = &def.default
                     && !overrides_scopes(def)
                 {
                     args.insert(def.name.clone(), value.to_json());
                 } else {
                     args.remove(&def.name);
+                    continue;
                 }
             }
-        }
-        for def in &plan.field.args {
-            if !def.has_directive("spread") && args.contains_key(&def.name) {
-                defaults.used.extend(Self::names(def));
+            if !dropped {
+                defaults.direct_defaults.extend(names);
+                defaults.added.push((Origin::DirectArgument, Vec::new(), def));
             }
         }
         Ok(defaults)
     }
 
-    /// Remove the defaults that lose against an argument with the same name.
-    pub(super) fn resolve(self, document: &Document, plan: &FieldPlan, args: &mut Row, injected: &Row) {
+    fn remove(args: &mut Row, path: &[&str], def: &InputValueDef) {
+        if let Some(row) = path
+            .iter()
+            .try_fold(args, |row, key| row.get_mut(*key)?.as_object_mut())
+        {
+            row.remove(&def.name);
+        }
+    }
+
+    /// Remove the sent spread values with one of these names.
+    fn remove_sent(&self, args: &mut Row, taken: &std::collections::HashSet<&str>) {
+        for (path, def) in &self.sent {
+            if Self::names(def).iter().any(|key| taken.contains(key)) {
+                Self::remove(args, path, def);
+            }
+        }
+    }
+
+    /// Remove the sent spread values that a direct argument's default replaces. Call this after they were parsed
+    /// and validated.
+    fn replace_sent(&self, args: &mut Row) {
+        self.remove_sent(args, &self.direct_defaults);
+    }
+
+    /// Remove the sent spread values that a sent direct value replaces. Call this after the query builder has read
+    /// them, so that both filters still apply. Returns whether any was replaced.
+    pub(super) fn shadow_sent(&self, args: &mut Row) -> bool {
+        let shadowed = self
+            .sent
+            .iter()
+            .any(|(_, def)| Self::names(def).iter().any(|key| self.direct.contains(key)));
+        self.remove_sent(args, &self.direct);
+        shadowed
+    }
+
+    /// Remove the defaults that lose against an argument with the same name. A second call does nothing.
+    pub(super) fn resolve(&mut self, document: &Document, plan: &FieldPlan, args: &mut Row, injected: &Row) {
         // An injected @drop field still participates in the query builder.
         fn reserve<'b>(
             document: &'b Document,
@@ -466,20 +551,24 @@ impl<'a> SpreadDefaults<'a> {
             }
         }
 
-        let mut used = self.used;
+        let mut used = self.direct.clone();
         reserve(document, &plan.field.args, injected, &mut used);
-        for (path, def) in self.added {
-            let names = Self::names(def);
-            if names.iter().any(|key| used.contains(key)) {
-                if let Some(row) = path
-                    .iter()
-                    .try_fold(&mut *args, |row, key| row.get_mut(*key)?.as_object_mut())
-                {
-                    row.remove(&def.name);
+        let mut added = std::mem::take(&mut self.added);
+        // The sort is stable, so the first declared wins between two defaults of one origin.
+        added.sort_by_key(|(origin, _, _)| *origin);
+        // Sent spread values rank between the direct defaults and the other defaults.
+        let lower = added.partition_point(|(origin, _, _)| *origin == Origin::DirectArgument);
+        let rest = added.split_off(lower);
+        for defaults in [added, rest] {
+            for (_, path, def) in defaults {
+                let names = Self::names(def);
+                if names.iter().any(|key| used.contains(key)) {
+                    Self::remove(args, &path, def);
+                } else {
+                    used.extend(names);
                 }
-            } else {
-                used.extend(names);
             }
+            used.extend(self.sent.iter().flat_map(|(_, def)| Self::names(def)));
         }
     }
 }
@@ -943,26 +1032,22 @@ pub(super) fn inject(
     plan: &FieldPlan,
     args: &mut Row,
     context: &Context,
-    defaults: Option<SpreadDefaults<'_>>,
+    defaults: Option<&mut SpreadDefaults<'_>>,
 ) {
-    let values = plan
+    // Reserve injected values before resolving collisions, then apply them once.
+    let values: Vec<_> = plan
         .injects
         .iter()
-        .map(|(from, name)| (name, context_value(context, from).unwrap_or(Json::Null)));
-    let Some(defaults) = defaults.filter(|defaults| !defaults.added.is_empty()) else {
-        for (name, value) in values {
-            set_path(args, name, value);
+        .map(|(from, name)| (name, context_value(context, from).unwrap_or(Json::Null)))
+        .collect();
+    if let Some(defaults) = defaults {
+        let mut injected = Row::new();
+        for (name, value) in &values {
+            set_path(&mut injected, name, value.clone());
         }
-        return;
-    };
-
-    // Reserve injected values before resolving collisions, then apply them once.
-    let values: Vec<_> = values.collect();
-    let mut injected = Row::new();
-    for (name, value) in &values {
-        set_path(&mut injected, name, value.clone());
+        defaults.resolve(document, plan, args, &injected);
+        defaults.replace_sent(args);
     }
-    defaults.resolve(document, plan, args, &injected);
     for (name, value) in values {
         set_path(args, name, value);
     }
