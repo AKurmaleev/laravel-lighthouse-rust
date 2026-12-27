@@ -45,9 +45,10 @@ const MANY_TO_MANY_ORDER: &[&str] = &[
     "disconnect",
 ];
 
-/// The operations of one input in the given order. An unknown name comes last, where it is rejected.
+/// The operations of one input in the given order. An unknown name comes last, where it is rejected. As in
+/// Lighthouse, an operation that is `null` was not asked for.
 fn ordered<'a>(ops: &'a Row, order: &[&str]) -> Vec<(&'a String, &'a Json)> {
-    let mut ops: Vec<_> = ops.iter().collect();
+    let mut ops: Vec<_> = ops.iter().filter(|(_, value)| !value.is_null()).collect();
     ops.sort_by_key(|(name, _)| order.iter().position(|known| known == name).unwrap_or(order.len()));
     ops
 }
@@ -129,7 +130,7 @@ async fn morph_target(context: &Context, morph: &MorphTo, value: &Json) -> Resul
 pub(crate) struct Nested {
     /// Operations that apply to every model the field writes.
     pub(crate) ops: Vec<NestedOp>,
-    /// The operations of each list item of `@createMany` and `@updateMany`, in the order of the items.
+    /// The operations of each list item of a `Many` mutation, in the order of the items.
     pub(crate) items: Vec<Vec<NestedOp>>,
 }
 
@@ -153,7 +154,7 @@ pub(crate) fn split(
     split_fields(shared, model_type, defs, args, None)
 }
 
-/// Like [`split`], for `@createMany` and `@updateMany`: each item of the list argument has its own operations.
+/// Like [`split`], for the `Many` mutations: each item of the list argument has its own operations.
 pub(crate) fn split_many(
     shared: &Shared,
     model_type: &str,
@@ -302,7 +303,6 @@ fn one(outputs: Vec<MutationOutput>) -> Option<Row> {
 fn items(value: &Json) -> Vec<Json> {
     match value {
         Json::Array(items) => items.clone(),
-        Json::Null => Vec::new(),
         other => vec![other.clone()],
     }
 }
@@ -506,8 +506,7 @@ pub(crate) async fn apply_before(
         if let Some(morph) = morph_to_relation(shared, type_name, &op.relation)? {
             for (operation, value) in ordered(&op.ops, MORPH_TO_ORDER) {
                 match operation.as_str() {
-                    // Lighthouse ignores a `connect` of `null`.
-                    "connect" if !value.is_null() => {
+                    "connect" => {
                         let (id, alias) = morph_target(context, &morph, value).await?;
                         set_link(attributes, &morph.id_column, id)?;
                         set_link(attributes, &morph.type_column, alias)?;
@@ -538,10 +537,9 @@ pub(crate) async fn apply_before(
             let defs = op_fields(shared, &op, operation);
             match operation.as_str() {
                 "connect" => {
-                    if !value.is_null()
-                        && find(context, &relation.related.table, &relation.foreign, value)
-                            .await?
-                            .is_none()
+                    if find(context, &relation.related.table, &relation.foreign, value)
+                        .await?
+                        .is_none()
                     {
                         return Err(Error::client(format!(
                             "No query results for model [{}] {}",
@@ -650,7 +648,7 @@ pub(crate) async fn apply_after(
                     let defs = op_fields(shared, &op, operation);
                     match operation.as_str() {
                         "create" | "upsert" => {
-                            let current = if single && !value.is_null() {
+                            let current = if single {
                                 current_related(context, &related.table, &link).await?
                             } else {
                                 None

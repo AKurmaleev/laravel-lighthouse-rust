@@ -218,7 +218,11 @@ pub(crate) async fn run(shared: &Shared, plan: &FieldPlan, call: Call<'_>) -> Re
             1,
         )?);
     }
-    let (mut final_args, nested) = if matches!(plan.resolver, Resolver::CreateMany | Resolver::UpdateMany) {
+    let many = matches!(
+        plan.resolver,
+        Resolver::CreateMany | Resolver::UpdateMany | Resolver::UpsertMany(_)
+    );
+    let (mut final_args, nested) = if many {
         super::nested::split_many(shared, &plan.model_type, &plan.field.args, args)?
     } else if plan.is_mutation() {
         let (attributes, ops) = super::nested::split(shared, &plan.model_type, &plan.field.args, args)?;
@@ -1039,8 +1043,8 @@ async fn resolve(
     }
 }
 
-/// `@createMany` and `@updateMany` with nested operations: each item is written with its own operations before
-/// the next one, like `@create` and `@update`.
+/// The `Many` mutations with nested operations: each item is written with its own operations before the next one,
+/// like `@create`, `@update` and `@upsert`.
 async fn write_each(
     shared: &Shared,
     context: &Context,
@@ -1054,9 +1058,15 @@ async fn write_each(
 
     for (mut values, item_ops) in items.into_iter().zip(nested.items) {
         let ops = nested.ops.iter().cloned().chain(item_ops).collect();
-        let after = super::nested::apply_before(shared, context, &plan.model_type, ops, &mut values, &[], None).await?;
-        let mutation = match plan.resolver {
+        let identifying = match &plan.resolver {
+            Resolver::UpsertMany(columns) => columns.as_slice(),
+            _ => &[],
+        };
+        let after =
+            super::nested::apply_before(shared, context, &plan.model_type, ops, &mut values, identifying, None).await?;
+        let mutation = match &plan.resolver {
             Resolver::UpdateMany => update_mutation(model, values)?,
+            Resolver::UpsertMany(identifying) => upsert_mutation(model, identifying, values),
             _ => Mutation::Create {
                 table: model.table.clone(),
                 key: model.key.clone(),

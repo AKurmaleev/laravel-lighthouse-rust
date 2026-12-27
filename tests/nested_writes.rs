@@ -12,6 +12,8 @@ type Query { users: [User!]! @all }
 type Mutation {
     createPosts(inputs: [PostInput!]!): [Post!]! @createMany
     updatePosts(inputs: [PostUpdate!]!): [Post!]! @updateMany
+    upsertPosts(inputs: [PostUpsert!]!): [Post!]! @upsertMany
+    upsertTitled(inputs: [PostUpsert!]!): [Post!]! @upsertMany(model: "Post", identifyingColumns: ["title"])
 }
 type User { id: ID!, name: String! }
 type Post {
@@ -30,6 +32,13 @@ input PostInput {
 input PostUpdate {
     id: ID!
     title: String
+    user: PostUser
+    comments: PostComments
+}
+input PostUpsert {
+    id: ID
+    title: String!
+    user_id: ID
     user: PostUser
     comments: PostComments
 }
@@ -93,6 +102,58 @@ async fn a_failing_nested_operation_rolls_back_every_item_of_create_many() {
     let app = app().await;
 
     app.graphql(r#"mutation { createPosts(inputs: [{ title: "Kept", user_id: 1 }, { title: "Bad", user: { connect: 99 } }]) { id } }"#)
+        .await
+        .assert_graphql_error_message("No query results for model [User] 99");
+    app.assert_database_count("posts", 4).await;
+}
+
+#[laravel::test]
+async fn upsert_many_runs_the_nested_operations_of_each_item() {
+    let app = app().await;
+
+    app.graphql(
+        r#"mutation { upsertPosts(inputs: [
+            { id: 1, title: "Changed", user: { connect: 2 }, comments: { delete: [1], create: [{ body: "new" }] } }
+            { title: "Fresh", user: { create: { name: "Nina", email: "nina@example.com", password: "p" } } }
+            { id: 2, title: "Kept", comments: { create: [{ body: "other" }] } }
+        ]) { id user { id } comments { body } } }"#,
+    )
+    .await
+    .assert_graphql_ok()
+    .assert_json_path(
+        "data.upsertPosts",
+        json!([
+            { "id": "1", "user": { "id": "2" }, "comments": [{ "body": "new" }] },
+            { "id": "5", "user": { "id": "4" }, "comments": [] },
+            { "id": "2", "user": { "id": "1" }, "comments": [{ "body": "other" }] }
+        ]),
+    );
+}
+
+#[laravel::test]
+async fn upsert_many_by_identifying_columns_runs_nested_operations() {
+    let app = app().await;
+
+    app.graphql(
+        r#"mutation { upsertTitled(inputs: [
+            { title: "Twice", user: { connect: 1 }, comments: { create: [{ body: "first" }] } }
+            { title: "Twice", comments: { create: [{ body: "second" }] } }
+        ]) { id user { id } comments { body } } }"#,
+    )
+    .await
+    .assert_graphql_ok()
+    .assert_json_path(
+        "data.upsertTitled.1",
+        json!({ "id": "5", "user": { "id": "1" }, "comments": [{ "body": "first" }, { "body": "second" }] }),
+    );
+    app.assert_database_count("posts", 5).await;
+}
+
+#[laravel::test]
+async fn a_failing_nested_operation_rolls_back_every_item_of_upsert_many() {
+    let app = app().await;
+
+    app.graphql(r#"mutation { upsertPosts(inputs: [{ title: "Kept", user_id: 1 }, { title: "Bad", user: { connect: 99 } }]) { id } }"#)
         .await
         .assert_graphql_error_message("No query results for model [User] 99");
     app.assert_database_count("posts", 4).await;
@@ -176,6 +237,101 @@ async fn belongs_to_disconnect_runs_after_connect() {
     .await
     .assert_graphql_ok()
     .assert_json_path("data.editUser.country", json!(null));
+}
+
+#[laravel::test]
+async fn a_null_operation_changes_nothing() {
+    let schema = Lighthouse::new().schema_sdl(
+        r#"
+        type Query { users: [User!]! @all }
+        type Mutation { editUser(input: UserEdit! @spread): User! @update }
+        type User {
+            id: ID!
+            country: Country @belongsTo
+            posts: [Post!]! @hasMany
+            roles: [Role!]! @belongsToMany @orderBy(column: "id")
+        }
+        type Post { id: ID! }
+        type Role { id: ID! }
+        type Country { id: ID! }
+        input UserEdit { id: ID!, country: UserCountry, posts: UserPosts, roles: UserRoles }
+        input UserCountry {
+            create: CountryValues
+            connect: ID
+            update: CountryValues
+            upsert: CountryValues
+            disconnect: Boolean
+            delete: Boolean
+        }
+        input CountryValues { id: ID, name: String }
+        input UserPosts {
+            create: [PostValues!]
+            update: [PostValues!]
+            upsert: [PostValues!]
+            connect: [ID!]
+            disconnect: [ID!]
+            delete: [ID!]
+        }
+        input PostValues { id: ID, title: String }
+        input UserRoles {
+            sync: [ID!]
+            syncWithoutDetaching: [ID!]
+            create: [RoleValues!]
+            update: [RoleValues!]
+            upsert: [RoleValues!]
+            delete: [ID!]
+            connect: [ID!]
+            disconnect: [ID!]
+        }
+        input RoleValues { id: ID, name: String }
+        "#,
+    );
+    let app = common::app_from(common::configure_with(LighthouseServiceProvider::new(schema))).await;
+    app.graphql(r#"mutation { editUser(input: { id: 1, country: { connect: 1 } }) { id } }"#)
+        .await
+        .assert_graphql_ok();
+
+    app.graphql(
+        r#"mutation { editUser(input: {
+            id: 1
+            country: { create: null, connect: null, update: null, upsert: null, disconnect: null, delete: null }
+            posts: { create: null, update: null, upsert: null, connect: null, disconnect: null, delete: null }
+            roles: {
+                sync: null, syncWithoutDetaching: null, create: null, update: null
+                upsert: null, delete: null, connect: null, disconnect: null
+            }
+        }) { country { id } posts { id } roles { id } } }"#,
+    )
+    .await
+    .assert_graphql_ok()
+    .assert_json_path(
+        "data.editUser",
+        json!({ "country": { "id": "1" }, "posts": [{ "id": "1" }, { "id": "2" }], "roles": [{ "id": "1" }, { "id": "2" }] }),
+    );
+}
+
+#[laravel::test]
+async fn a_null_sync_keeps_the_attached_rows() {
+    let app = relations().await;
+
+    app.graphql(r#"mutation { editUser(input: { id: 1, roles: { sync: null } }) { roles { id } } }"#)
+        .await
+        .assert_graphql_ok()
+        .assert_json_path("data.editUser.roles", json!([{ "id": "1" }, { "id": "2" }]));
+    app.assert_database_count("role_user", 3).await;
+}
+
+#[laravel::test]
+async fn a_null_belongs_to_connect_keeps_the_foreign_key() {
+    let app = relations().await;
+    app.graphql(r#"mutation { editUser(input: { id: 1, country: { connect: 1 } }) { id } }"#)
+        .await
+        .assert_graphql_ok();
+
+    app.graphql(r#"mutation { editUser(input: { id: 1, country: { connect: null } }) { country { id } } }"#)
+        .await
+        .assert_graphql_ok()
+        .assert_json_path("data.editUser.country.id", "1");
 }
 
 #[laravel::test]
@@ -329,7 +485,13 @@ async fn morph_to() -> Application {
         type Role { id: ID! }
         union Commentable = Post | User
         type Comment { id: ID!, commentable: Commentable @morphTo }
-        input CommentableInput { connect: CommentableKey }
+        input CommentableInput {
+            connect: CommentableKey
+            create: CommentableValues
+            update: CommentableValues
+            upsert: CommentableValues
+        }
+        input CommentableValues { id: ID, title: String }
         input CommentableKey { type: String!, id: ID }
         "#,
     );
@@ -378,4 +540,26 @@ async fn a_morph_to_connect_needs_a_known_alias_and_an_existing_row() {
         json!({ "id": 1, "commentable_id": 2, "commentable_type": "user" }),
     )
     .await;
+}
+
+#[laravel::test]
+async fn a_morph_to_ignores_create_update_and_upsert() {
+    let app = morph_to().await;
+
+    app.graphql(
+        r#"mutation { updateComment(id: 1, commentable: {
+            create: { title: "New" }, update: { id: 1, title: "Edited" }, upsert: { id: 2, title: "Upserted" }
+        }) { id } }"#,
+    )
+    .await
+    .assert_graphql_ok();
+    app.assert_database_has(
+        "comments",
+        json!({ "id": 1, "commentable_id": 1, "commentable_type": "post" }),
+    )
+    .await;
+    app.assert_database_count("posts", 4).await;
+    app.assert_database_missing("posts", json!({ "title": "Edited" })).await;
+    app.assert_database_missing("posts", json!({ "title": "Upserted" }))
+        .await;
 }
