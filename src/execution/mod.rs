@@ -601,6 +601,8 @@ impl GraphQL {
         mut request: crate::engine::Request,
         context: Context,
     ) -> crate::engine::Response {
+        analysis::apply_boolean_defaults(&mut request);
+
         // The engine reports parse failures.
         if let Some(max) = self.shared.lighthouse.settings.max_query_complexity
             && let Ok(document) = request.parsed_query().cloned()
