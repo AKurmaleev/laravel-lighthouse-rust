@@ -20,7 +20,10 @@ Cargo rebuilds changed code.
 
 Each case boots a fresh Laravel app on each side with its own in-memory SQLite
 database. Both use [the same schema](schema.graphql), [initial rows](notes.sql)
-and GraphQL request.
+and GraphQL request. A second set of tables in the same file (writers, profiles,
+badges, articles, topics, images and users) covers writes, relations, input
+directives and access checks. [One query](snapshot.sql) reads those tables before
+and after each request on both sides.
 
 See [directive coverage](COVERAGE.md) for the list of directives these requests reach or miss.
 
@@ -135,6 +138,96 @@ PHP selects rows by title alone. Rust rejects the mutation and leaves every row
 unchanged. Passing `null` or `[]` selects no rows on either side.
 Run `composer test -- --filter 'by title'` to compare these cases.
 
+## Library requests
+
+Run `composer test -- --filter test_library` for these groups. Each case states
+the response and the rows that every table gains and loses. All other rows and
+all notes must stay unchanged.
+
+- [Writes](tests/WriteCases.php): `@create`, `@update`, `@upsert` and their
+  `Many` forms, with omitted and null values, unknown IDs, rollback, repeated
+  fields and aliases.
+- [Nested writes](tests/NestedWriteCases.php): operations on `belongsTo`,
+  `hasOne`, `hasMany`, `morphOne`, `morphMany`, `morphTo` and `belongsToMany`
+  inputs, and `@nest`.
+- [Relation reads](tests/RelationReadCases.php): `@belongsTo`, `@hasOne`,
+  `@hasOneThrough`, `@morphOne`, `@morphTo`, `@with` and `@withCount`.
+- [Inputs](tests/InputCases.php): `@trim`, `@convertEmptyStringsToNull`,
+  `@drop`, `@inject`, `@rules` and `@rulesForArray`.
+- [Variables](tests/VariableCases.php): `@skip`, `@include` and variable
+  defaults or omissions in filters and writes.
+- [Access](tests/AccessCases.php): `@auth`, `@guard`, `@can`, `@canFind`,
+  `@canModel`, `@canQuery`, `@canResolved` and `@whereAuth`. A request names a
+  seeded user. Both sides define the same
+  [policy](tests/ArticlePolicy.php) and `admin` gate.
+
+The shared schema has `through` on `@hasOneThrough` and `morphName` on one
+`@morphOne` for Rust. PHP reads both from the model. `@can` names its model
+because PHP cannot infer one for an `Int` field.
+
+When a required root field fails, PHP omits `data` and Rust sends `data: null`.
+These cases count as the same result.
+
+### Known differences
+
+Each of these cases has a `rust` expectation beside the PHP one. The case names
+state the difference.
+
+Omitted variables and empty strings:
+
+- A variable that the request omits becomes `null` in Rust writes, both for a
+  direct argument and for an input object field. PHP leaves the argument absent.
+  Rust then clears nullable columns that PHP keeps, loses the argument default
+  from the schema, and fails on columns that do not accept `null`.
+- Rust turns an empty or blank string into `null` even when the argument type is
+  `String!`. PHP converts only nullable strings by default, and also keeps a
+  `String!` under a field level `@convertEmptyStringsToNull`. `@rules(apply:
+  ["min:3"])` on a `String!` therefore rejects `""` in Rust and accepts it in PHP.
+
+Nested writes:
+
+- `@createMany` and `@updateMany` do not run nested relation operations in Rust.
+  The relation name is written as a column, which fails. A nested connect to a
+  missing row in `@createMany` reports the same internal error.
+- Rust runs the operations of a `belongsToMany` input in the order that the
+  client wrote them. PHP uses a fixed order: `sync`, `syncWithoutDetaching`,
+  `create`, `update`, `upsert`, `delete`, `connect`, `disconnect`. With `create`
+  before `sync`, Rust detaches the row it has just created. `disconnect` before
+  `connect` of one ID ends attached in Rust and detached in PHP.
+- On `hasMany`, `disconnect` before `connect` of one ID keeps the row in Rust.
+  `delete` before `update` of one ID fails in Rust and succeeds in PHP, which
+  runs `update` first.
+- `sync` and `syncWithoutDetaching` do not write new pivot values to rows that
+  are already attached.
+- A `connect` of an attached row is ignored in Rust and fails on the unique pivot
+  index in PHP. With a pivot value on only one of two connected rows, PHP fails.
+- A nested `update` of an unattached `belongsToMany` row edits it in both. PHP
+  also attaches it.
+- A nested `hasOne` `create` adds a second row in Rust when one exists. PHP
+  refuses. A nested `hasOne` or `morphOne` `upsert` without an ID adds a second
+  row in Rust. PHP updates the existing one.
+- Rust limits `disconnect` and `delete` to the parent's own rows and refuses an
+  `upsert` of another parent's row. PHP applies all of them to any row.
+- A nested `update` of another parent's row edits it in both. PHP also moves it
+  to this parent.
+- A `null` value for a whole `hasMany` input fails in PHP and is ignored in Rust.
+- A `morphTo` `connect` to a missing ID stores a dangling key in Rust, and a type
+  given as `Article` in place of the alias `article` is accepted. PHP refuses both.
+- A `morphTo` `delete` removes the related row in PHP. Rust only clears the columns.
+- PHP ignores a `belongsTo` input inside `@nest`. Rust connects it.
+
+Other results:
+
+- After a required mutation field fails, PHP runs no further fields. Rust runs
+  the next one and keeps its write.
+- `@upsert` with `identifyingColumns` and the ID of another row fails in PHP.
+  Rust updates the row that matches the columns.
+- A mutation or query whose only field is skipped returns `data` as `[]` in PHP
+  and `{}` in Rust, which is what the GraphQL specification asks for.
+- `@canResolved` rejects a result that does not exist in PHP. Rust returns `null`.
+- Error messages differ for a missing or null required input, an unknown update
+  ID, a nested connect to a missing row and a missing `@canFind` model.
+
 Give each case a unique name across all providers. Specify the request and the
 expected `notes` for a filter or `data` for a model read. Use `error` for an
 expected GraphQL error.
@@ -144,6 +237,11 @@ including previously deleted rows, or `removed` for IDs physically removed by
 `@forceDelete`. Use `rustDeleted`, `rustRemoved`, `rustIds` or `rustError` for a known
 mutation difference and explain it in the case name. Remove the separate
 expectation when Rust matches PHP.
+
+A library case has a `request`, an `expected` outcome and, for a known
+difference, a `rust` outcome that replaces it. An outcome holds `data`, the
+`errors` with their paths, and the rows that each table gains (`add`) and loses
+(`drop`). A request may name a `user` ID.
 
 Keep both lockfiles in this directory under version control. When changing the PHP
 reference, update its exact version in `composer.json`, run `composer update nuwave/lighthouse`

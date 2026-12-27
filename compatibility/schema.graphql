@@ -289,3 +289,342 @@ type Mutation {
         @restore
         @orderBy(column: "id", direction: ASC)
 }
+
+# The library types cover writes, single-model relations, input directives and access checks.
+
+type Writer {
+    id: ID!
+    name: String!
+    bio: String
+    articles: [Article!]! @hasMany @orderBy(column: "id", direction: ASC)
+    profile: Profile @hasOne
+    badge: Badge @hasOneThrough(through: "Profile")
+    avatar: Image @morphOne(morphName: "imageable")
+    articlesCount: Int! @withCount(relation: "articles") @rename(attribute: "articles_count")
+    loadedArticles: [Article!]! @with(relation: "articles") @rename(attribute: "articles")
+}
+
+type Profile {
+    id: ID!
+    motto: String
+    writer: Writer @belongsTo
+}
+
+type Badge {
+    id: ID!
+    label: String!
+}
+
+type Article {
+    id: ID!
+    title: String!
+    summary: String
+    status: String!
+    writer: Writer @belongsTo
+    topics: [Topic!]! @belongsToMany @orderBy(column: "id", direction: ASC)
+    images: [Image!]! @morphMany @orderBy(column: "id", direction: ASC)
+    topicsCount: Int! @withCount(relation: "topics") @rename(attribute: "topics_count")
+}
+
+type Topic {
+    id: ID!
+    name: String!
+    pivot: ArticleTopic
+}
+
+type ArticleTopic {
+    weight: Int
+}
+
+type Image {
+    id: ID!
+    url: String!
+    imageable: Imageable @morphTo
+}
+
+union Imageable = Writer | Article
+
+extend type Query {
+    writers: [Writer!]! @all @orderBy(column: "id", direction: ASC)
+    articles: [Article!]! @all @orderBy(column: "id", direction: ASC)
+    profiles: [Profile!]! @all @orderBy(column: "id", direction: ASC)
+    images: [Image!]! @all @orderBy(column: "id", direction: ASC)
+}
+
+input CreateWriterInput {
+    name: String!
+    bio: String
+    articles: CreateArticlesRelation
+    profile: CreateProfileRelation
+    avatar: CreateImageRelation
+}
+
+input UpdateWriterInput {
+    id: ID!
+    name: String
+    bio: String
+    articles: UpdateArticlesRelation
+    profile: UpdateProfileRelation
+    avatar: UpdateImageRelation
+}
+
+input UpsertWriterInput {
+    id: ID
+    name: String
+    bio: String
+}
+
+input CreateArticlesRelation {
+    create: [CreateArticleInput!]
+    upsert: [UpsertArticleInput!]
+    connect: [ID!]
+}
+
+input UpdateArticlesRelation {
+    create: [CreateArticleInput!]
+    update: [UpdateArticleInput!]
+    upsert: [UpsertArticleInput!]
+    connect: [ID!]
+    disconnect: [ID!]
+    delete: [ID!]
+}
+
+input CreateProfileRelation {
+    create: CreateProfileInput
+}
+
+input UpdateProfileRelation {
+    create: CreateProfileInput
+    update: UpdateProfileInput
+    upsert: UpsertProfileInput
+    delete: ID
+}
+
+input CreateProfileInput {
+    motto: String
+}
+
+input UpdateProfileInput {
+    id: ID!
+    motto: String
+}
+
+input UpsertProfileInput {
+    id: ID
+    motto: String
+}
+
+input CreateImageRelation {
+    create: CreateImageInput
+}
+
+input UpdateImageRelation {
+    create: CreateImageInput
+    upsert: UpsertImageInput
+    delete: ID
+}
+
+input CreateImageInput {
+    url: String!
+}
+
+input UpsertImageInput {
+    id: ID
+    url: String!
+}
+
+input CreateArticleInput {
+    title: String!
+    summary: String
+    status: String
+    writer: CreateWriterRelation
+    topics: CreateTopicsRelation
+    images: CreateImagesRelation
+}
+
+input UpdateArticleInput {
+    id: ID!
+    title: String
+    summary: String
+    status: String
+    writer: UpdateWriterRelation
+    topics: UpdateTopicsRelation
+}
+
+input UpsertArticleInput {
+    id: ID
+    title: String!
+    summary: String
+}
+
+input CreateImagesRelation {
+    create: [CreateImageInput!]
+}
+
+input CreateWriterRelation {
+    create: CreateWriterInput
+    connect: ID
+}
+
+input UpdateWriterRelation {
+    create: CreateWriterInput
+    connect: ID
+    update: UpdateWriterInput
+    disconnect: Boolean
+    delete: Boolean
+}
+
+input CreateTopicsRelation {
+    create: [CreateTopicInput!]
+    connect: [ID!]
+    sync: [ID!]
+}
+
+input UpdateTopicsRelation {
+    create: [CreateTopicInput!]
+    update: [UpdateTopicInput!]
+    connect: [ID!]
+    sync: [ID!]
+    syncWithoutDetaching: [ID!]
+    delete: [ID!]
+    disconnect: [ID!]
+}
+
+input CreateTopicInput {
+    name: String!
+}
+
+input UpdateTopicInput {
+    id: ID!
+    name: String
+}
+
+input UpsertTopicInput {
+    id: ID
+    name: String!
+}
+
+input WeightedTopic {
+    id: ID!
+    weight: Int
+}
+
+input WeightedTopicsRelation {
+    connect: [WeightedTopic!]
+    sync: [WeightedTopic!]
+    syncWithoutDetaching: [WeightedTopic!]
+}
+
+input WeightArticleInput {
+    id: ID!
+    topics: WeightedTopicsRelation
+}
+
+input ImageableConnect {
+    type: String!
+    id: ID!
+}
+
+input ImageableRelation {
+    connect: ImageableConnect
+    disconnect: Boolean
+    delete: Boolean
+}
+
+input CreateAttachedImageInput {
+    url: String!
+    imageable: ImageableRelation
+}
+
+input UpdateImageInput {
+    id: ID!
+    url: String
+    imageable: ImageableRelation
+}
+
+input NestedArticleDetails {
+    writer: CreateWriterRelation
+    topics: CreateTopicsRelation
+}
+
+input NestedArticleInput {
+    title: String!
+    details: NestedArticleDetails @nest
+}
+
+extend type Mutation {
+    createWriter(input: CreateWriterInput! @spread): Writer! @create
+    updateWriter(input: UpdateWriterInput! @spread): Writer @update
+    upsertWriter(input: UpsertWriterInput! @spread): Writer! @upsert
+
+    createArticle(input: CreateArticleInput! @spread): Article! @create
+    createNestedArticle(input: NestedArticleInput! @spread): Article! @create(model: "Article")
+    updateArticle(input: UpdateArticleInput! @spread): Article @update
+    weighArticle(input: WeightArticleInput! @spread): Article @update(model: "Article")
+    upsertArticle(input: UpsertArticleInput! @spread): Article! @upsert
+    createArticles(inputs: [CreateArticleInput!]!): [Article!]! @createMany
+    updateArticles(inputs: [UpdateArticleInput!]!): [Article!]! @updateMany
+    upsertArticles(inputs: [UpsertArticleInput!]!): [Article!]! @upsertMany
+
+    createTopic(name: String!): Topic! @create
+    renameArticle(id: ID!, title: String, summary: String): Article @update(model: "Article")
+    draftArticle(title: String!, summary: String = "Sketch", status: String): Article! @create(model: "Article")
+    upsertTopic(id: ID, name: String!): Topic! @upsert(identifyingColumns: ["name"])
+
+    createImage(input: CreateAttachedImageInput! @spread): Image! @create(model: "Image")
+    updateImage(input: UpdateImageInput! @spread): Image @update(model: "Image")
+}
+
+type User {
+    id: ID!
+    name: String!
+}
+
+extend type Article {
+    owner: User @belongsTo(foreignKey: "writer_id")
+}
+
+extend type Query {
+    me: User @auth
+    guardedArticles: [Article!]! @guard @all @orderBy(column: "id", direction: ASC)
+    adminArticleCount: Int! @can(ability: "admin", model: "Article") @count(model: "Article")
+    creatableArticleCount: Int! @canModel(ability: "create", model: "Article") @count(model: "Article")
+    viewArticle(id: ID! @whereKey): Article @canFind(ability: "view", find: "id") @find
+    resolvedArticle(id: ID! @whereKey): Article @canResolved(ability: "view") @find
+    viewableArticles(status: String @eq): [Article!]! @canQuery(ability: "view") @all @orderBy(column: "id", direction: ASC)
+    myArticles: [Article!]! @all @whereAuth(relation: "owner") @orderBy(column: "id", direction: ASC)
+
+    articlesTitled(title: String @trim @eq): [Article!]! @all @orderBy(column: "id", direction: ASC)
+    articlesSummarized(summary: String @convertEmptyStringsToNull @eq): [Article!]! @all @orderBy(column: "id", direction: ASC)
+    ruledArticles(title: String @rules(apply: ["min:3"]) @eq): [Article!] @all @orderBy(column: "id", direction: ASC)
+}
+
+input DroppedArticleInput {
+    title: String!
+    ignored: String @drop
+    summary: String
+}
+
+input RuledArticleInput {
+    title: String! @rules(apply: ["min:3"])
+    summary: String @rules(apply: ["max:5"])
+    status: String @rules(apply: ["required", "in:draft,published"])
+}
+
+input RuledTopicInput {
+    name: String! @rules(apply: ["min:3"])
+}
+
+extend type Mutation {
+    createTrimmedTopic(name: String! @trim): Topic! @create(model: "Topic")
+    createWriterTrimmingAll(name: String!, bio: String): Writer! @create(model: "Writer") @trim
+    createWriterNullingEmpty(name: String!, bio: String): Writer! @create(model: "Writer") @convertEmptyStringsToNull
+    createDroppedArticle(input: DroppedArticleInput! @spread): Article! @create(model: "Article")
+    createRuledArticle(input: RuledArticleInput! @spread): Article! @create(model: "Article")
+    createRuledTopics(inputs: [RuledTopicInput!]!): [Topic!]! @createMany(model: "Topic")
+    createListedTopics(inputs: [CreateTopicInput!]! @rulesForArray(apply: ["min:2"])): [Topic!]! @createMany(model: "Topic")
+
+    createMyArticle(title: String!): Article! @guard @inject(context: "user.id", name: "writer_id") @create(model: "Article")
+    updateOwnArticle(id: ID! @whereKey, title: String): Article @canFind(ability: "update", find: "id") @update(model: "Article")
+    renameArticleAsOwner(id: ID!, title: String): Article @can(ability: "update", find: "id") @update(model: "Article")
+}

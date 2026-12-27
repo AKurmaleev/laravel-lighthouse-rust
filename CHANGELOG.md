@@ -4,6 +4,46 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project follows
 [Semantic Versioning](https://semver.org/) (0.x releases may change the API between minor versions).
 
+## [0.17.0] - 2026-12-27
+
+### Added
+
+- Paginated relations can batch on PostgreSQL 14 or later in all three pagination modes. One statement returns the
+  pages and totals of a group. The order must include the related table's primary key. See
+  [paginated relations](README.md#paginated-relations) for the supported keys, indexes and fallbacks
+  ([#68](https://github.com/ozkanozcan/laravel-lighthouse-rust/issues/68)).
+- An execution conformance suite in `tests/conformance`: 201 requests with the responses the GraphQL specification
+  asks for, written against the public API only. `tests/conformance/README.md` lists the 33 cases the current
+  engine does not meet.
+- The PHP comparison suite covers `@create`, `@update`, `@upsert` and their `Many` forms, nested writes, the
+  remaining relation reads, input directives, variable defaults and the access directives: 532 comparisons over
+  69 of 92 directive names, up from 327 over 41. `compatibility/README.md` lists the 65 known differences.
+
+### Changed
+
+- Batched relation pagination runs on MySQL 8.4 or later and MariaDB 11.4 or later, not only on 8.4.x and
+  11.4.x. Older servers no longer pay a metadata read for every group.
+- A request that selects the same response key with different fields, arguments or types is rejected before any
+  resolver runs, also when one of the fields is inside a fragment or in the sub-selection of a repeated field.
+  Before, `mutation { save(x: 1) ... on Mutation { save(x: 2) } }` ran the first `save` and then returned an
+  error. Requests that put fields of different types under one response key on different object types were
+  accepted and are rejected now.
+- An object whose fields are all skipped, or that no fragment matches, is `{}` instead of `null`, and `data` is
+  `{}` when every root field is skipped.
+
+### Fixed
+
+- Direct arguments and `@spread` fields with the same name follow one precedence in either declaration order, as
+  in PHP Lighthouse: a sent direct value, the direct argument's default, a sent spread value, the spread argument's
+  default, then an input field default. Before, an object default on a `@spread` argument could replace a value
+  the client sent, and with the direct argument declared first `@create` and `@update` wrote it over that value
+  or `null`. A direct default now also replaces a sent spread value. When both values are sent, the direct value
+  is passed on, which changes the result for schemas that relied on declaration order.
+- `{ obj { a @skip(if: true) } obj { b } }` returned `obj: null` and lost `b`, because the empty first selection
+  became `null`. It returns `b` now.
+- MySQL and MariaDB: a `BIGINT UNSIGNED` value above `i64::MAX` is returned as its number instead of `true`, and
+  relations keyed on such values no longer match the wrong rows.
+
 ## [0.16.0] - 2026-12-27
 
 ### Added

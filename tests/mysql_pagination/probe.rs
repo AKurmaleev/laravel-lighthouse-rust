@@ -7,7 +7,7 @@ use laravel::db;
 use laravel::testing::prelude::*;
 use laravel_lighthouse::query::Condition;
 use laravel_lighthouse::{Lighthouse, LighthouseServiceProvider, MakesGraphQLRequests};
-use serde_json::Value as Json;
+use serde_json::{Value as Json, json};
 
 use super::{app_with_pool, reads};
 
@@ -301,7 +301,7 @@ async fn unsigned_and_shared_through_keys_match() {
             pair.same_data(&query).await;
         }
     }
-    // An unsigned link that JSON cannot hold as i64 must not match in SQL only.
+    // A link beyond i64::MAX matches its number exactly, in the batch and for each parent.
     pair.run(&[
         "ALTER TABLE probe_unsigned_authors MODIFY code BIGINT",
         "UPDATE probe_unsigned_authors SET code = NULL WHERE code < 0",
@@ -309,8 +309,109 @@ async fn unsigned_and_shared_through_keys_match() {
         "UPDATE probe_unsigned_authors SET code = 18446744073709551615 WHERE id = 4",
     ])
     .await;
-    pair.same("{ parents { posts(first: 5) { data { id } paginatorInfo { total } } } }")
+    let (response, reads) = pair
+        .same("{ parents { posts(first: 5) { data { id } paginatorInfo { total } } } }")
         .await;
+    assert!(response.get("errors").is_none(), "{response}");
+    assert_eq!(
+        response["data"]["parents"][1]["posts"],
+        json!({ "data": [{ "id": "5" }], "paginatorInfo": { "total": 1 } })
+    );
+    // Root, metadata, page, and both queries of the parent with a repeated link.
+    assert!(reads <= 5, "{reads} reads");
+}
+
+fn wide_value_schema() -> Lighthouse {
+    Lighthouse::new()
+        .model_table("Item", "probe_unsigned_values", "id")
+        .schema_sdl(
+            r#"type Query { items: [Item!]! @all @orderBy(column: "id") }
+            type Item {
+                id: ID!
+                big: String
+                number: Float @rename(attribute: "big")
+                flag: Boolean
+                switch: Boolean
+                price: String
+                low: String
+            }"#,
+        )
+}
+
+// Unsigned integers beyond i64::MAX keep their number. Booleans, BIT, decimals, signed
+// integers and NULL decode as before.
+#[laravel::test]
+#[ignore = "requires a fresh disposable MySQL or MariaDB database named lighthouse_test"]
+async fn unsigned_integers_beyond_i64_keep_their_number() {
+    let pair = Pair::new(wide_value_schema, 4).await;
+    pair.run(&[
+        "CREATE TABLE probe_unsigned_values (id BIGINT UNSIGNED PRIMARY KEY, big BIGINT UNSIGNED NULL,
+            flag TINYINT(1) NULL, switch BIT(1) NULL, price DECIMAL(20,0) UNSIGNED NULL, low BIGINT NULL)",
+        "INSERT INTO probe_unsigned_values VALUES
+            (1, NULL, NULL, NULL, NULL, NULL),
+            (9223372036854775808, 9223372036854775807, 0, b'0', 1, -1),
+            (18446744073709551615, 18446744073709551615, 1, b'1', 18446744073709551615, -9223372036854775808)",
+    ])
+    .await;
+    let (response, _) = pair.same("{ items { id big number flag switch price low } }").await;
+    assert_eq!(
+        response,
+        json!({ "data": { "items": [
+            { "id": "1", "big": null, "number": null, "flag": null, "switch": null, "price": null, "low": null },
+            {
+                "id": "9223372036854775808", "big": "9223372036854775807", "number": 9223372036854775807_u64,
+                "flag": false, "switch": false, "price": "1", "low": "-1"
+            },
+            {
+                "id": "18446744073709551615", "big": "18446744073709551615", "number": 18446744073709551615_u64,
+                "flag": true, "switch": true, "price": "18446744073709551615", "low": "-9223372036854775808"
+            },
+        ] } })
+    );
+}
+
+fn unsigned_parent_schema() -> Lighthouse {
+    Lighthouse::new()
+        .model_table("Parent", "probe_huge_parents", "id")
+        .model_table("Child", "probe_huge_children", "id")
+        .schema_sdl(
+            r#"type Query { parents: [Parent!]! @all @orderBy(column: "id") }
+            type Parent {
+                id: ID!
+                children: [Child!]! @hasMany(foreignKey: "parent_id") @orderBy(column: "id")
+                pages: [Child!]! @hasMany(relation: "children", foreignKey: "parent_id", type: PAGINATOR)
+                    @orderBy(column: "id")
+            }
+            type Child { id: ID! }"#,
+        )
+}
+
+// Neighbouring parent keys beyond i64::MAX are equal as doubles. Each keeps its own children.
+#[laravel::test]
+#[ignore = "requires a fresh disposable MySQL or MariaDB database named lighthouse_test"]
+async fn unsigned_parent_keys_beyond_i64_load_their_own_children() {
+    let pair = Pair::new(unsigned_parent_schema, 4).await;
+    pair.run(&[
+        "CREATE TABLE probe_huge_parents (id BIGINT UNSIGNED PRIMARY KEY)",
+        "INSERT INTO probe_huge_parents VALUES (1),(2),(3),(4),(5),(6),
+            (18446744073709551614),(18446744073709551615)",
+        "CREATE TABLE probe_huge_children (id INT PRIMARY KEY, parent_id BIGINT UNSIGNED, INDEX (parent_id))",
+        "INSERT INTO probe_huge_children VALUES (1,1),(2,18446744073709551614),(3,18446744073709551615)",
+    ])
+    .await;
+    let (response, _) = pair
+        .same("{ parents { children { id } pages(first: 5) { data { id } paginatorInfo { total } } } }")
+        .await;
+    assert!(response.get("errors").is_none(), "{response}");
+    for (parent, child) in [(0, "1"), (6, "2"), (7, "3")] {
+        let parent = &response["data"]["parents"][parent];
+        assert_eq!(parent["children"], json!([{ "id": child }]), "{response}");
+        assert_eq!(
+            parent["pages"],
+            json!({ "data": [{ "id": child }], "paginatorInfo": { "total": 1 } }),
+            "{response}"
+        );
+    }
 }
 
 fn owned_schema(table: &'static str, parents: &'static str) -> impl Fn() -> Lighthouse {

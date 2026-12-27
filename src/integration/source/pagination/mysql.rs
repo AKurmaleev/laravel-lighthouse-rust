@@ -4,6 +4,7 @@ mod indexed;
 mod layout;
 
 use ::laravel::Result;
+use ::laravel::config::database::Source;
 use ::laravel::db::{self, Builder, col};
 use serde_json::Value as Json;
 
@@ -69,18 +70,6 @@ async fn via(
 ) -> Result<Option<Builder>> {
     let links = builder(&pivot.query, tables, false)
         .filter(col(&partition.column).is_in(partition.keys.iter().map(bind).collect::<Vec<_>>()));
-    // PivotRows converts the link to a JSON key before matching it in Rust.
-    // A SQL join would also match unsigned values that cannot round-trip as i64.
-    if layout.unsigned_link
-        && exceeds(
-            links.clone().filter(col(&pivot.related_pivot_key).gt(i64::MAX)),
-            0,
-            layout.max_packet,
-        )
-        .await?
-    {
-        return Ok(None);
-    }
     let related = builder(query, tables, false).select((
         col(&query.orders[0].column).alias("pk"),
         col(&pivot.related_key).alias("target"),
@@ -156,6 +145,19 @@ fn page_query(input: Builder, query: &QuerySpec, partition: &Partition, via: boo
         .order_by(position)
 }
 
+// The server behind a connection. A name registered again for another endpoint is asked again.
+fn server_key(connection: &db::Connection) -> Option<(String, String)> {
+    let endpoint = match &connection.configuration().source {
+        Source::Url(url) => url.clone(),
+        #[cfg(feature = "mysql")]
+        Source::MySql(options) | Source::MariaDb(options) => {
+            format!("{}:{}:{:?}", options.host, options.port, options.socket)
+        }
+        _ => return None,
+    };
+    Some((connection.name().to_owned(), endpoint))
+}
+
 pub(super) async fn load(
     connection: &db::Connection,
     source: &LaravelSource,
@@ -186,7 +188,27 @@ pub(super) async fn load(
         return Ok(None);
     }
 
-    let Some(layout) = layout::inspect(connection.driver(), &query, pivot.as_ref(), &partition).await? else {
+    // Without this, every group on an older server would pay for a metadata read and then decline.
+    // The lock is never held across the read: first requests may each ask, and record the same answer.
+    let server = server_key(connection);
+    if let Some(server) = &server
+        && source
+            .unbatchable_servers
+            .lock()
+            .is_ok_and(|servers| servers.contains(server))
+    {
+        return Ok(None);
+    }
+    let unbatchable = || {
+        if let Some(server) = server
+            && let Ok(mut servers) = source.unbatchable_servers.lock()
+        {
+            servers.insert(server);
+        }
+    };
+
+    let Some(layout) = layout::inspect(connection.driver(), &query, pivot.as_ref(), &partition, unbatchable).await?
+    else {
         return Ok(None);
     };
     let pages = if let Some(link) = &pivot {

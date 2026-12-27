@@ -57,6 +57,57 @@ final class NoteAssertions
         self::assertSameRows(array_values($remaining), $result->after, "$engine remaining notes after force delete");
     }
 
+    /**
+     * Check a library request: the response, the rows each table gained and lost, and that no note changed.
+     *
+     * @param  array{data: mixed, errors?: list<array<string, mixed>>, add?: array<string, list<array>>, drop?: array<string, list<array>>}  $expected
+     */
+    public static function assertLibrary(string $engine, stdClass $result, array $expected): void
+    {
+        if (isset($expected['errors'])) {
+            Assert::assertSame(200, $result->status, "$engine HTTP status");
+
+            // PHP omits `data` where Rust sends `null`. Both mean that the request returned nothing.
+            $actual = ['data' => $result->body->data ?? null, 'errors' => []];
+            foreach ($result->body->errors ?? [] as $error) {
+                $summary = ['message' => $error->message, 'path' => $error->path ?? null];
+                if (isset($error->extensions->validation)) {
+                    $summary['validation'] = (array) $error->extensions->validation;
+                }
+                $actual['errors'][] = $summary;
+            }
+
+            Assert::assertSame(
+                json_encode(['data' => $expected['data'], 'errors' => $expected['errors']], JSON_THROW_ON_ERROR | JSON_PRETTY_PRINT),
+                json_encode($actual, JSON_THROW_ON_ERROR | JSON_PRETTY_PRINT),
+                "$engine GraphQL response",
+            );
+        } else {
+            self::assertResponse($engine, $result, $expected['data']);
+        }
+
+        self::assertSameRows($result->before, $result->after, "$engine changed notes");
+
+        foreach (get_object_vars($result->tables_before) as $table => $rows) {
+            foreach ($expected['drop'][$table] ?? [] as $row) {
+                $index = array_search($row, $rows, true);
+                Assert::assertNotFalse($index, "$engine $table had no row ".json_encode($row));
+                array_splice($rows, $index, 1);
+            }
+
+            array_push($rows, ...($expected['add'][$table] ?? []));
+            // snapshot.sql orders every table by its leading columns, which are unique.
+            usort($rows, static fn (array $a, array $b): int => $a <=> $b);
+
+            Assert::assertSame($rows, $result->tables_after->{$table}, "$engine $table rows");
+        }
+    }
+
+    public static function assertSameTables(stdClass $expected, stdClass $actual): void
+    {
+        Assert::assertSame(get_object_vars($expected), get_object_vars($actual), 'PHP and Rust started with different rows.');
+    }
+
     public static function assertRejectedMutation(string $engine, stdClass $result, string $message): void
     {
         self::assertErrorResponse($engine, $result, ['notes' => null], $message);
@@ -124,8 +175,8 @@ final class NoteAssertions
         Assert::assertSame(array_map(get_object_vars(...), $expected), array_map(get_object_vars(...), $actual), $message);
     }
 
-    /** @param  array<string, mixed>  $data */
-    private static function assertResponse(string $engine, stdClass $result, array $data): void
+    /** @param  array<string, mixed>|stdClass|null  $data An empty object is written as `(object) []`. */
+    private static function assertResponse(string $engine, stdClass $result, array|stdClass|null $data): void
     {
         Assert::assertSame(200, $result->status, "$engine HTTP status");
         Assert::assertSame(

@@ -5,10 +5,12 @@ mod args;
 mod cache;
 mod conditions;
 mod eager;
+mod empty;
 #[cfg(feature = "laravel")]
 pub(crate) mod enhancement;
 mod input;
 mod loader;
+mod merging;
 mod nested;
 mod nulls;
 mod plan;
@@ -26,6 +28,7 @@ use crate::engine::dynamic::{
 };
 use crate::engine::{QueryPathNode, SDLExportOptions};
 
+use self::empty::{EmptyObjects, Finder};
 use self::loader::BatchLoader;
 use self::plan::{FieldPlan, Resolver, plan_field};
 use self::repeats::Resolutions;
@@ -86,13 +89,7 @@ fn row_from_args(args: &crate::engine::dynamic::ObjectAccessor<'_>) -> Row {
 }
 
 // async-graphql resolves omitted nullable variables to null, suppressing argument defaults.
-fn omit_undefined<'a>(
-    ctx: &crate::engine::Context<'_>,
-    args: &mut Row,
-    plan: &'a FieldPlan,
-    document: &Document,
-    omitted: &mut Vec<&'a InputValueDef>,
-) {
+fn omit_undefined(ctx: &crate::engine::Context<'_>, args: &mut Row, plan: &FieldPlan, document: &Document) {
     use std::collections::HashSet;
 
     use crate::engine::Name;
@@ -252,21 +249,28 @@ fn omit_undefined<'a>(
 
     for def in &plan.field.args {
         let Some(raw) = argument(&def.name) else { continue };
-        let spread = def.has_directive("spread");
-        if plan.tracks_missing_variables || spread {
+        if plan.tracks_missing_variables || def.has_directive("spread") {
             restore_filter(document, def, raw, args, &missing.0, model_read);
         }
-
-        // An omitted direct argument must not shadow a spread default as an explicit null.
-        if plan.coerce_spread
-            && !spread
-            && let Value::Variable(name) = raw
-            && missing.0.contains(name)
-            && args.get(&def.name).is_some_and(Json::is_null)
-        {
-            omitted.push(def);
-        }
     }
+}
+
+/// The arguments the client did not send: left out of the query, or given an omitted variable. Their values are
+/// defaults, which matter only when @spread merges them with other arguments.
+fn unsent_args<'a>(ctx: &crate::engine::Context<'_>, plan: &'a FieldPlan) -> Vec<&'a InputValueDef> {
+    if !plan.field.args.iter().any(|def| def.has_directive("spread")) {
+        return Vec::new();
+    }
+    let missing = ctx.data_opt::<analysis::MissingVariables>();
+    plan.field
+        .args
+        .iter()
+        .filter(|def| match ctx.item.node.get_argument(&def.name).map(|arg| &arg.node) {
+            None => true,
+            Some(crate::engine::QueryValue::Variable(name)) => missing.is_some_and(|missing| missing.0.contains(name)),
+            Some(_) => false,
+        })
+        .collect()
 }
 
 fn graphql_error(shared: &Shared, error: Error, path: Option<QueryPathNode<'_>>) -> crate::engine::Error {
@@ -287,12 +291,8 @@ fn graphql_error(shared: &Shared, error: Error, path: Option<QueryPathNode<'_>>)
 
 fn object_field(shared: &Arc<Shared>, plan: FieldPlan) -> Field {
     let field_def = plan.field.clone();
-    let simple_leaf = plan.simple
-        && !field_def.ty.is_list()
-        && shared
-            .document
-            .get(field_def.ty.base())
-            .is_none_or(|ty| matches!(ty.kind, Kind::Scalar | Kind::Enum { .. }));
+    let composite = shared.document.is_composite(field_def.ty.base());
+    let simple_leaf = plan.simple && !field_def.ty.is_list() && !composite;
     let has_codec_args = input::needed(&shared.document, &shared.lighthouse, &field_def.args);
     let plan = Arc::new(plan);
     let resolver_shared = Arc::clone(shared);
@@ -304,7 +304,7 @@ fn object_field(shared: &Arc<Shared>, plan: FieldPlan) -> Field {
             && ctx.data_opt::<Context>().is_some()
         {
             let json = resolve::attribute_value(row_from_parent(ctx.parent_value), attribute);
-            return match to_field_value(&resolver_shared, &plan.field.ty, json, Some(&plan.model.name)) {
+            return match to_field_value(&resolver_shared, &plan.field.ty, json, Some(&plan.model.name), None) {
                 Ok(value) => FieldFuture::Value(value),
                 Err(error) => {
                     let error = graphql_error(&resolver_shared, error, ctx.path_node);
@@ -325,9 +325,8 @@ fn object_field(shared: &Arc<Shared>, plan: FieldPlan) -> Field {
                 let loader = ctx.data::<DataLoader<BatchLoader>>().ok();
                 let root = row_from_parent(ctx.parent_value);
                 let mut args = row_from_args(&ctx.args);
-                let mut omitted = Vec::new();
                 if plan.tracks_missing_variables || plan.coerce_spread {
-                    omit_undefined(ctx.ctx, &mut args, &plan, &shared.document, &mut omitted);
+                    omit_undefined(ctx.ctx, &mut args, &plan, &shared.document);
                 }
                 let sent = has_codec_args.then(|| {
                     crate::engine::schema_value(crate::engine::Value::Object(ctx.args.as_index_map().clone()))
@@ -338,22 +337,20 @@ fn object_field(shared: &Arc<Shared>, plan: FieldPlan) -> Field {
                     root,
                     args,
                     sent,
-                    omitted,
+                    unsent: unsent_args(ctx.ctx, &plan),
                 };
                 run(&shared, &plan, call).await
             });
 
             // Reading a stored attribute again is cheaper than remembering it.
             let result = match (ctx.data_opt::<Resolutions>(), &ctx.path_node) {
-                (Some(resolutions), Some(path)) if !plan.simple => {
-                    resolutions.once(path, &ctx.item.node, resolution).await
-                }
+                (Some(resolutions), Some(path)) if !plan.simple => resolutions.once(path, resolution).await,
                 _ => resolution.await,
             };
-            let result = match result {
-                Ok(json) => to_field_value(&shared, &plan.field.ty, json, Some(&plan.model.name)),
-                Err(error) => Err(error),
-            };
+            let result = result.and_then(|json| {
+                let mut empty = composite.then(|| Finder::new(&shared.document, ctx.ctx)).flatten();
+                to_field_value(&shared, &plan.field.ty, json, Some(&plan.model.name), empty.as_mut())
+            });
 
             // `NullPropagation` adds the path and decides which position becomes null.
             result.map_err(|error| graphql_error(&shared, error, ctx.path_node))
@@ -477,9 +474,11 @@ impl GraphQL {
         let mutation = document.types.contains_key("Mutation").then_some("Mutation");
         let mut builder =
             Schema::build("Query", mutation, None).extension(nulls::NullPropagationFactory(Arc::clone(&shared)));
-        let tracks_missing_variables = plans
-            .iter()
-            .any(|plan| plan.tracks_missing_variables || plan.coerce_spread);
+        let tracks_missing_variables = plans.iter().any(|plan| {
+            // `unsent_args` needs the omitted variables of every field with a spread argument.
+            let spread = plan.field.args.iter().any(|def| def.has_directive("spread"));
+            plan.tracks_missing_variables || plan.coerce_spread || spread
+        });
         let mut plans = plans.into_iter().peekable();
 
         for ty in document.types.values() {
@@ -645,10 +644,13 @@ impl GraphQL {
         {
             request = request.data(missing);
         }
-        if analysis::repeats_a_field(&mut request) {
-            request = request.data(Resolutions::default());
+        if let Some(document) = analysis::repeating_document(&mut request) {
+            // `NullPropagation` checks the document with `merging` once the engine has validated it.
+            request = request.data(Resolutions::default()).data(document);
         }
-        self.schema.execute(request.data(context)).await
+        self.schema
+            .execute(request.data(context).data(EmptyObjects::default()))
+            .await
     }
 
     /// The `Cache-Control` header value for a request, from the `@cacheControl` directives of the fields it selects:

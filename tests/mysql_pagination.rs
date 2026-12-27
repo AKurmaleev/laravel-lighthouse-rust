@@ -125,7 +125,7 @@ async fn assert_batched(app: &Application, reference: &Application, fields: &[(&
             assert_same_page(app, reference, &query).await;
             let batch = actual.swap(0, Ordering::Relaxed);
             let per_parent = expected.swap(0, Ordering::Relaxed);
-            // Root, metadata, optional unsigned link check and page.
+            // Root, metadata, optional through index probe and page.
             assert!(
                 batch <= 4 && batch < per_parent,
                 "{root}.{field}: {batch} vs {per_parent} reads"
