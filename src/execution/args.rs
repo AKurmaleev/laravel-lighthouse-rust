@@ -535,7 +535,11 @@ fn prepare_input(
             }
             if let Some(directive) = def.directive("globalId") {
                 decode_global_ids(value, directive.string("decode").unwrap_or("ARRAY"));
-                continue;
+                // A decoded ID is final. An input object holds no ID of its own, so its fields
+                // are still prepared like any other.
+                if input_fields(document, &def.ty).is_none() {
+                    continue;
+                }
             }
             let trim = trim || def.has_directive("trim");
             let empty = empty || def.has_directive("convertEmptyStringsToNull");

@@ -18,6 +18,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- The fields of an input object are prepared as usual when the argument or input field holding it has
+  `@globalId`. Before, a single value was not wrapped into a declared list, `@enum` values were not mapped,
+  and `@trim`, `@convertEmptyStringsToNull` and a nested `@globalId` were skipped below that point.
 - A custom scalar codec no longer rejects a `@spread` input default that another argument with the same name
   replaces, on model reads without `@whereKey` and on custom root queries. A field with validation or `@inject`
   still parses every default.
@@ -25,8 +28,11 @@ All notable changes to this project are documented here. The format follows
 ### Thanks
 
 - [@paulfbusch](https://github.com/paulfbusch) for batched relation pages on MySQL and MariaDB
-  ([#105](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/105)).
-- [@AKurmaleev](https://github.com/AKurmaleev) for the `@spread` default codec fix
+  ([#105](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/105)) and indexed `@hasManyThrough` pages on SQLite
+  ([#109](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/109)).
+- [@AKurmaleev](https://github.com/AKurmaleev) for finding the lost list coercion below `@globalId`
+  ([#113](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/113)) and the `@spread` default that a codec
+  rejected after another argument had replaced it
   ([#112](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/112)).
 
 ## [0.15.1] - 2026-12-26
