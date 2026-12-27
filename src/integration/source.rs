@@ -45,7 +45,9 @@ fn decode_column(row: &db::Row, index: usize) -> Json {
         return value.map_or(Json::Null, Json::String);
     }
     if let Some(value) = attempt::<bool>(row, index) {
-        return value.map_or(Json::Null, Json::Bool);
+        return value.map_or(Json::Null, |flag| {
+            boolean_or_unsigned(flag, attempt::<u64>(row, index).flatten())
+        });
     }
     if let Some(value) = attempt::<jiff::Timestamp>(row, index) {
         return value.map_or(Json::Null, |value| Json::String(value.to_string()));
@@ -67,6 +69,15 @@ fn decode_column(row: &db::Row, index: usize) -> Json {
     }
 
     Json::Null
+}
+
+// A MySQL `bool` accepts every integer, so an unsigned one too large for `i64` gets this far.
+// `u64` cannot be tried earlier: it would turn large unsigned decimals, which stay strings, into numbers.
+fn boolean_or_unsigned(flag: bool, unsigned: Option<u64>) -> Json {
+    match unsigned {
+        Some(number) if i64::try_from(number).is_err() => Json::from(number),
+        _ => Json::Bool(flag),
+    }
 }
 
 impl FromRow for DynRow {
@@ -1211,5 +1222,20 @@ mod tests {
             let result = enhancement_condition(&condition, "posts", &[]);
             assert!(matches!(result, Err(Error::Internal(_))));
         }
+    }
+
+    #[test]
+    fn an_unsigned_integer_beyond_i64_keeps_its_number() {
+        for number in [i64::MAX as u64 + 1, u64::MAX] {
+            assert_eq!(boolean_or_unsigned(true, Some(number)), Json::from(number));
+        }
+    }
+
+    #[test]
+    fn booleans_and_bit_columns_stay_booleans() {
+        assert_eq!(boolean_or_unsigned(false, None), Json::Bool(false));
+        assert_eq!(boolean_or_unsigned(true, None), Json::Bool(true));
+        // Eight BIT bytes that happen to spell digits never exceed `i64::MAX`.
+        assert_eq!(boolean_or_unsigned(true, Some(99_999_999)), Json::Bool(true));
     }
 }

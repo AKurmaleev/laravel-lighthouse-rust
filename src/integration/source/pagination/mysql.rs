@@ -69,18 +69,6 @@ async fn via(
 ) -> Result<Option<Builder>> {
     let links = builder(&pivot.query, tables, false)
         .filter(col(&partition.column).is_in(partition.keys.iter().map(bind).collect::<Vec<_>>()));
-    // PivotRows converts the link to a JSON key before matching it in Rust.
-    // A SQL join would also match unsigned values that cannot round-trip as i64.
-    if layout.unsigned_link
-        && exceeds(
-            links.clone().filter(col(&pivot.related_pivot_key).gt(i64::MAX)),
-            0,
-            layout.max_packet,
-        )
-        .await?
-    {
-        return Ok(None);
-    }
     let related = builder(query, tables, false).select((
         col(&query.orders[0].column).alias("pk"),
         col(&pivot.related_key).alias("target"),

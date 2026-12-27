@@ -11,7 +11,6 @@ use crate::query::{HasPivot, Partition, QuerySpec};
 pub(super) struct Layout {
     pub(super) driver: Driver,
     pub(super) max_packet: u64,
-    pub(super) unsigned_link: bool,
     pub(super) indexed: bool,
 }
 
@@ -154,16 +153,16 @@ pub(super) async fn inspect(
     let Some(related) = model.integers.get(model_key) else {
         return Ok(None);
     };
-    let (parent, unsigned_link) = if let Some(pivot) = pivot {
-        let Some(target) = link.integers.get(&pivot.related_pivot_key) else {
+    let parent = if let Some(pivot) = pivot {
+        if !link.integers.contains_key(&pivot.related_pivot_key) {
             return Ok(None);
-        };
+        }
         let Some(parent) = link.integers.get(&partition.column) else {
             return Ok(None);
         };
-        (parent, target.unsigned && target.bits == 64)
+        parent
     } else {
-        (related, false)
+        related
     };
     if !partition
         .keys
@@ -176,7 +175,6 @@ pub(super) async fn inspect(
     Ok(Some(Layout {
         driver,
         max_packet: first.try_get(1)?,
-        unsigned_link,
         indexed: model.indexed,
     }))
 }
