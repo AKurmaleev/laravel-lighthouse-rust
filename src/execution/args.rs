@@ -517,6 +517,28 @@ fn wrap_singletons(ty: &Ty, value: &mut Json) {
     }
 }
 
+/// Wrap input-object descendants without applying their other directives.
+fn wrap_nested_input_lists(document: &Document, ty: &Ty, value: &mut Json) {
+    if let Some(item) = ty.item() {
+        if let Json::Array(items) = value {
+            for value in items {
+                wrap_nested_input_lists(document, item, value);
+            }
+        }
+    } else if let Json::Object(row) = value
+        && let Some(fields) = input_fields(document, ty)
+    {
+        for def in fields {
+            if wraps_singletons(def)
+                && let Some(value) = row.get_mut(&def.name)
+            {
+                wrap_singletons(&def.ty, value);
+                wrap_nested_input_lists(document, &def.ty, value);
+            }
+        }
+    }
+}
+
 fn prepare_input(
     document: &Document,
     enums: &Enums,
@@ -533,6 +555,9 @@ fn prepare_input(
                 wrap_singletons(&def.ty, value);
             }
             if let Some(directive) = def.directive("globalId") {
+                if wrap {
+                    wrap_nested_input_lists(document, &def.ty, value);
+                }
                 decode_global_ids(value, directive.string("decode").unwrap_or("ARRAY"));
                 continue;
             }
