@@ -1898,7 +1898,7 @@ dependencies = [
 
 [[package]]
 name = "laravel-lighthouse"
-version = "0.18.0"
+version = "0.18.1"
 dependencies = [
  "async-graphql",
  "async-graphql-value",
