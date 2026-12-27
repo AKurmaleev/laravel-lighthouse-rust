@@ -678,6 +678,9 @@ each input row must supply a non-null value for every configured column. On a ne
 If a relation would change a supplied identifying value, the mutation returns an error.
 If those columns match no row, the Laravel integration tries the supplied primary key before inserting.
 
+A `morphTo` `connect` takes the morph value of a type the relation returns (`post`, not `Post`) and the key of an
+existing row.
+
 As in Lighthouse, a `hasOne` or `morphOne` input keeps the parent to one related row: `create` returns an error
 when the row exists, and `upsert` updates it, returning an error for a different `id`. The `@create` and `@upsert`
 directives on an input field do not check this.

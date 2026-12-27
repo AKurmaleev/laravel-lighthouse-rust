@@ -843,7 +843,7 @@ async fn nested_belongs_to_morph_to_many_and_morph_many_creates() {
         .assert_graphql_error_message("No query results for model [User] 99");
     app.assert_database_missing("posts", json!({ "title": "Orphan" })).await;
 
-    app.graphql(r#"mutation { commentOnPost(body: "Morphed", commentable: { connect: { type: "Post", id: 3 } }) { commentable { ... on Post { id } } } }"#)
+    app.graphql(r#"mutation { commentOnPost(body: "Morphed", commentable: { connect: { type: "post", id: 3 } }) { commentable { ... on Post { id } } } }"#)
         .await
         .assert_graphql_ok()
         .assert_json_path("data.commentOnPost.commentable.id", "3");

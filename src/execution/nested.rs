@@ -8,12 +8,12 @@ use serde_json::{Map, Value as Json};
 
 use super::args::finalize;
 use super::loader::KeyValue;
-use super::plan::{ModelRef, RelationKind, model_for_type, morph_value};
+use super::plan::{ModelRef, MorphTo, RelationKind, model_for_type, morph_to};
 use super::resolve::{Shared, upsert_mutation, validate_upsert_columns};
 use crate::datasource::{Context, Mutation, MutationOutput, Row};
 use crate::error::{Error, Result};
 use crate::query::{Condition, QuerySpec, Trashed};
-use crate::schema::{Directive, Document, HasDirectives, InputValueDef, Kind};
+use crate::schema::{Document, HasDirectives, InputValueDef, Kind};
 
 /// The operations an argument asks for on one relation.
 #[derive(Debug, Clone)]
@@ -84,8 +84,44 @@ pub(crate) fn is_write(document: &Document, model_type: &str, def: &InputValueDe
             })
 }
 
-fn morph_to_field<'a>(shared: &'a Shared, model_type: &str, name: &str) -> Option<&'a Directive> {
-    shared.document.get(model_type)?.field(name)?.directive("morphTo")
+/// The `@morphTo` relation behind a field, when it is one.
+fn morph_to_relation(shared: &Shared, model_type: &str, name: &str) -> Result<Option<MorphTo>> {
+    let Some(parent) = shared.document.get(model_type) else {
+        return Ok(None);
+    };
+    let Some(field) = parent.field(name) else {
+        return Ok(None);
+    };
+    field
+        .directive("morphTo")
+        .map(|directive| morph_to(&shared.document, &shared.lighthouse, parent, field, directive))
+        .transpose()
+        .map_err(|error| Error::internal(error.to_string()))
+}
+
+/// The columns a `morphTo` `connect` writes: the key of an existing row and the morph alias of its model. The
+/// client may only name an alias of a type the relation returns.
+async fn morph_target(context: &Context, morph: &MorphTo, value: &Json) -> Result<(Json, Json)> {
+    let alias = value.get("type").and_then(Json::as_str).unwrap_or_default();
+    let target = morph
+        .targets
+        .iter()
+        .find(|target| target.values.first().is_some_and(|known| known == alias))
+        .ok_or_else(|| Error::client(format!("The morph type {alias} does not resolve to a model class.")))?;
+    let id = value.get("id").cloned().unwrap_or(Json::Null);
+    if id.is_null()
+        || find(context, &target.model.table, &target.model.key, &id)
+            .await?
+            .is_none()
+    {
+        return Err(Error::client(format!(
+            "Cannot connect non-existing {} {}.",
+            target.model.name,
+            id.as_str().map_or_else(|| id.to_string(), str::to_owned)
+        )));
+    }
+
+    Ok((id, Json::String(alias.to_owned())))
 }
 
 /// The nested operations of a mutation field.
@@ -467,25 +503,18 @@ pub(crate) async fn apply_before(
     let model = model_for_type(&shared.document, &shared.lighthouse, type_name);
 
     for op in ops {
-        if let Some(directive) = morph_to_field(shared, type_name, &op.relation) {
-            let name = crate::naming::snake(directive.string("relation").unwrap_or(&op.relation));
-            let id_column = format!("{name}_id");
-            let type_column = format!("{name}_type");
+        if let Some(morph) = morph_to_relation(shared, type_name, &op.relation)? {
             for (operation, value) in ordered(&op.ops, MORPH_TO_ORDER) {
                 match operation.as_str() {
-                    "connect" => {
-                        let target = value.get("type").and_then(Json::as_str).unwrap_or_default();
-                        let target_model = model_for_type(&shared.document, &shared.lighthouse, target);
-                        set_link(attributes, &id_column, value.get("id").cloned().unwrap_or(Json::Null))?;
-                        set_link(
-                            attributes,
-                            &type_column,
-                            Json::String(morph_value(&shared.lighthouse, &target_model, target)),
-                        )?;
+                    // Lighthouse ignores a `connect` of `null`.
+                    "connect" if !value.is_null() => {
+                        let (id, alias) = morph_target(context, &morph, value).await?;
+                        set_link(attributes, &morph.id_column, id)?;
+                        set_link(attributes, &morph.type_column, alias)?;
                     }
                     "disconnect" | "delete" if value.as_bool() == Some(true) => {
-                        set_link(attributes, &id_column, Json::Null)?;
-                        set_link(attributes, &type_column, Json::Null)?;
+                        set_link(attributes, &morph.id_column, Json::Null)?;
+                        set_link(attributes, &morph.type_column, Json::Null)?;
                     }
                     _ => {}
                 }

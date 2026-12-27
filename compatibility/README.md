@@ -195,8 +195,6 @@ Nested writes:
 - A nested `update` of another parent's row edits it in both. PHP also moves it
   to this parent.
 - A `null` value for a whole `hasMany` input fails in PHP and is ignored in Rust.
-- A `morphTo` `connect` to a missing ID stores a dangling key in Rust, and a type
-  given as `Article` in place of the alias `article` is accepted. PHP refuses both.
 - A `morphTo` `delete` removes the related row in PHP. Rust only clears the columns.
 - PHP ignores a `belongsTo` input inside `@nest`. Rust connects it.
 

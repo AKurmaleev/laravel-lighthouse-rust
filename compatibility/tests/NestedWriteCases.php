@@ -1452,7 +1452,7 @@ final class NestedWriteCases
                     'add' => ['images' => [[903, 'n.png', 101, 'article']]],
                 ],
             ],
-            'Nested morphTo connect with a type that is not a morph alias (PHP refuses, Rust accepts the type name)' => [
+            'Nested morphTo connect with a type that is not a morph alias' => [
                 'request' => [
                     'query' => 'mutation { createImage(input: {url: "n.png", imageable: {connect: {type: "Article", id: 101}}}) { id url imageable { __typename ... on Writer { id name } ... on Article { id title } } } }',
                     'variables' => [],
@@ -1466,18 +1466,8 @@ final class NestedWriteCases
                         ],
                     ],
                 ],
-                'rust' => [
-                    'data' => [
-                        'createImage' => [
-                            'id' => '903',
-                            'url' => 'n.png',
-                            'imageable' => ['__typename' => 'Article', 'id' => '101', 'title' => 'Notes'],
-                        ],
-                    ],
-                    'add' => ['images' => [[903, 'n.png', 101, 'article']]],
-                ],
             ],
-            'Nested morphTo connect to a missing row (PHP refuses, Rust stores a dangling key)' => [
+            'Nested morphTo connect to a missing row' => [
                 'request' => [
                     'query' => 'mutation { createImage(input: {url: "n.png", imageable: {connect: {type: "article", id: 999}}}) { id } }',
                     'variables' => [],
@@ -1485,10 +1475,6 @@ final class NestedWriteCases
                 'expected' => [
                     'data' => null,
                     'errors' => [['message' => 'Cannot connect non-existing Article 999.', 'path' => ['createImage']]],
-                ],
-                'rust' => [
-                    'data' => ['createImage' => ['id' => '903']],
-                    'add' => ['images' => [[903, 'n.png', 999, 'article']]],
                 ],
             ],
             'Nested morphTo connect on update replaces both columns' => [

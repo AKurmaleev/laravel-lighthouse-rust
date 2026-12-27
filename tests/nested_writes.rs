@@ -315,3 +315,67 @@ async fn a_one_to_one_upsert_refuses_the_id_of_another_row() {
         .await;
     app.assert_database_count("posts", 4).await;
 }
+
+async fn morph_to() -> Application {
+    let schema = Lighthouse::new().schema_sdl(
+        r#"
+        type Query { users: [User!]! @all }
+        type Mutation {
+            createComment(body: String!, commentable: CommentableInput): Comment! @create
+            updateComment(id: ID!, commentable: CommentableInput): Comment! @update
+        }
+        type User { id: ID! }
+        type Post { id: ID! }
+        type Role { id: ID! }
+        union Commentable = Post | User
+        type Comment { id: ID!, commentable: Commentable @morphTo }
+        input CommentableInput { connect: CommentableKey }
+        input CommentableKey { type: String!, id: ID }
+        "#,
+    );
+    common::app_from(common::configure_with(LighthouseServiceProvider::new(schema))).await
+}
+
+#[laravel::test]
+async fn a_morph_to_connect_needs_a_known_alias_and_an_existing_row() {
+    let app = morph_to().await;
+
+    for (key, message) in [
+        (
+            r#"{ type: "Post", id: 1 }"#,
+            "The morph type Post does not resolve to a model class.",
+        ),
+        // A model that the relation does not return.
+        (
+            r#"{ type: "role", id: 1 }"#,
+            "The morph type role does not resolve to a model class.",
+        ),
+        (r#"{ type: "post", id: 99 }"#, "Cannot connect non-existing Post 99."),
+        (r#"{ type: "post" }"#, "Cannot connect non-existing Post null."),
+    ] {
+        app.graphql(&format!(
+            r#"mutation {{ createComment(body: "no", commentable: {{ connect: {key} }}) {{ id }} }}"#
+        ))
+        .await
+        .assert_graphql_error_message(message);
+    }
+    app.assert_database_count("comments", 2).await;
+
+    app.graphql(r#"mutation { updateComment(id: 1, commentable: { connect: null }) { id } }"#)
+        .await
+        .assert_graphql_ok();
+    app.assert_database_has(
+        "comments",
+        json!({ "id": 1, "commentable_id": 1, "commentable_type": "post" }),
+    )
+    .await;
+
+    app.graphql(r#"mutation { updateComment(id: 1, commentable: { connect: { type: "user", id: 2 } }) { id } }"#)
+        .await
+        .assert_graphql_ok();
+    app.assert_database_has(
+        "comments",
+        json!({ "id": 1, "commentable_id": 2, "commentable_type": "user" }),
+    )
+    .await;
+}
