@@ -437,7 +437,8 @@ impl<'a> SpreadDefaults<'a> {
         Ok(defaults)
     }
 
-    fn resolve(self, document: &Document, plan: &FieldPlan, args: &mut Row, injected: &Row) {
+    /// Remove the defaults that lose against an argument with the same name.
+    pub(super) fn resolve(self, document: &Document, plan: &FieldPlan, args: &mut Row, injected: &Row) {
         // An injected @drop field still participates in the query builder.
         fn reserve<'b>(
             document: &'b Document,

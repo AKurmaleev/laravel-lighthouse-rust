@@ -137,6 +137,15 @@ pub(crate) async fn run(shared: &Shared, plan: &FieldPlan, call: Call<'_>) -> Re
         )?);
     }
     if let Some(sent) = &call.sent {
+        // Only validation and @inject need the defaults that lose against another argument.
+        // Without them, drop these defaults now so that their codecs do not run.
+        if !plan.has_rules
+            && plan.validator.is_none()
+            && plan.injects.is_empty()
+            && let Some(defaults) = spread_defaults.take()
+        {
+            defaults.resolve(document, plan, &mut args, &Row::new());
+        }
         super::input::parse(shared, &plan.field.args, &mut args, sent)?;
     }
     prepare(

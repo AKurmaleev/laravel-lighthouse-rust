@@ -21,7 +21,9 @@ All notable changes to this project are documented here. The format follows
 - The fields of an input object are prepared as usual when the argument or input field holding it has
   `@globalId`. Before, a single value was not wrapped into a declared list, `@enum` values were not mapped,
   and `@trim`, `@convertEmptyStringsToNull` and a nested `@globalId` were skipped below that point.
-
+- A custom scalar codec no longer rejects a `@spread` input default that another argument with the same name
+  replaces, on model reads without `@whereKey` and on custom root queries. A field with validation or `@inject`
+  still parses every default.
 - `@skip` and `@include` use the operation's `true` or `false` variable default when the request leaves the variable
   out, so `$run: Boolean! = true` no longer counts as `false`
   ([#111](https://github.com/ozkanozcan/laravel-lighthouse-rust/issues/111)). Arguments that use such a variable are
@@ -35,7 +37,9 @@ All notable changes to this project are documented here. The format follows
   ([#109](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/109)), and for reporting the ignored
   variable defaults ([#111](https://github.com/ozkanozcan/laravel-lighthouse-rust/issues/111)).
 - [@AKurmaleev](https://github.com/AKurmaleev) for finding the lost list coercion below `@globalId`
-  ([#113](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/113)).
+  ([#113](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/113)) and the `@spread` default that a codec
+  rejected after another argument had replaced it
+  ([#112](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/112)).
 
 ## [0.15.1] - 2026-12-26
 
