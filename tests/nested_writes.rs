@@ -485,7 +485,13 @@ async fn morph_to() -> Application {
         type Role { id: ID! }
         union Commentable = Post | User
         type Comment { id: ID!, commentable: Commentable @morphTo }
-        input CommentableInput { connect: CommentableKey }
+        input CommentableInput {
+            connect: CommentableKey
+            create: CommentableValues
+            update: CommentableValues
+            upsert: CommentableValues
+        }
+        input CommentableValues { id: ID, title: String }
         input CommentableKey { type: String!, id: ID }
         "#,
     );
@@ -534,4 +540,26 @@ async fn a_morph_to_connect_needs_a_known_alias_and_an_existing_row() {
         json!({ "id": 1, "commentable_id": 2, "commentable_type": "user" }),
     )
     .await;
+}
+
+#[laravel::test]
+async fn a_morph_to_ignores_create_update_and_upsert() {
+    let app = morph_to().await;
+
+    app.graphql(
+        r#"mutation { updateComment(id: 1, commentable: {
+            create: { title: "New" }, update: { id: 1, title: "Edited" }, upsert: { id: 2, title: "Upserted" }
+        }) { id } }"#,
+    )
+    .await
+    .assert_graphql_ok();
+    app.assert_database_has(
+        "comments",
+        json!({ "id": 1, "commentable_id": 1, "commentable_type": "post" }),
+    )
+    .await;
+    app.assert_database_count("posts", 4).await;
+    app.assert_database_missing("posts", json!({ "title": "Edited" })).await;
+    app.assert_database_missing("posts", json!({ "title": "Upserted" }))
+        .await;
 }

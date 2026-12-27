@@ -688,7 +688,7 @@ If a relation would change a supplied identifying value, the mutation returns an
 If those columns match no row, the Laravel integration tries the supplied primary key before inserting.
 
 A `morphTo` `connect` takes the morph value of a type the relation returns (`post`, not `Post`) and the key of an
-existing row.
+existing row. As in Lighthouse, a `create`, `update` or `upsert` in a `morphTo` input is ignored.
 
 As in Lighthouse, a `hasOne` or `morphOne` input keeps the parent to one related row: `create` returns an error
 when the row exists, and `upsert` updates it, returning an error for a different `id`. The `@create` and `@upsert`

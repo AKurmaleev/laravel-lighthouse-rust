@@ -536,6 +536,9 @@ input ImageableConnect {
 }
 
 input ImageableRelation {
+    create: CreateWriterInput
+    update: UpdateWriterInput
+    upsert: UpsertWriterInput
     connect: ImageableConnect
     disconnect: Boolean
     delete: Boolean

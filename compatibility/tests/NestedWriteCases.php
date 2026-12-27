@@ -1623,6 +1623,25 @@ final class NestedWriteCases
                     ],
                 ],
             ],
+            'Nested morphTo create, update and upsert are ignored' => [
+                'request' => [
+                    'query' => 'mutation { updateImage(input: {id: 900, imageable: {create: {name: "Dee"}, update: {id: 1, bio: "edited"}, upsert: {id: 2, name: "B"}}}) { imageable { __typename ... on Writer { id name } } } }',
+                    'variables' => [],
+                ],
+                'expected' => [
+                    'data' => ['updateImage' => ['imageable' => ['__typename' => 'Writer', 'id' => '1', 'name' => 'Ada']]],
+                ],
+            ],
+            'Nested morphTo create on a new row leaves the relation empty' => [
+                'request' => [
+                    'query' => 'mutation { createImage(input: {url: "n.png", imageable: {create: {name: "Dee"}}}) { id imageable { __typename } } }',
+                    'variables' => [],
+                ],
+                'expected' => [
+                    'data' => ['createImage' => ['id' => '903', 'imageable' => null]],
+                    'add' => ['images' => [[903, 'n.png', null, null]]],
+                ],
+            ],
         ];
     }
 }
