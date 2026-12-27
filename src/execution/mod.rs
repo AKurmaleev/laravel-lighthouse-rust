@@ -646,14 +646,17 @@ impl GraphQL {
             }
         }
 
+        let missing = match analysis::missing_variables(&mut request, self.tracks_missing_variables) {
+            Ok(missing) => missing,
+            Err(error) => return crate::engine::Response::from_errors(vec![error]),
+        };
+
         // A core caller may poll the request without a Tokio runtime. In that case even asking
         // a source to decline a batch would spawn a task before it can return Ok(None).
         if (context.can_spawn)() && (context.spawner.is_some() || tokio::runtime::Handle::try_current().is_ok()) {
             request = request.data(loader_for(&context));
         }
-        if self.tracks_missing_variables
-            && let Some(missing) = analysis::missing_variables(&mut request)
-        {
+        if let Some(missing) = missing {
             request = request.data(missing);
         }
         if let Some(document) = analysis::repeating_document(&mut request) {

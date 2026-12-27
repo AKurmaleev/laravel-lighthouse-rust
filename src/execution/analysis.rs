@@ -7,7 +7,7 @@ use crate::engine::parser::types::{
     DocumentOperations, ExecutableDocument, FragmentDefinition, OperationDefinition, OperationType, Selection,
     SelectionSet,
 };
-use crate::engine::{Name, Positioned, Value, Variables};
+use crate::engine::{Name, Positioned, ServerError, Value, Variables};
 use serde_json::Value as Json;
 
 use super::resolve::Shared;
@@ -20,7 +20,7 @@ pub(super) type Fragments = HashMap<Name, Positioned<FragmentDefinition>>;
 /// The operation a request runs.
 pub(super) fn operation<'a>(document: &'a ExecutableDocument, name: Option<&str>) -> Option<&'a OperationDefinition> {
     match (&document.operations, name) {
-        (DocumentOperations::Single(operation), _) => Some(&operation.node),
+        (DocumentOperations::Single(operation), None) => Some(&operation.node),
         (DocumentOperations::Multiple(operations), Some(name)) => operations.get(name).map(|operation| &operation.node),
         (DocumentOperations::Multiple(operations), None) if operations.len() == 1 => {
             operations.values().next().map(|operation| &operation.node)
@@ -58,17 +58,50 @@ pub(super) fn apply_boolean_defaults(request: &mut crate::engine::Request) {
 /// Variables with neither an explicit value nor a default in the selected operation.
 pub(super) struct MissingVariables(pub(super) HashSet<Name>);
 
-pub(super) fn missing_variables(request: &mut crate::engine::Request) -> Option<MissingVariables> {
-    let name = request.operation_name.clone();
-    let op = operation(request.parsed_query().ok()?, name.as_deref())?;
-    let mut missing: HashSet<_> = op
-        .variable_definitions
-        .iter()
-        .filter(|def| def.node.default_value.is_none())
-        .map(|def| def.node.name.node.clone())
-        .collect();
-    missing.retain(|name| !request.variables.contains_key(name));
-    (!missing.is_empty()).then_some(MissingVariables(missing))
+pub(super) fn missing_variables(
+    request: &mut crate::engine::Request,
+    track_missing: bool,
+) -> Result<Option<MissingVariables>, ServerError> {
+    let name = request.operation_name.take();
+    let variables = std::mem::take(&mut request.variables);
+    let result = match request
+        .parsed_query()
+        .ok()
+        .and_then(|document| operation(document, name.as_deref()))
+    {
+        Some(op) => missing_variables_for_operation(op, &variables, track_missing),
+        None => Ok(None),
+    };
+    request.operation_name = name;
+    request.variables = variables;
+    result
+}
+
+fn missing_variables_for_operation(
+    operation: &OperationDefinition,
+    variables: &Variables,
+    track_missing: bool,
+) -> Result<Option<MissingVariables>, ServerError> {
+    let mut missing = track_missing.then(HashSet::new);
+    for def in &operation.variable_definitions {
+        if variables.contains_key(&def.node.name.node) || def.node.default_value.is_some() {
+            continue;
+        }
+        if !def.node.var_type.node.nullable {
+            return Err(ServerError::new(
+                format!(
+                    "Variable \"${}\" of required type \"{}\" was not provided.",
+                    def.node.name.node, def.node.var_type.node
+                ),
+                Some(def.pos),
+            ));
+        }
+        if let Some(missing) = &mut missing {
+            missing.insert(def.node.name.node.clone());
+        }
+    }
+
+    Ok(missing.filter(|missing| !missing.is_empty()).map(MissingVariables))
 }
 
 /// The request's document, if the selected operation can select a field twice with the same response path.
