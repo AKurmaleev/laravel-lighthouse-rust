@@ -16,10 +16,19 @@ All notable changes to this project are documented here. The format follows
 - SQLite can use an index for unfiltered `@hasManyThrough` paginator and connection pages ordered by
   the related integer primary key, avoiding a full ranking of every parent's matches.
 
+### Fixed
+
+- The fields of an input object are prepared as usual when the argument or input field holding it has
+  `@globalId`. Before, a single value was not wrapped into a declared list, `@enum` values were not mapped,
+  and `@trim`, `@convertEmptyStringsToNull` and a nested `@globalId` were skipped below that point.
+
 ### Thanks
 
 - [@paulfbusch](https://github.com/paulfbusch) for batched relation pages on MySQL and MariaDB
-  ([#105](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/105)).
+  ([#105](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/105)) and indexed `@hasManyThrough` pages on SQLite
+  ([#109](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/109)).
+- [@AKurmaleev](https://github.com/AKurmaleev) for finding the lost list coercion below `@globalId`
+  ([#113](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/113)).
 
 ## [0.15.1] - 2026-12-26
 
