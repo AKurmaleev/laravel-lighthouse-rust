@@ -16,10 +16,18 @@ All notable changes to this project are documented here. The format follows
 - SQLite can use an index for unfiltered `@hasManyThrough` paginator and connection pages ordered by
   the related integer primary key, avoiding a full ranking of every parent's matches.
 
+### Fixed
+
+- A custom scalar codec no longer rejects a `@spread` input default that another argument with the same name
+  replaces, on model reads without `@whereKey` and on custom root queries. A field with validation or `@inject`
+  still parses every default.
+
 ### Thanks
 
 - [@paulfbusch](https://github.com/paulfbusch) for batched relation pages on MySQL and MariaDB
   ([#105](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/105)).
+- [@AKurmaleev](https://github.com/AKurmaleev) for the `@spread` default codec fix
+  ([#112](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/112)).
 
 ## [0.15.1] - 2026-12-26
 

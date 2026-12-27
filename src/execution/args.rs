@@ -320,11 +320,7 @@ fn coerce_filters<'a>(
             if spread {
                 defaults.expand(document, def, value, expanding)?;
             } else if !expanding.is_empty() {
-                defaults.added.push(SpreadDefault {
-                    path: defaults.path.clone(),
-                    def,
-                    shadowed: false,
-                });
+                defaults.added.push((defaults.path.clone(), def));
             }
         } else {
             coerce_filter_value(document, &def.ty, value, mutation.filter(|_| spread), expanding)?;
@@ -364,20 +360,13 @@ fn coerce_filter_value<'a>(
     Ok(())
 }
 
-/// Keep the complete input through validation and transforms, then discard only defaults that would
-/// override an argument supplied by the caller or injected by the server. Observer-free fields can
-/// classify those same additions before parsing without removing them early.
+/// Validate the complete input, then discard only defaults that would
+/// override an argument supplied by the caller or injected by the server.
 #[derive(Default)]
 pub(super) struct SpreadDefaults<'a> {
     path: Vec<&'a str>,
-    added: Vec<SpreadDefault<'a>>,
+    added: Vec<(Vec<&'a str>, &'a InputValueDef)>,
     used: std::collections::HashSet<&'a str>,
-}
-
-struct SpreadDefault<'a> {
-    path: Vec<&'a str>,
-    def: &'a InputValueDef,
-    shadowed: bool,
 }
 
 impl<'a> SpreadDefaults<'a> {
@@ -429,7 +418,7 @@ impl<'a> SpreadDefaults<'a> {
             if defaults
                 .added
                 .iter()
-                .any(|added| Self::names(added.def).iter().any(|key| names.contains(key)))
+                .any(|(_, field)| Self::names(field).iter().any(|key| names.contains(key)))
             {
                 if let Some(value) = &def.default
                     && !overrides_scopes(def)
@@ -448,8 +437,8 @@ impl<'a> SpreadDefaults<'a> {
         Ok(defaults)
     }
 
-    /// Resolve collisions on the existing provenance records, without changing the input row.
-    fn resolve(&mut self, document: &Document, plan: &FieldPlan, injected: &Row) {
+    /// Remove the defaults that lose against an argument with the same name.
+    pub(super) fn resolve(self, document: &Document, plan: &FieldPlan, args: &mut Row, injected: &Row) {
         // An injected @drop field still participates in the query builder.
         fn reserve<'b>(
             document: &'b Document,
@@ -477,57 +466,19 @@ impl<'a> SpreadDefaults<'a> {
             }
         }
 
-        let mut used = self.used.clone();
+        let mut used = self.used;
         reserve(document, &plan.field.args, injected, &mut used);
-        for added in &mut self.added {
-            let names = Self::names(added.def);
-            added.shadowed = names.iter().any(|key| used.contains(key));
-            if !added.shadowed {
-                used.extend(names);
-            }
-        }
-    }
-
-    /// Only the rule-free, side-effect-free spread path may skip an unused default's codec.
-    /// Other fields retain complete-input parsing before validation, transforms and injection.
-    pub(super) fn prepare_parse(&mut self, document: &Document, plan: &FieldPlan) -> bool {
-        if self.added.is_empty()
-            || plan.has_rules
-            || plan.validator.is_some()
-            || plan.has_hash
-            || !plan.injects.is_empty()
-        {
-            return false;
-        }
-        let mut pending: Vec<_> = plan.field.args.iter().collect();
-        let mut visited = std::collections::HashSet::new();
-        while let Some(def) = pending.pop() {
-            if def.has_directive("upload") {
-                return false;
-            }
-            if visited.insert(def.ty.base()) {
-                pending.extend(input_fields(document, &def.ty).into_iter().flatten());
-            }
-        }
-        self.resolve(document, plan, &Row::new());
-        self.added.iter().any(|added| added.shadowed)
-    }
-
-    pub(super) fn skips_parse(&self, path: &[&str], name: &str) -> bool {
-        self.added
-            .iter()
-            .any(|added| added.shadowed && added.path.as_slice() == path && added.def.name == name)
-    }
-
-    fn discard(self, args: &mut Row) {
-        for added in self.added {
-            if added.shadowed
-                && let Some(row) = added
-                    .path
+        for (path, def) in self.added {
+            let names = Self::names(def);
+            if names.iter().any(|key| used.contains(key)) {
+                if let Some(row) = path
                     .iter()
                     .try_fold(&mut *args, |row, key| row.get_mut(*key)?.as_object_mut())
-            {
-                row.remove(&added.def.name);
+                {
+                    row.remove(&def.name);
+                }
+            } else {
+                used.extend(names);
             }
         }
     }
@@ -994,7 +945,7 @@ pub(super) fn inject(
         .injects
         .iter()
         .map(|(from, name)| (name, context_value(context, from).unwrap_or(Json::Null)));
-    let Some(mut defaults) = defaults.filter(|defaults| !defaults.added.is_empty()) else {
+    let Some(defaults) = defaults.filter(|defaults| !defaults.added.is_empty()) else {
         for (name, value) in values {
             set_path(args, name, value);
         }
@@ -1007,8 +958,7 @@ pub(super) fn inject(
     for (name, value) in &values {
         set_path(&mut injected, name, value.clone());
     }
-    defaults.resolve(document, plan, &injected);
-    defaults.discard(args);
+    defaults.resolve(document, plan, args, &injected);
     for (name, value) in values {
         set_path(args, name, value);
     }

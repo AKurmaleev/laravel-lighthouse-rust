@@ -132,13 +132,11 @@ fn parsed(probe: &Probe, expected: &[&str]) {
 }
 
 #[tokio::test]
-async fn observer_fields_retain_losing_default_parse_errors_before_all_side_effects() {
+async fn rules_validator_and_inject_fields_parse_losing_defaults_but_hash_and_upload_fields_do_not() {
     for (input_marker, token_marker, extra, field_marker) in [
         ("", "@rules(apply: [\"nullable\"])", "", ""),
         ("@validator(class: \"Observe\")", "", "", ""),
         ("", "", "", "@validator(class: \"Observe\")"),
-        ("", "@hash", "", ""),
-        ("", "", "file: Upload @upload", ""),
         ("", "", "", "@inject(context: \"server.token\", name: \"token\")"),
     ] {
         let schema = format!(
@@ -162,6 +160,26 @@ async fn observer_fields_retain_losing_default_parse_errors_before_all_side_effe
             assert!(probe.hashed.lock().unwrap().is_empty());
             assert!(probe.uploads.lock().unwrap().is_empty());
             assert!(probe.resolved.lock().unwrap().is_empty());
+        }
+    }
+    for (token_marker, extra) in [("@hash", ""), ("", "file: Upload @upload")] {
+        let schema = format!(
+            "input Options {{ token: Token = \"bad\" {token_marker} {extra} }}
+             type Query {{ probe(input: Options @spread, token: Token): Mixed @field(resolver: \"Echo\") }}"
+        );
+        for request in pair(
+            "{ probe(input: {}, token: \"in:7\") }",
+            "query($input: Options!, $token: Token!) { probe(input: $input, token: $token) }",
+            json!({"input":{},"token":"in:7"}),
+        ) {
+            let (response, probe) = run(&schema, request, json!({}), false).await;
+            assert_eq!(response, json!({"data":{"probe":{"token":"parsed:in:7"}}}), "{schema}");
+            parsed(&probe, &["in:7"]);
+            assert!(probe.observed.lock().unwrap().is_empty());
+            assert!(probe.validated.lock().unwrap().is_empty());
+            assert!(probe.hashed.lock().unwrap().is_empty());
+            assert!(probe.uploads.lock().unwrap().is_empty());
+            assert_eq!(probe.resolved.lock().unwrap().len(), 1);
         }
     }
 }
@@ -197,7 +215,7 @@ async fn recursive_validators_observe_complete_parsed_inputs_before_late_discard
 }
 
 #[tokio::test]
-async fn hash_and_upload_observe_complete_arguments_before_default_removal() {
+async fn hash_and_upload_fields_skip_the_losing_default_and_still_store_the_upload() {
     let schema = r#"
         input Options { token: Token = "in:3" @hash file: Upload @upload(disk: "local", path: "assets", public: true) }
         type Query { probe(input: Options @spread, token: Token): Mixed @field(resolver: "Echo") }
@@ -210,8 +228,8 @@ async fn hash_and_upload_observe_complete_arguments_before_default_removal() {
         response,
         json!({"data":{"probe":{"token":"parsed:in:7","file":"stored/file"}}})
     );
-    parsed(&probe, &["in:3", "in:7"]);
-    assert_eq!(*probe.hashed.lock().unwrap(), ["parsed:in:3"]);
+    parsed(&probe, &["in:7"]);
+    assert!(probe.hashed.lock().unwrap().is_empty());
     assert_eq!(
         *probe.uploads.lock().unwrap(),
         [(
