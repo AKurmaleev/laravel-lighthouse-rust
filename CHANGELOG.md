@@ -4,6 +4,37 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project follows
 [Semantic Versioning](https://semver.org/) (0.x releases may change the API between minor versions).
 
+## [Unreleased]
+
+### Added
+
+- Laravel Rust 0.6 and 0.7 are accepted (`laravel-rust` `>=0.4, <0.8`).
+
+### Changed
+
+These follow PHP Lighthouse and can change what an existing request writes.
+
+- A variable that the request omits leaves out the argument or input field that uses it, at every depth. `@create`,
+  `@update`, `@upsert` and their `Many` forms no longer write `null` for it: the column keeps its value or its database
+  default, and a schema default on the argument or input field applies. Custom resolvers get no key, or the default,
+  instead of `null`, and validation sees the value as absent.
+- `""` becomes `null` only for nullable `String` values. `String!`, `ID`, custom scalars and the fields of input
+  objects inside a list keep the empty string. `@convertEmptyStringsToNull` on an argument or input field still
+  converts a value of any type.
+- The operations of one nested relation input run in Lighthouse's fixed order, whatever order the client wrote them
+  in: `sync`, `syncWithoutDetaching`, `create`, `update`, `upsert`, `delete`, `connect`, `disconnect` on many-to-many
+  relations. A row created beside a `sync` is no longer detached.
+- A `hasOne` or `morphOne` input keeps the parent to one related row: `create` returns an error when the row exists
+  and `upsert` updates it.
+- A `morphTo` `connect` needs the morph value of a type the relation returns (`post`, not `Post`) and the key of an
+  existing row.
+- After a required mutation field fails, the fields after it do not run.
+
+### Fixed
+
+- `@createMany` and `@updateMany` run nested relation operations for each item.
+- `sync` and `syncWithoutDetaching` write new pivot values to rows that are already attached.
+
 ## [0.17.0] - 2026-12-27
 
 ### Added
