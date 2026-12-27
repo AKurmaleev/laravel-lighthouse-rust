@@ -162,9 +162,10 @@ arrive as different `Value` variants. `@trim`, `@convertEmptyStringsToNull` and 
 **Defaults.** A codec does not change which defaults apply. A default that applies without a codec is parsed like a
 value the client sent. A default that does not apply, such as an omitted input field in an `@update`, stays absent.
 
-On model reads without `@whereKey` and on custom root queries, an input field default inside `@spread` is not parsed
-when another argument with the same name replaces it. If the field uses validation or `@inject`, every default is
-parsed.
+A direct argument and a `@spread` field with the same name follow one order, whichever is declared first: a sent
+direct value, the direct argument's default, a sent spread value, the spread argument's default, then an input field
+default. `@delete`, `@restore`, `@forceDelete` and fields with `@whereKey` keep their own rules. A default that
+loses is not parsed by its codec. If the field uses validation or `@inject`, every default is parsed.
 
 **Output.** `serialize` runs for each value of the scalar in the response, whether it comes from a resolver or a
 database column.
@@ -978,7 +979,7 @@ Uploads follow the GraphQL multipart request specification: declare
   the rows that match a default filter when the client sends no arguments, and ignores a plain ID next to such a filter.
 - `@find` needs at least one argument with a query directive (`@eq`, `@whereKey`, ...).
 - Plain relations are batched by default. The framework can batch [paginated relations](#paginated-relations)
-  on SQLite, PostgreSQL 14 or later, MySQL 8.4 and MariaDB 11.4 and loads unsupported queries separately for
+  on SQLite, PostgreSQL 14 or later, MySQL 8.4 or later and MariaDB 11.4 or later and loads unsupported queries separately for
   each parent.
 - A negative page size on a paginated relation is reported for every parent, at that parent's path. Lighthouse
   reports it once, at the first parent.
