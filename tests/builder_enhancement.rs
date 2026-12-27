@@ -1640,13 +1640,17 @@ async fn enhancement_preserves_prepared_spread_rename_and_immutable_scope_argume
         "#,
         )
         .scope("Post", "eligible", |q, args| {
-            assert_eq!(args, &json!({"title":"Rust tips"}));
+            // The omitted `$options` variable leaves the argument on its default.
+            assert_eq!(args, &json!({"title":"Rust tips","marker":true}));
             q.where_eq("published", true);
         })
         .resolver("Report", move |mut info| {
             calls.fetch_add(1, Ordering::SeqCst);
             async move {
-                assert_eq!(info.args, json!({"title":"Rust tips"}).as_object().unwrap().clone());
+                assert_eq!(
+                    info.args,
+                    json!({"title":"Rust tips","marker":true}).as_object().unwrap().clone()
+                );
                 info.args
                     .insert("title".into(), json!("mutated after native preparation"));
                 enhanced_post_report(info, &["eligible"]).await

@@ -162,6 +162,10 @@ arrive as different `Value` variants. `@trim`, `@convertEmptyStringsToNull` and 
 **Defaults.** A codec does not change which defaults apply. A default that applies without a codec is parsed like a
 value the client sent. A default that does not apply, such as an omitted input field in an `@update`, stays absent.
 
+A variable that the request omits leaves out the argument or input field that uses it, at every depth, in writes and
+in the arguments of a resolver. If the schema declares a default there, the default applies, also for an input field in
+an `@update`. The default of an input field never starts a nested write.
+
 A direct argument and a `@spread` field with the same name follow one order, whichever is declared first: a sent
 direct value, the direct argument's default, a sent spread value, the spread argument's default, then an input field
 default. `@delete`, `@restore`, `@forceDelete` and fields with `@whereKey` keep their own rules. A default that

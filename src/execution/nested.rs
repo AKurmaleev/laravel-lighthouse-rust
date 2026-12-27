@@ -26,7 +26,7 @@ pub(crate) struct NestedOp {
     identifying_columns: Vec<String>,
 }
 
-const ARG_RESOLVERS: [&str; 4] = ["create", "update", "upsert", "delete"];
+pub(super) const ARG_RESOLVERS: [&str; 4] = ["create", "update", "upsert", "delete"];
 
 fn input_fields<'a>(shared: &'a Shared, type_name: &str) -> &'a [InputValueDef] {
     match shared.document.get(type_name).map(|ty| &ty.kind) {

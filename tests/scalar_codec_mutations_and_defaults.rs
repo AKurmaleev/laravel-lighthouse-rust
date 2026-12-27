@@ -240,7 +240,11 @@ async fn only_defaults_that_apply_without_a_codec_are_parsed() {
         let token = if typed { json!(7) } else { json!("in:7") };
         for (query, expected, parsed) in [
             ("{ value }", json!({"input":{"token":token}}), 1),
-            ("query($v: Item) { value(input: $v) }", json!({"input":null}), 0),
+            (
+                "query($v: Item) { value(input: $v) }",
+                json!({"input":{"token":token}}),
+                1,
+            ),
             ("{ value(input: null) }", json!({"input":null}), 0),
             ("{ value(input: {}) }", json!({"input":{}}), 0),
             ("{ value(input: {token: null}) }", json!({"input":{"token":null}}), 0),
@@ -713,7 +717,7 @@ async fn argument_writes_follow_argument_defaults_only() {
         let graph = GraphQL::build(builder).unwrap();
         for (query, posts) in [
             ("mutation { save {id} }", 1),
-            ("mutation($p:[PostInput!]) { save(posts:$p) {id} }", 0),
+            ("mutation($p:[PostInput!]) { save(posts:$p) {id} }", 1),
             ("mutation { save(posts:null) {id} }", 0),
             ("mutation { save(posts:[{}]) {id} }", 1),
         ] {

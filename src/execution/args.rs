@@ -314,7 +314,7 @@ fn coerce_filters<'a>(
             (value, false)
         } else {
             // Without field defaults, only the defaults that the engine already added take part.
-            let fill = defaults.as_deref().is_none_or(|defaults| defaults.fill);
+            let fill = defaults.as_deref().is_none_or(|defaults| defaults.fills(def));
             let Some(default) = def.default.as_ref().filter(|_| fill) else {
                 continue;
             };
@@ -395,6 +395,8 @@ pub(super) struct SpreadDefaults<'a> {
     direct_defaults: std::collections::HashSet<&'a str>,
     /// Whether to add input field defaults. Writes keep omitted fields absent.
     fill: bool,
+    /// The fields that take their default even without `fill`, because their variable was omitted.
+    unsent_fields: Vec<super::omitted::SpreadField<'a>>,
     /// Whether the spread argument being expanded holds its own default.
     unsent: bool,
 }
@@ -403,6 +405,14 @@ impl<'a> SpreadDefaults<'a> {
     fn names(def: &InputValueDef) -> [&str; 2] {
         let key = def.directive("rename").and_then(|rename| rename.string("attribute"));
         [&def.name, key.unwrap_or(&def.name)]
+    }
+
+    fn fills(&self, def: &InputValueDef) -> bool {
+        self.fill
+            || self
+                .unsent_fields
+                .iter()
+                .any(|(path, field)| *path == self.path && field.name == def.name)
     }
 
     // Only spread edges share an argument namespace. Ordinary input objects
@@ -429,10 +439,12 @@ impl<'a> SpreadDefaults<'a> {
         plan: &'a FieldPlan,
         args: &mut Row,
         unsent: &[&InputValueDef],
+        unsent_fields: Vec<super::omitted::SpreadField<'a>>,
     ) -> Result<Self> {
         let is_unsent = |def: &InputValueDef| unsent.iter().any(|other| other.name == def.name);
         let mut defaults = Self {
             fill: plan.coerce_spread,
+            unsent_fields,
             ..Self::default()
         };
         for def in &plan.field.args {

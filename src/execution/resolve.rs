@@ -46,6 +46,8 @@ pub(crate) struct Call<'a> {
     pub(crate) sent: Option<crate::schema::Value>,
     /// The arguments the client did not send, when the field has a `@spread` argument.
     pub(crate) unsent: Vec<&'a InputValueDef>,
+    /// The fields inside `@spread` arguments that take their default, because their variable was omitted.
+    pub(crate) unsent_fields: Vec<super::omitted::SpreadField<'a>>,
 }
 
 /// Keep immutable processed inputs alive for finishing and escaped resolver info.
@@ -135,6 +137,7 @@ pub(crate) async fn run(shared: &Shared, plan: &FieldPlan, call: Call<'_>) -> Re
             plan,
             &mut args,
             &call.unsent,
+            call.unsent_fields,
         )?);
     }
     if let Some(sent) = &call.sent {
