@@ -186,9 +186,6 @@ Omitted variables and empty strings:
 
 Nested writes:
 
-- `@createMany` and `@updateMany` do not run nested relation operations in Rust.
-  The relation name is written as a column, which fails. A nested connect to a
-  missing row in `@createMany` reports the same internal error.
 - Rust runs the operations of a `belongsToMany` input in the order that the
   client wrote them. PHP uses a fixed order: `sync`, `syncWithoutDetaching`,
   `create`, `update`, `upsert`, `delete`, `connect`, `disconnect`. With `create`

@@ -64,12 +64,54 @@ fn morph_to_field<'a>(shared: &'a Shared, model_type: &str, name: &str) -> Optio
     shared.document.get(model_type)?.field(name)?.directive("morphTo")
 }
 
+/// The nested operations of a mutation field.
+#[derive(Debug, Default)]
+pub(crate) struct Nested {
+    /// Operations that apply to every model the field writes.
+    pub(crate) ops: Vec<NestedOp>,
+    /// The operations of each list item of `@createMany` and `@updateMany`, in the order of the items.
+    pub(crate) items: Vec<Vec<NestedOp>>,
+}
+
+impl Nested {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.ops.is_empty() && !self.has_item_ops()
+    }
+
+    pub(crate) fn has_item_ops(&self) -> bool {
+        self.items.iter().any(|ops| !ops.is_empty())
+    }
+}
+
 /// Split mutation arguments into the model's attributes and the nested relation operations.
 pub(crate) fn split(
     shared: &Shared,
     model_type: &str,
     defs: &[InputValueDef],
     args: Row,
+) -> Result<(Row, Vec<NestedOp>)> {
+    split_fields(shared, model_type, defs, args, None)
+}
+
+/// Like [`split`], for `@createMany` and `@updateMany`: each item of the list argument has its own operations.
+pub(crate) fn split_many(
+    shared: &Shared,
+    model_type: &str,
+    defs: &[InputValueDef],
+    args: Row,
+) -> Result<(Row, Nested)> {
+    let mut items = Vec::new();
+    let (attributes, ops) = split_fields(shared, model_type, defs, args, Some(&mut items))?;
+
+    Ok((attributes, Nested { ops, items }))
+}
+
+fn split_fields(
+    shared: &Shared,
+    model_type: &str,
+    defs: &[InputValueDef],
+    args: Row,
+    mut many: Option<&mut Vec<Vec<NestedOp>>>,
 ) -> Result<(Row, Vec<NestedOp>)> {
     let mut plain_defs = Vec::new();
     let mut plain = Map::new();
@@ -88,7 +130,8 @@ pub(crate) fn split(
 
         if input && (def.has_directive("nest") || def.has_directive("spread")) {
             if let Json::Object(row) = value {
-                let (attributes, nested) = split(shared, model_type, input_fields(shared, def.ty.base()), row)?;
+                let fields = input_fields(shared, def.ty.base());
+                let (attributes, nested) = split_fields(shared, model_type, fields, row, many.as_deref_mut())?;
                 if def.has_directive("spread") {
                     extra.extend(attributes);
                 }
@@ -125,6 +168,28 @@ pub(crate) fn split(
                     identifying_columns: Vec::new(),
                 });
             }
+            continue;
+        }
+
+        if input
+            && def.ty.is_list()
+            && !def.has_directive("drop")
+            && let Some(items) = many.as_deref_mut()
+            && let Json::Array(list) = value
+        {
+            let fields = input_fields(shared, def.ty.base());
+            let mut rows = Vec::with_capacity(list.len());
+            for item in list {
+                rows.push(match item {
+                    Json::Object(row) => {
+                        let (attributes, nested) = split(shared, model_type, fields, row)?;
+                        items.push(nested);
+                        Json::Object(attributes)
+                    }
+                    other => other,
+                });
+            }
+            extra.insert(name, Json::Array(rows));
             continue;
         }
 
