@@ -120,7 +120,7 @@ final class WriteCases
                     'add' => ['articles' => [[104, null, 'Same', null, 'draft'], [105, null, 'Same', null, 'draft']]],
                 ],
             ],
-            'A failing alias keeps the rows written before it (PHP stops there, Rust also runs the next field)' => [
+            'A failing alias keeps the rows written before it and stops the mutation' => [
                 'request' => [
                     'query' => 'mutation { a: createTopic(name: "kept") { id } b: createTopic(name: "math") { id } c: createTopic(name: "after") { id } }',
                     'variables' => [],
@@ -129,11 +129,6 @@ final class WriteCases
                     'data' => null,
                     'errors' => [['message' => 'Internal server error', 'path' => ['b']]],
                     'add' => ['topics' => [[4, 'kept']]],
-                ],
-                'rust' => [
-                    'data' => null,
-                    'errors' => [['message' => 'Internal server error', 'path' => ['b']]],
-                    'add' => ['topics' => [[4, 'kept'], [5, 'after']]],
                 ],
             ],
             '@createMany writes each input with its own omitted fields' => [
