@@ -215,10 +215,16 @@ pub(crate) async fn run(shared: &Shared, plan: &FieldPlan, call: Call<'_>) -> Re
             1,
         )?);
     }
-    let (mut final_args, nested) = if plan.is_mutation() {
-        super::nested::split(shared, &plan.model_type, &plan.field.args, args)?
+    let (mut final_args, nested) = if matches!(plan.resolver, Resolver::CreateMany | Resolver::UpdateMany) {
+        super::nested::split_many(shared, &plan.model_type, &plan.field.args, args)?
+    } else if plan.is_mutation() {
+        let (attributes, ops) = super::nested::split(shared, &plan.model_type, &plan.field.args, args)?;
+        (attributes, super::nested::Nested { ops, items: Vec::new() })
     } else {
-        (finalize(document, &plan.field.args, args), Vec::new())
+        (
+            finalize(document, &plan.field.args, args),
+            super::nested::Nested::default(),
+        )
     };
 
     if let Some((selection, full)) = selection {
@@ -336,7 +342,7 @@ async fn finish(
     loader: Option<&DataLoader<BatchLoader>>,
     call: ResolvedCall<'_>,
     builder: &BuilderArgs,
-    nested: Vec<super::nested::NestedOp>,
+    nested: super::nested::Nested,
 ) -> Result<Json> {
     let context = call.context;
     let root = call.root;
@@ -371,6 +377,9 @@ async fn finish(
             } else {
                 None
             };
+            if nested.has_item_ops() {
+                return write_each(shared, context, plan, final_args, nested).await;
+            }
             let mut attributes = final_args.clone();
             let identifying = match &plan.resolver {
                 Resolver::Upsert(columns) => columns.as_slice(),
@@ -380,7 +389,7 @@ async fn finish(
                 shared,
                 context,
                 &plan.model_type,
-                nested,
+                nested.ops,
                 &mut attributes,
                 identifying,
                 None,
@@ -1025,6 +1034,46 @@ async fn resolve(
         Resolver::Namespaced => Ok(Json::Object(Row::new())),
         Resolver::Node => node(shared, context, final_args).await,
     }
+}
+
+/// `@createMany` and `@updateMany` with nested operations: each item is written with its own operations before
+/// the next one, like `@create` and `@update`.
+async fn write_each(
+    shared: &Shared,
+    context: &Context,
+    plan: &FieldPlan,
+    final_args: &Row,
+    nested: super::nested::Nested,
+) -> Result<Json> {
+    let model = &plan.model;
+    let items = list_argument(final_args, &plan.reference())?;
+    let mut rows = Vec::with_capacity(items.len());
+
+    for (mut values, item_ops) in items.into_iter().zip(nested.items) {
+        let ops = nested.ops.iter().cloned().chain(item_ops).collect();
+        let after = super::nested::apply_before(shared, context, &plan.model_type, ops, &mut values, &[], None).await?;
+        let mutation = match plan.resolver {
+            Resolver::UpdateMany => update_mutation(model, values)?,
+            _ => Mutation::Create {
+                table: model.table.clone(),
+                key: model.key.clone(),
+                values,
+            },
+        };
+        let id = match &mutation {
+            Mutation::Update { id, .. } => id.clone(),
+            _ => Json::Null,
+        };
+        let row = Json::Object(
+            mutate_one(context, mutation)
+                .await?
+                .ok_or_else(|| not_found(model, &id))?,
+        );
+        super::nested::apply_after(shared, context, &plan.model_type, &row, after).await?;
+        rows.push(row);
+    }
+
+    Ok(Json::Array(rows))
 }
 
 fn unreachable_mutation() -> Result<Mutation> {

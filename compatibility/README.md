@@ -186,33 +186,15 @@ Omitted variables and empty strings:
 
 Nested writes:
 
-- `@createMany` and `@updateMany` do not run nested relation operations in Rust.
-  The relation name is written as a column, which fails. A nested connect to a
-  missing row in `@createMany` reports the same internal error.
-- Rust runs the operations of a `belongsToMany` input in the order that the
-  client wrote them. PHP uses a fixed order: `sync`, `syncWithoutDetaching`,
-  `create`, `update`, `upsert`, `delete`, `connect`, `disconnect`. With `create`
-  before `sync`, Rust detaches the row it has just created. `disconnect` before
-  `connect` of one ID ends attached in Rust and detached in PHP.
-- On `hasMany`, `disconnect` before `connect` of one ID keeps the row in Rust.
-  `delete` before `update` of one ID fails in Rust and succeeds in PHP, which
-  runs `update` first.
-- `sync` and `syncWithoutDetaching` do not write new pivot values to rows that
-  are already attached.
 - A `connect` of an attached row is ignored in Rust and fails on the unique pivot
   index in PHP. With a pivot value on only one of two connected rows, PHP fails.
 - A nested `update` of an unattached `belongsToMany` row edits it in both. PHP
   also attaches it.
-- A nested `hasOne` `create` adds a second row in Rust when one exists. PHP
-  refuses. A nested `hasOne` or `morphOne` `upsert` without an ID adds a second
-  row in Rust. PHP updates the existing one.
 - Rust limits `disconnect` and `delete` to the parent's own rows and refuses an
   `upsert` of another parent's row. PHP applies all of them to any row.
 - A nested `update` of another parent's row edits it in both. PHP also moves it
   to this parent.
 - A `null` value for a whole `hasMany` input fails in PHP and is ignored in Rust.
-- A `morphTo` `connect` to a missing ID stores a dangling key in Rust, and a type
-  given as `Article` in place of the alias `article` is accepted. PHP refuses both.
 - A `morphTo` `delete` removes the related row in PHP. Rust only clears the columns.
 - PHP ignores a `belongsTo` input inside `@nest`. Rust connects it.
 

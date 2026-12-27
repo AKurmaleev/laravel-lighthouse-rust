@@ -843,14 +843,14 @@ async fn nested_belongs_to_morph_to_many_and_morph_many_creates() {
         .assert_graphql_error_message("No query results for model [User] 99");
     app.assert_database_missing("posts", json!({ "title": "Orphan" })).await;
 
-    app.graphql(r#"mutation { commentOnPost(body: "Morphed", commentable: { connect: { type: "Post", id: 3 } }) { commentable { ... on Post { id } } } }"#)
+    app.graphql(r#"mutation { commentOnPost(body: "Morphed", commentable: { connect: { type: "post", id: 3 } }) { commentable { ... on Post { id } } } }"#)
         .await
         .assert_graphql_ok()
         .assert_json_path("data.commentOnPost.commentable.id", "3");
 }
 
 #[laravel::test]
-async fn nested_pivot_mutations_preserve_existing_links_and_skip_duplicate_inserts() {
+async fn nested_pivot_mutations_update_existing_links_and_skip_duplicate_inserts() {
     use laravel_lighthouse::{Lighthouse, LighthouseServiceProvider};
 
     let schema = Lighthouse::new().schema_sdl(
@@ -881,7 +881,7 @@ async fn nested_pivot_mutations_preserve_existing_links_and_skip_duplicate_inser
     })
     .await;
 
-    // Disconnect removes role 2 and sync removes role 1. Both can be linked again in the same mutation.
+    // Sync removes role 1, which the same mutation can link again. Disconnect runs last, whatever the order.
     app.graphql(
         r#"mutation {
             updateUser(id: 1, roles: {
@@ -889,7 +889,7 @@ async fn nested_pivot_mutations_preserve_existing_links_and_skip_duplicate_inser
                 sync: [
                     { id: 2, label: "synced" }
                     { id: "2", label: "duplicate" }
-                    { id: 3, label: "ignored" }
+                    { id: 3, label: "updated" }
                 ]
                 syncWithoutDetaching: [{ id: 1, label: "reconnected" }]
             }) { id }
@@ -898,14 +898,8 @@ async fn nested_pivot_mutations_preserve_existing_links_and_skip_duplicate_inser
     .await
     .assert_graphql_ok();
 
-    app.assert_database_count("role_user", 5).await;
-    for (user, role, label) in [
-        (1, 1, "reconnected"),
-        (1, 2, "synced"),
-        (1, 3, "first"),
-        (1, 3, "second"),
-        (2, 2, "original"),
-    ] {
+    app.assert_database_count("role_user", 4).await;
+    for (user, role, label) in [(1, 1, "reconnected"), (1, 3, "updated"), (2, 2, "original")] {
         app.assert_database_has("role_user", json!({ "user_id": user, "role_id": role, "label": label }))
             .await;
     }
