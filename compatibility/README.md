@@ -218,8 +218,6 @@ Nested writes:
 
 Other results:
 
-- After a required mutation field fails, PHP runs no further fields. Rust runs
-  the next one and keeps its write.
 - `@upsert` with `identifyingColumns` and the ID of another row fails in PHP.
   Rust updates the row that matches the columns.
 - A mutation or query whose only field is skipped returns `data` as `[]` in PHP

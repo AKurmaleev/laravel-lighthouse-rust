@@ -3,6 +3,9 @@
 //! When a field fails, async-graphql records the error and leaves the field out of its parent object, and it adds no
 //! path to an error that a resolver returned. The GraphQL specification asks for `null` at the nearest nullable
 //! position instead. This extension sees every field and list item with its path and type, so it can do that.
+//!
+//! When that position is `data` itself, a mutation also has to stop: the engine would still run its later root fields
+//! and keep what they write.
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -43,6 +46,10 @@ struct State {
     reported: HashSet<(String, String)>,
     /// The response positions that must be null. The empty path is `data` itself.
     nulls: HashSet<Vec<String>>,
+    /// The response keys of the root mutation fields that have started.
+    mutations: HashSet<String>,
+    /// Whether a required root mutation field failed. No other root field starts then.
+    stopped: bool,
 }
 
 impl NullPropagation {
@@ -144,6 +151,18 @@ impl Extension for NullPropagation {
     ) -> ServerResult<Option<Value>> {
         let node = info.path_node;
         let non_null = info.return_type.ends_with('!');
+        // The engine runs these one after another, in the order of the operation.
+        let root_mutation = node.parent.is_none() && info.parent_type == "Mutation";
+        if root_mutation {
+            let key = node.to_string();
+            let mut state = self.state();
+            if !state.stopped {
+                state.mutations.insert(key);
+            } else if !state.mutations.contains(&key) {
+                // A later occurrence of a started key is the same field, which still completes its own selection.
+                return Ok(None);
+            }
+        }
 
         let codec = self
             .shared
@@ -207,7 +226,10 @@ impl Extension for NullPropagation {
         if non_null {
             let mut parent = node.to_string_vec();
             parent.pop();
-            self.state().nulls.insert(parent);
+            let mut state = self.state();
+            // A required root field has just made `data` null.
+            state.stopped |= root_mutation;
+            state.nulls.insert(parent);
         }
 
         Ok(value)
