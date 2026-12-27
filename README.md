@@ -698,7 +698,7 @@ For example, `comments: [Comment!]! @morphMany(type: PAGINATOR)` returns a `Comm
 Unknown pagination types fail at schema build time.
 
 All six directives can batch up to 1,000 parent keys with the same filters, ordering and page on
-SQLite, MySQL 8.4 or later and MariaDB 11.4 or later. Older MySQL and MariaDB servers keep the
+SQLite, PostgreSQL 14 or later, MySQL 8.4 or later and MariaDB 11.4 or later. Older servers keep the
 per-parent queries.
 Each parent gets its own slice. A page past the end still reports the parent's total. `SIMPLE` uses
 one extra row to detect the next page. Small groups and requests inside a Laravel transaction keep
@@ -734,6 +734,46 @@ restarts. Batching requires base tables and integer lookup and join columns.
 Scopes, soft deletes and simple scalar comparisons, `IN` and null checks apply before paging.
 Unordered requests, other sort orders, JSON filters, text keys, separate read/write endpoints and
 unsupported layouts keep the original queries. A zero page size also keeps the original behavior.
+
+#### PostgreSQL
+
+Use the `postgres` feature. Order the relation by any columns that include the related table's whole
+primary key, so that no two rows tie. This example sorts by votes and uses `posts.id` as the primary key.
+
+```graphql
+type User {
+    id: ID!
+    posts: [Post!]! @hasMany(type: PAGINATOR)
+        @orderBy(column: "votes", direction: DESC)
+        @orderBy(column: "id")
+}
+```
+
+One statement returns the pages and totals of the whole group. It binds all parent keys as one array.
+With an index that starts with the foreign key, or with the morph type followed by the foreign key, each
+parent reads its page through a `LATERAL` join that stops at the limit, and one grouped query counts the
+matches. Add the sort columns to the index to avoid sorting each parent's matches. A through relation
+also needs an index on the related key for this. Without these indexes, a paginator or connection ranks
+all matches in one scan with a window function. In our test with a million unindexed rows, that took
+about as long as separate queries on ten connections. `SIMPLE` keeps the `LATERAL` join. A pivot
+relation to the related primary key ranks the links of all parents in one pass in every mode.
+
+Parent, link and related keys can be `smallint`, `integer`, `bigint`, `uuid`, `text` or `varchar`.
+Both sides of a link need the same kind of key. `char(n)`, `numeric`, domains, enums and text with a
+nondeterministic collation keep the original queries. `NULL` sorts last in ascending and first in
+descending order, as in any PostgreSQL query. If repeated links affect a page, the original queries load
+that parent.
+
+The adapter reads the column types and indexes once per connection pool and pair of tables. Each page
+statement checks that they still apply, so a migration or a temporary table with the same name returns
+that group to the original queries. Tables can be in another schema, named as `schema.table` or found
+through `search_path`.
+
+Unordered requests, orders without the primary key, JSON, date-part and relation-existence filters,
+views, inheritance parents, deferrable primary keys and separate read/write endpoints also keep the
+original queries. If PostgreSQL rejects a value or a name in the batch, or the batch reaches a memory,
+disk or statement time limit, each parent runs its original queries. Lost connections and lock
+timeouts are reported.
 
 #### SQLite
 
@@ -938,7 +978,8 @@ Uploads follow the GraphQL multipart request specification: declare
   the rows that match a default filter when the client sends no arguments, and ignores a plain ID next to such a filter.
 - `@find` needs at least one argument with a query directive (`@eq`, `@whereKey`, ...).
 - Plain relations are batched by default. The framework can batch [paginated relations](#paginated-relations)
-  on SQLite, MySQL 8.4 and MariaDB 11.4 and loads unsupported queries separately for each parent.
+  on SQLite, PostgreSQL 14 or later, MySQL 8.4 and MariaDB 11.4 and loads unsupported queries separately for
+  each parent.
 - A negative page size on a paginated relation is reported for every parent, at that parent's path. Lighthouse
   reports it once, at the first parent.
 - `@guard` checks the one user type you register; the `with` guard names are reported, not selected.
@@ -989,8 +1030,9 @@ Selected PHP-to-Rust adaptations are listed in `tests/PORTS.md`.
 [CI](.github/workflows/ci.yml) runs on pull requests, pushes to `main` and manual dispatches.
 Four Ubuntu jobs check, lint and test the core (`--no-default-features`) and default features on Rust
 1.99.0 (MSRV) and stable. Stable also checks formatting and runs normal package verification. Two
-additional stable jobs compile the PostgreSQL and MySQL adapters. Two service jobs compare paginated
-relations with batching on and off against MySQL 8.4 and MariaDB 11.4 and check the number of reads.
+additional stable jobs compile the PostgreSQL and MySQL adapters. Four service jobs compare paginated
+relations with batching on and off against MySQL 8.4, MariaDB 11.4, PostgreSQL 15 and PostgreSQL 17 and
+check the number of reads.
 
 The repository tracks Cargo-generated `Cargo.lock` for reproducible contributor and CI builds.
 Update it with dependency changes and review the resulting graph; it does not pin downstream users.
@@ -1022,6 +1064,13 @@ using `mysql://` for MySQL or `mariadb://` for MariaDB. Run once per server.
 
 ```sh
 cargo test --locked --no-default-features --features mysql --test mysql_pagination -- --ignored --test-threads=1
+```
+
+For PostgreSQL, set `LIGHTHOUSE_POSTGRES_TEST_URL` to a `postgres://` URL. The user must be a superuser,
+because one test limits temporary files.
+
+```sh
+cargo test --locked --no-default-features --features postgres --test postgres_pagination -- --ignored --test-threads=1
 ```
 
 ## OzSuite packages

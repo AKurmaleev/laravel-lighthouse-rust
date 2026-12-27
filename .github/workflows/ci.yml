@@ -129,3 +129,32 @@ jobs:
         env:
           LIGHTHOUSE_MYSQL_TEST_URL: ${{ matrix.driver }}://lighthouse:lighthouse@127.0.0.1:${{ job.services.database.ports[3306] }}/lighthouse_test
         run: cargo +stable test --locked --no-default-features --features mysql --test mysql_pagination -- --ignored --test-threads=1
+
+  postgres-pagination:
+    name: Relation pagination / ${{ matrix.image }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["postgres:15", "postgres:17"]
+    services:
+      database:
+        image: ${{ matrix.image }}
+        env:
+          POSTGRES_USER: lighthouse
+          POSTGRES_PASSWORD: lighthouse
+          POSTGRES_DB: lighthouse_test
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd="pg_isready -h 127.0.0.1 -U lighthouse -d lighthouse_test"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Run pagination tests against the selected server
+        env:
+          LIGHTHOUSE_POSTGRES_TEST_URL: postgres://lighthouse:lighthouse@127.0.0.1:${{ job.services.database.ports[5432] }}/lighthouse_test
+        run: cargo +stable test --locked --no-default-features --features postgres --test postgres_pagination -- --ignored --test-threads=1
