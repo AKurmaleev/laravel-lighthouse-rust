@@ -130,7 +130,7 @@ async fn morph_target(context: &Context, morph: &MorphTo, value: &Json) -> Resul
 pub(crate) struct Nested {
     /// Operations that apply to every model the field writes.
     pub(crate) ops: Vec<NestedOp>,
-    /// The operations of each list item of `@createMany` and `@updateMany`, in the order of the items.
+    /// The operations of each list item of a `Many` mutation, in the order of the items.
     pub(crate) items: Vec<Vec<NestedOp>>,
 }
 
@@ -154,7 +154,7 @@ pub(crate) fn split(
     split_fields(shared, model_type, defs, args, None)
 }
 
-/// Like [`split`], for `@createMany` and `@updateMany`: each item of the list argument has its own operations.
+/// Like [`split`], for the `Many` mutations: each item of the list argument has its own operations.
 pub(crate) fn split_many(
     shared: &Shared,
     model_type: &str,

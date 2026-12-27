@@ -461,6 +461,8 @@ input UpsertArticleInput {
     id: ID
     title: String!
     summary: String
+    writer: UpdateWriterRelation
+    topics: UpdateTopicsRelation
 }
 
 input CreateImagesRelation {

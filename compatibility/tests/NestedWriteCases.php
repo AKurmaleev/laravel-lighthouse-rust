@@ -1598,6 +1598,31 @@ final class NestedWriteCases
                 ],
                 'expected' => ['data' => ['updateImage' => ['imageable' => ['__typename' => 'Writer']]]],
             ],
+            '@upsertMany runs nested operations for each item' => [
+                'request' => [
+                    'query' => 'mutation { upsertArticles(inputs: [{id: 101, title: "A", writer: {connect: 2}, topics: {connect: [1]}}, {title: "B", writer: {create: {name: "Dee"}}, topics: {create: [{name: "x"}]}}, {id: 100, title: "C", topics: {sync: [3]}}]) { id title writer { id } topics { id } } }',
+                    'variables' => [],
+                ],
+                'expected' => [
+                    'data' => [
+                        'upsertArticles' => [
+                            ['id' => '101', 'title' => 'A', 'writer' => ['id' => '2'], 'topics' => [['id' => '1']]],
+                            ['id' => '104', 'title' => 'B', 'writer' => ['id' => '4'], 'topics' => [['id' => '4']]],
+                            ['id' => '100', 'title' => 'C', 'writer' => ['id' => '1'], 'topics' => [['id' => '3']]],
+                        ],
+                    ],
+                    'add' => [
+                        'writers' => [[4, 'Dee', null]],
+                        'topics' => [[4, 'x']],
+                        'articles' => [[100, 1, 'C', 'Gears', 'published'], [101, 2, 'A', null, 'draft'], [104, 4, 'B', null, 'draft']],
+                        'article_topic' => [[100, 3, null], [101, 1, null], [104, 4, null]],
+                    ],
+                    'drop' => [
+                        'articles' => [[100, 1, 'Engines', 'Gears', 'published'], [101, 1, 'Notes', null, 'draft']],
+                        'article_topic' => [[100, 1, 5], [100, 2, null]],
+                    ],
+                ],
+            ],
         ];
     }
 }

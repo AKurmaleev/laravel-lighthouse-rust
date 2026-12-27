@@ -12,6 +12,8 @@ type Query { users: [User!]! @all }
 type Mutation {
     createPosts(inputs: [PostInput!]!): [Post!]! @createMany
     updatePosts(inputs: [PostUpdate!]!): [Post!]! @updateMany
+    upsertPosts(inputs: [PostUpsert!]!): [Post!]! @upsertMany
+    upsertTitled(inputs: [PostUpsert!]!): [Post!]! @upsertMany(model: "Post", identifyingColumns: ["title"])
 }
 type User { id: ID!, name: String! }
 type Post {
@@ -30,6 +32,13 @@ input PostInput {
 input PostUpdate {
     id: ID!
     title: String
+    user: PostUser
+    comments: PostComments
+}
+input PostUpsert {
+    id: ID
+    title: String!
+    user_id: ID
     user: PostUser
     comments: PostComments
 }
@@ -93,6 +102,58 @@ async fn a_failing_nested_operation_rolls_back_every_item_of_create_many() {
     let app = app().await;
 
     app.graphql(r#"mutation { createPosts(inputs: [{ title: "Kept", user_id: 1 }, { title: "Bad", user: { connect: 99 } }]) { id } }"#)
+        .await
+        .assert_graphql_error_message("No query results for model [User] 99");
+    app.assert_database_count("posts", 4).await;
+}
+
+#[laravel::test]
+async fn upsert_many_runs_the_nested_operations_of_each_item() {
+    let app = app().await;
+
+    app.graphql(
+        r#"mutation { upsertPosts(inputs: [
+            { id: 1, title: "Changed", user: { connect: 2 }, comments: { delete: [1], create: [{ body: "new" }] } }
+            { title: "Fresh", user: { create: { name: "Nina", email: "nina@example.com", password: "p" } } }
+            { id: 2, title: "Kept", comments: { create: [{ body: "other" }] } }
+        ]) { id user { id } comments { body } } }"#,
+    )
+    .await
+    .assert_graphql_ok()
+    .assert_json_path(
+        "data.upsertPosts",
+        json!([
+            { "id": "1", "user": { "id": "2" }, "comments": [{ "body": "new" }] },
+            { "id": "5", "user": { "id": "4" }, "comments": [] },
+            { "id": "2", "user": { "id": "1" }, "comments": [{ "body": "other" }] }
+        ]),
+    );
+}
+
+#[laravel::test]
+async fn upsert_many_by_identifying_columns_runs_nested_operations() {
+    let app = app().await;
+
+    app.graphql(
+        r#"mutation { upsertTitled(inputs: [
+            { title: "Twice", user: { connect: 1 }, comments: { create: [{ body: "first" }] } }
+            { title: "Twice", comments: { create: [{ body: "second" }] } }
+        ]) { id user { id } comments { body } } }"#,
+    )
+    .await
+    .assert_graphql_ok()
+    .assert_json_path(
+        "data.upsertTitled.1",
+        json!({ "id": "5", "user": { "id": "1" }, "comments": [{ "body": "first" }, { "body": "second" }] }),
+    );
+    app.assert_database_count("posts", 5).await;
+}
+
+#[laravel::test]
+async fn a_failing_nested_operation_rolls_back_every_item_of_upsert_many() {
+    let app = app().await;
+
+    app.graphql(r#"mutation { upsertPosts(inputs: [{ title: "Kept", user_id: 1 }, { title: "Bad", user: { connect: 99 } }]) { id } }"#)
         .await
         .assert_graphql_error_message("No query results for model [User] 99");
     app.assert_database_count("posts", 4).await;
