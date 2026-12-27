@@ -6,7 +6,7 @@ mod writes;
 pub(super) use writes::ModelWrites;
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -473,6 +473,8 @@ pub(crate) struct LaravelSource {
     known: Tables,
     custom_keys: Vec<ModelInfo>,
     discovered: Mutex<Tables>,
+    // MySQL and MariaDB connections, by name and endpoint, whose server is too old to batch pages.
+    unbatchable_servers: Mutex<HashSet<(String, String)>>,
     transactional: bool,
 }
 
@@ -482,6 +484,7 @@ impl LaravelSource {
             known,
             custom_keys,
             discovered: Mutex::new(HashMap::new()),
+            unbatchable_servers: Mutex::default(),
             transactional,
         }
     }

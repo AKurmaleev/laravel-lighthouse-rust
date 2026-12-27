@@ -698,7 +698,8 @@ For example, `comments: [Comment!]! @morphMany(type: PAGINATOR)` returns a `Comm
 Unknown pagination types fail at schema build time.
 
 All six directives can batch up to 1,000 parent keys with the same filters, ordering and page on
-SQLite, MySQL 8.4 and MariaDB 11.4. Other server versions keep the per-parent queries.
+SQLite, MySQL 8.4 or later and MariaDB 11.4 or later. Older MySQL and MariaDB servers keep the
+per-parent queries.
 Each parent gets its own slice. A page past the end still reports the parent's total. `SIMPLE` uses
 one extra row to detect the next page. Small groups and requests inside a Laravel transaction keep
 the per-parent queries. Transactional reads stay in the calling task.
@@ -727,7 +728,9 @@ If their order affects a page, the original queries recover that parent's pivot 
 For an indexed through key, a bounded probe keeps the original queries when the group averages
 more than 100 matches per parent. In that case ranking all matches can cost more than the saved reads.
 
-Each group needs a metadata read. Batching requires base tables and integer lookup and join columns.
+Each group needs a metadata read, which also reports the server version. The first time it finds an
+older server, the adapter remembers that for the connection and skips the read until the application
+restarts. Batching requires base tables and integer lookup and join columns.
 Scopes, soft deletes and simple scalar comparisons, `IN` and null checks apply before paging.
 Unordered requests, other sort orders, JSON filters, text keys, separate read/write endpoints and
 unsupported layouts keep the original queries. A zero page size also keeps the original behavior.

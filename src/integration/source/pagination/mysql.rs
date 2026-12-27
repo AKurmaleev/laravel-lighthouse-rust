@@ -4,6 +4,7 @@ mod indexed;
 mod layout;
 
 use ::laravel::Result;
+use ::laravel::config::database::Source;
 use ::laravel::db::{self, Builder, col};
 use serde_json::Value as Json;
 
@@ -144,6 +145,19 @@ fn page_query(input: Builder, query: &QuerySpec, partition: &Partition, via: boo
         .order_by(position)
 }
 
+// The server behind a connection. A name registered again for another endpoint is asked again.
+fn server_key(connection: &db::Connection) -> Option<(String, String)> {
+    let endpoint = match &connection.configuration().source {
+        Source::Url(url) => url.clone(),
+        #[cfg(feature = "mysql")]
+        Source::MySql(options) | Source::MariaDb(options) => {
+            format!("{}:{}:{:?}", options.host, options.port, options.socket)
+        }
+        _ => return None,
+    };
+    Some((connection.name().to_owned(), endpoint))
+}
+
 pub(super) async fn load(
     connection: &db::Connection,
     source: &LaravelSource,
@@ -174,7 +188,27 @@ pub(super) async fn load(
         return Ok(None);
     }
 
-    let Some(layout) = layout::inspect(connection.driver(), &query, pivot.as_ref(), &partition).await? else {
+    // Without this, every group on an older server would pay for a metadata read and then decline.
+    // The lock is never held across the read: first requests may each ask, and record the same answer.
+    let server = server_key(connection);
+    if let Some(server) = &server
+        && source
+            .unbatchable_servers
+            .lock()
+            .is_ok_and(|servers| servers.contains(server))
+    {
+        return Ok(None);
+    }
+    let unbatchable = || {
+        if let Some(server) = server
+            && let Ok(mut servers) = source.unbatchable_servers.lock()
+        {
+            servers.insert(server);
+        }
+    };
+
+    let Some(layout) = layout::inspect(connection.driver(), &query, pivot.as_ref(), &partition, unbatchable).await?
+    else {
         return Ok(None);
     };
     let pages = if let Some(link) = &pivot {

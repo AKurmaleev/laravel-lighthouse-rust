@@ -35,11 +35,29 @@ impl Integer {
     }
 }
 
+// MySQL 8.4 or later and MariaDB 11.4 or later. MariaDB may put `5.5.5-` before its version for
+// old clients. A string that does not parse is not supported.
+fn supported_version(driver: Driver, version: &str) -> bool {
+    let (number, minimum) = match (driver, version.contains("MariaDB")) {
+        (Driver::MySql, false) => (version, (8, 4)),
+        (Driver::MariaDb, true) => (version.strip_prefix("5.5.5-").unwrap_or(version), (11, 4)),
+        _ => return false,
+    };
+    major_minor(number).is_some_and(|found| found >= minimum)
+}
+
+fn major_minor(version: &str) -> Option<(u32, u32)> {
+    let (major, rest) = version.split_once('.')?;
+    let end = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
+    Some((major.parse().ok()?, rest[..end].parse().ok()?))
+}
+
 pub(super) async fn inspect(
     driver: Driver,
     query: &QuerySpec,
     pivot: Option<&HasPivot>,
     partition: &Partition,
+    unsupported_server: impl FnOnce(),
 ) -> Result<Option<Layout>> {
     let [order] = query.orders.as_slice() else {
         return Ok(None);
@@ -80,12 +98,8 @@ pub(super) async fn inspect(
         return Ok(None);
     };
     let version: String = first.try_get(0)?;
-    let supported = match driver {
-        Driver::MySql => version.starts_with("8.4.") && !version.contains("MariaDB"),
-        Driver::MariaDb => version.starts_with("11.4.") && version.contains("MariaDB"),
-        _ => false,
-    };
-    if !supported {
+    if !supported_version(driver, &version) {
+        unsupported_server();
         return Ok(None);
     }
 
@@ -177,4 +191,60 @@ pub(super) async fn inspect(
         max_packet: first.try_get(1)?,
         indexed: model.indexed,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Driver, supported_version};
+
+    #[test]
+    fn mysql_is_supported_from_8_4() {
+        for version in ["8.4.0", "8.4.3", "8.4.3-commercial", "9.1.0", "10.0.0"] {
+            assert!(supported_version(Driver::MySql, version), "{version}");
+        }
+        for version in ["5.7.44-log", "8.0.39", "8.3.0", "11.4.2-MariaDB"] {
+            assert!(!supported_version(Driver::MySql, version), "{version}");
+        }
+    }
+
+    #[test]
+    fn mariadb_is_supported_from_11_4() {
+        for version in [
+            "11.4.2-MariaDB",
+            "11.4.2-MariaDB-ubu2404",
+            "5.5.5-11.4.2-MariaDB-log",
+            "11.8.1-MariaDB",
+            "12.0.2-MariaDB",
+        ] {
+            assert!(supported_version(Driver::MariaDb, version), "{version}");
+        }
+        for version in [
+            "10.11.8-MariaDB",
+            "11.3.2-MariaDB",
+            "5.5.5-10.6.18-MariaDB",
+            "5.5.68-MariaDB",
+            "11.4.2",
+        ] {
+            assert!(!supported_version(Driver::MariaDb, version), "{version}");
+        }
+    }
+
+    #[test]
+    fn a_version_that_does_not_parse_is_not_supported() {
+        for version in [
+            "",
+            "9",
+            "latest",
+            "v9.1.0",
+            "9.x",
+            ".4.0",
+            "99999999999.0",
+            "MariaDB",
+            "5.5.5-MariaDB",
+        ] {
+            assert!(!supported_version(Driver::MySql, version), "{version}");
+            assert!(!supported_version(Driver::MariaDb, version), "{version}");
+        }
+        assert!(!supported_version(Driver::Sqlite, "9.1.0"));
+    }
 }
