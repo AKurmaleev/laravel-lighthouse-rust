@@ -24,7 +24,6 @@ All notable changes to this project are documented here. The format follows
 - A custom scalar codec no longer rejects a `@spread` input default that another argument with the same name
   replaces, on model reads without `@whereKey` and on custom root queries. A field with validation or `@inject`
   still parses every default.
-
 - `@skip` and `@include` use the operation's `true` or `false` variable default when the request leaves the variable
   out, so `$run: Boolean! = true` no longer counts as `false`
   ([#111](https://github.com/ozkanozcan/laravel-lighthouse-rust/issues/111)). Arguments that use such a variable are
