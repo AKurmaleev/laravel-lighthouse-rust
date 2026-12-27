@@ -1563,6 +1563,41 @@ final class NestedWriteCases
                     'add' => ['articles' => [[104, null, 'N', null, 'draft']]],
                 ],
             ],
+            'A null sync keeps the attached rows' => [
+                'request' => [
+                    'query' => 'mutation { updateArticle(input: {id: 100, topics: {sync: null}}) { topics { id } } }',
+                    'variables' => [],
+                ],
+                'expected' => ['data' => ['updateArticle' => ['topics' => [['id' => '1'], ['id' => '2']]]]],
+            ],
+            'A null belongsTo connect on update keeps the foreign key' => [
+                'request' => [
+                    'query' => 'mutation { updateArticle(input: {id: 100, writer: {connect: null}}) { writer { id } } }',
+                    'variables' => [],
+                ],
+                'expected' => ['data' => ['updateArticle' => ['writer' => ['id' => '1']]]],
+            ],
+            'Null belongsTo and belongsToMany operations change nothing' => [
+                'request' => [
+                    'query' => 'mutation { updateArticle(input: {id: 100, writer: {create: null, connect: null, update: null, upsert: null, disconnect: null, delete: null}, topics: {sync: null, syncWithoutDetaching: null, create: null, update: null, upsert: null, delete: null, connect: null, disconnect: null}}) { writer { id } topics { id } } }',
+                    'variables' => [],
+                ],
+                'expected' => ['data' => ['updateArticle' => ['writer' => ['id' => '1'], 'topics' => [['id' => '1'], ['id' => '2']]]]],
+            ],
+            'Null hasMany, hasOne and morphOne operations change nothing' => [
+                'request' => [
+                    'query' => 'mutation { updateWriter(input: {id: 1, articles: {create: null, update: null, upsert: null, connect: null, disconnect: null, delete: null}, profile: {create: null, update: null, upsert: null, delete: null}, avatar: {create: null, update: null, upsert: null, delete: null}}) { articles { id } profile { id motto } avatar { id url } } }',
+                    'variables' => [],
+                ],
+                'expected' => ['data' => ['updateWriter' => ['articles' => [['id' => '100'], ['id' => '101']], 'profile' => ['id' => '10', 'motto' => 'Count on it'], 'avatar' => ['id' => '900', 'url' => 'ada.png']]]],
+            ],
+            'Null morphTo operations change nothing' => [
+                'request' => [
+                    'query' => 'mutation { updateImage(input: {id: 900, imageable: {connect: null, disconnect: null, delete: null}}) { imageable { __typename } } }',
+                    'variables' => [],
+                ],
+                'expected' => ['data' => ['updateImage' => ['imageable' => ['__typename' => 'Writer']]]],
+            ],
         ];
     }
 }

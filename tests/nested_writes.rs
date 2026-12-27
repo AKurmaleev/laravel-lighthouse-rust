@@ -179,6 +179,101 @@ async fn belongs_to_disconnect_runs_after_connect() {
 }
 
 #[laravel::test]
+async fn a_null_operation_changes_nothing() {
+    let schema = Lighthouse::new().schema_sdl(
+        r#"
+        type Query { users: [User!]! @all }
+        type Mutation { editUser(input: UserEdit! @spread): User! @update }
+        type User {
+            id: ID!
+            country: Country @belongsTo
+            posts: [Post!]! @hasMany
+            roles: [Role!]! @belongsToMany @orderBy(column: "id")
+        }
+        type Post { id: ID! }
+        type Role { id: ID! }
+        type Country { id: ID! }
+        input UserEdit { id: ID!, country: UserCountry, posts: UserPosts, roles: UserRoles }
+        input UserCountry {
+            create: CountryValues
+            connect: ID
+            update: CountryValues
+            upsert: CountryValues
+            disconnect: Boolean
+            delete: Boolean
+        }
+        input CountryValues { id: ID, name: String }
+        input UserPosts {
+            create: [PostValues!]
+            update: [PostValues!]
+            upsert: [PostValues!]
+            connect: [ID!]
+            disconnect: [ID!]
+            delete: [ID!]
+        }
+        input PostValues { id: ID, title: String }
+        input UserRoles {
+            sync: [ID!]
+            syncWithoutDetaching: [ID!]
+            create: [RoleValues!]
+            update: [RoleValues!]
+            upsert: [RoleValues!]
+            delete: [ID!]
+            connect: [ID!]
+            disconnect: [ID!]
+        }
+        input RoleValues { id: ID, name: String }
+        "#,
+    );
+    let app = common::app_from(common::configure_with(LighthouseServiceProvider::new(schema))).await;
+    app.graphql(r#"mutation { editUser(input: { id: 1, country: { connect: 1 } }) { id } }"#)
+        .await
+        .assert_graphql_ok();
+
+    app.graphql(
+        r#"mutation { editUser(input: {
+            id: 1
+            country: { create: null, connect: null, update: null, upsert: null, disconnect: null, delete: null }
+            posts: { create: null, update: null, upsert: null, connect: null, disconnect: null, delete: null }
+            roles: {
+                sync: null, syncWithoutDetaching: null, create: null, update: null
+                upsert: null, delete: null, connect: null, disconnect: null
+            }
+        }) { country { id } posts { id } roles { id } } }"#,
+    )
+    .await
+    .assert_graphql_ok()
+    .assert_json_path(
+        "data.editUser",
+        json!({ "country": { "id": "1" }, "posts": [{ "id": "1" }, { "id": "2" }], "roles": [{ "id": "1" }, { "id": "2" }] }),
+    );
+}
+
+#[laravel::test]
+async fn a_null_sync_keeps_the_attached_rows() {
+    let app = relations().await;
+
+    app.graphql(r#"mutation { editUser(input: { id: 1, roles: { sync: null } }) { roles { id } } }"#)
+        .await
+        .assert_graphql_ok()
+        .assert_json_path("data.editUser.roles", json!([{ "id": "1" }, { "id": "2" }]));
+    app.assert_database_count("role_user", 3).await;
+}
+
+#[laravel::test]
+async fn a_null_belongs_to_connect_keeps_the_foreign_key() {
+    let app = relations().await;
+    app.graphql(r#"mutation { editUser(input: { id: 1, country: { connect: 1 } }) { id } }"#)
+        .await
+        .assert_graphql_ok();
+
+    app.graphql(r#"mutation { editUser(input: { id: 1, country: { connect: null } }) { country { id } } }"#)
+        .await
+        .assert_graphql_ok()
+        .assert_json_path("data.editUser.country.id", "1");
+}
+
+#[laravel::test]
 async fn sync_operations_write_pivot_values_to_attached_rows() {
     let schema = Lighthouse::new().schema_sdl(
         r#"

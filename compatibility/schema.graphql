@@ -420,12 +420,18 @@ input CreateImageRelation {
 
 input UpdateImageRelation {
     create: CreateImageInput
+    update: UpdateImageRowInput
     upsert: UpsertImageInput
     delete: ID
 }
 
 input CreateImageInput {
     url: String!
+}
+
+input UpdateImageRowInput {
+    id: ID!
+    url: String
 }
 
 input UpsertImageInput {
@@ -470,6 +476,7 @@ input UpdateWriterRelation {
     create: CreateWriterInput
     connect: ID
     update: UpdateWriterInput
+    upsert: UpsertWriterInput
     disconnect: Boolean
     delete: Boolean
 }
@@ -483,6 +490,7 @@ input CreateTopicsRelation {
 input UpdateTopicsRelation {
     create: [CreateTopicInput!]
     update: [UpdateTopicInput!]
+    upsert: [UpsertTopicInput!]
     connect: [ID!]
     sync: [ID!]
     syncWithoutDetaching: [ID!]
