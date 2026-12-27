@@ -12,6 +12,7 @@ mod loader;
 mod nested;
 mod nulls;
 mod plan;
+mod repeats;
 mod resolve;
 mod uploads;
 mod value;
@@ -27,6 +28,7 @@ use crate::engine::{QueryPathNode, SDLExportOptions};
 
 use self::loader::BatchLoader;
 use self::plan::{FieldPlan, Resolver, plan_field};
+use self::repeats::Resolutions;
 use self::resolve::{Call, Shared, run};
 pub use self::value::Record;
 use self::value::{Enums, date_scalar, to_field_value, to_json, valid_date_input};
@@ -318,25 +320,37 @@ fn object_field(shared: &Arc<Shared>, plan: FieldPlan) -> Field {
             let context = ctx
                 .data::<Context>()
                 .map_err(|_| crate::engine::Error::new("Internal server error"))?;
-            let loader = ctx.data::<DataLoader<BatchLoader>>().ok();
-            let root = row_from_parent(ctx.parent_value);
-            let mut args = row_from_args(&ctx.args);
-            let mut omitted = Vec::new();
-            if plan.tracks_missing_variables || plan.coerce_spread {
-                omit_undefined(ctx.ctx, &mut args, &plan, &shared.document, &mut omitted);
-            }
-            let sent = has_codec_args
-                .then(|| crate::engine::schema_value(crate::engine::Value::Object(ctx.args.as_index_map().clone())));
-            let call = Call {
-                context,
-                loader,
-                root,
-                args,
-                sent,
-                omitted,
-            };
+            // Pinned here, so that passing it on does not copy the whole future.
+            let resolution = std::pin::pin!(async {
+                let loader = ctx.data::<DataLoader<BatchLoader>>().ok();
+                let root = row_from_parent(ctx.parent_value);
+                let mut args = row_from_args(&ctx.args);
+                let mut omitted = Vec::new();
+                if plan.tracks_missing_variables || plan.coerce_spread {
+                    omit_undefined(ctx.ctx, &mut args, &plan, &shared.document, &mut omitted);
+                }
+                let sent = has_codec_args.then(|| {
+                    crate::engine::schema_value(crate::engine::Value::Object(ctx.args.as_index_map().clone()))
+                });
+                let call = Call {
+                    context,
+                    loader,
+                    root,
+                    args,
+                    sent,
+                    omitted,
+                };
+                run(&shared, &plan, call).await
+            });
 
-            let result = match run(&shared, &plan, call).await {
+            // Reading a stored attribute again is cheaper than remembering it.
+            let result = match (ctx.data_opt::<Resolutions>(), &ctx.path_node) {
+                (Some(resolutions), Some(path)) if !plan.simple => {
+                    resolutions.once(path, &ctx.item.node, resolution).await
+                }
+                _ => resolution.await,
+            };
+            let result = match result {
                 Ok(json) => to_field_value(&shared, &plan.field.ty, json, Some(&plan.model.name)),
                 Err(error) => Err(error),
             };
@@ -630,6 +644,9 @@ impl GraphQL {
             && let Some(missing) = analysis::missing_variables(&mut request)
         {
             request = request.data(missing);
+        }
+        if analysis::repeats_a_field(&mut request) {
+            request = request.data(Resolutions::default());
         }
         self.schema.execute(request.data(context)).await
     }

@@ -36,6 +36,8 @@ struct NullPropagation {
 #[derive(Default)]
 struct State {
     errors: Vec<ServerError>,
+    /// The paths of `errors`. Every occurrence of a repeated field fails alike, and the response reports it once.
+    reported: HashSet<String>,
     /// The response positions that must be null. The empty path is `data` itself.
     nulls: HashSet<Vec<String>>,
 }
@@ -72,6 +74,17 @@ fn error_path(node: &QueryPathNode<'_>) -> Vec<PathSegment> {
     path
 }
 
+fn path_key(path: &[PathSegment]) -> String {
+    let segments: Vec<_> = path
+        .iter()
+        .map(|segment| match segment {
+            PathSegment::Field(name) => name.clone(),
+            PathSegment::Index(index) => index.to_string(),
+        })
+        .collect();
+    segments.join(".")
+}
+
 fn set_null(data: &mut Value, path: &[String]) {
     let Some((segment, rest)) = path.split_first() else {
         *data = Value::Null;
@@ -97,7 +110,7 @@ impl Extension for NullPropagation {
         next: NextExecute<'_>,
     ) -> Response {
         let mut response = next.run(ctx, operation_name).await;
-        let State { errors, nulls } = std::mem::take(&mut *self.state());
+        let State { errors, nulls, .. } = std::mem::take(&mut *self.state());
 
         response.errors.extend(errors);
         // Applied to the finished response because the engine merges the results of a field that is selected twice,
@@ -161,7 +174,9 @@ impl Extension for NullPropagation {
                     return Err(error);
                 }
                 let mut state = self.state();
-                state.errors.push(error);
+                if state.reported.insert(path_key(&error.path)) {
+                    state.errors.push(error);
+                }
                 state.nulls.insert(node.to_string_vec());
                 self.failed.store(true, Ordering::Release);
                 None
