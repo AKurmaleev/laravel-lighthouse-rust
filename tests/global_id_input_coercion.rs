@@ -461,19 +461,15 @@ async fn global_id_decoding_modes_and_exact_keys_are_preserved() {
 }
 
 #[tokio::test]
-async fn outer_global_id_does_not_enable_nested_decoding_or_sanitization() {
+async fn outer_global_id_keeps_nested_decoding_and_sanitization() {
     let opaque = json!({"strings": V, "rows": [V, N], "id": V, "text": "  "});
     let wire = json!({"strings": [V], "tags": ["  raw  "], "id": V, "text": "  ",
         "child": {"id": EXACT, "text": "  keep  ", "tags": ["  child  "]}, "opaque": opaque});
     for global in [false, true] {
         for codec in [Codec::Off, Codec::Identity] {
             let harness = Harness::new(codec, global, false);
-            let expected = if global {
-                wire.clone()
-            } else {
-                json!({"strings": [V], "tags": ["raw"], "id": 7, "text": null,
-                    "child": {"id": "007", "text": "keep", "tags": ["child"]}, "opaque": opaque})
-            };
+            let expected = json!({"strings": [V], "tags": ["raw"], "id": 7, "text": null,
+                "child": {"id": "007", "text": "keep", "tags": ["child"]}, "opaque": opaque});
             let case = Case {
                 name: "decode_sanitize_opaque_preservation",
                 wire: wire.clone(),
