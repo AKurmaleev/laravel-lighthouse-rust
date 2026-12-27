@@ -223,7 +223,7 @@ Other results:
 - `@upsert` with `identifyingColumns` and the ID of another row fails in PHP.
   Rust updates the row that matches the columns.
 - A mutation or query whose only field is skipped returns `data` as `[]` in PHP
-  and `null` in Rust.
+  and `{}` in Rust, which is what the GraphQL specification asks for.
 - `@canResolved` rejects a result that does not exist in PHP. Rust returns `null`.
 - Error messages differ for a missing or null required input, an unknown update
   ID, a nested connect to a missing row and a missing `@canFind` model.

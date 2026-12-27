@@ -96,21 +96,21 @@ final class VariableCases
                     ],
                 ],
             ],
-            'Skipping the only query field (PHP returns an empty list as data, Rust null)' => [
+            'Skipping the only query field (PHP returns an empty list as data, Rust an empty object)' => [
                 'request' => [
                     'query' => '{ articles @skip(if: true) { id } }',
                     'variables' => [],
                 ],
                 'expected' => ['data' => []],
-                'rust' => ['data' => null],
+                'rust' => ['data' => (object) []],
             ],
-            'A skipped mutation field writes nothing (PHP returns an empty list as data, Rust null)' => [
+            'A skipped mutation field writes nothing (PHP returns an empty list as data, Rust an empty object)' => [
                 'request' => [
                     'query' => 'mutation ($s: Boolean = true) { createTopic(name: "skipped") @skip(if: $s) { id } }',
                     'variables' => [],
                 ],
                 'expected' => ['data' => []],
-                'rust' => ['data' => null],
+                'rust' => ['data' => (object) []],
             ],
             'An included mutation field writes' => [
                 'request' => [
