@@ -44,7 +44,8 @@ pub(crate) struct Call<'a> {
     pub(crate) args: Row,
     /// The arguments as sent, when one of them can hold a scalar with a codec.
     pub(crate) sent: Option<crate::schema::Value>,
-    pub(crate) omitted: Vec<&'a InputValueDef>,
+    /// The arguments the client did not send, when the field has a `@spread` argument.
+    pub(crate) unsent: Vec<&'a InputValueDef>,
 }
 
 /// Keep immutable processed inputs alive for finishing and escaped resolver info.
@@ -128,12 +129,12 @@ pub(crate) async fn run(shared: &Shared, plan: &FieldPlan, call: Call<'_>) -> Re
     let mut sent_args = (plan.is_delete_or_restore() && !plan.has_where_key).then(|| args.clone());
     if plan.has_where_key || sent_args.is_some() {
         super::args::coerce_model_filters(document, plan, &mut args)?;
-    } else if plan.coerce_spread {
+    } else if plan.field.args.iter().any(|def| def.has_directive("spread")) {
         spread_defaults = Some(super::args::SpreadDefaults::apply(
             document,
             plan,
             &mut args,
-            call.omitted,
+            &call.unsent,
         )?);
     }
     if let Some(sent) = &call.sent {
@@ -142,7 +143,7 @@ pub(crate) async fn run(shared: &Shared, plan: &FieldPlan, call: Call<'_>) -> Re
         if !plan.has_rules
             && plan.validator.is_none()
             && plan.injects.is_empty()
-            && let Some(defaults) = spread_defaults.take()
+            && let Some(defaults) = &mut spread_defaults
         {
             defaults.resolve(document, plan, &mut args, &Row::new());
         }
@@ -176,7 +177,7 @@ pub(crate) async fn run(shared: &Shared, plan: &FieldPlan, call: Call<'_>) -> Re
 
     super::uploads::store(document, &plan.field.args, &mut args, context).await?;
 
-    inject(document, plan, &mut args, context, spread_defaults);
+    inject(document, plan, &mut args, context, spread_defaults.as_mut());
 
     let mut builder = builder_args(document, plan, &args)?;
     let mut selection = None;
@@ -193,7 +194,9 @@ pub(crate) async fn run(shared: &Shared, plan: &FieldPlan, call: Call<'_>) -> Re
         }
     }
     // Keep filters that @spread, @rename or @drop can hide in the final arguments.
-    let cache_args = ((plan.has_where_key || plan.coerce_spread) && plan.cache.is_some()).then(|| args.clone());
+    let unshadowed = plan.cache.is_some().then(|| args.clone());
+    let shadowed = spread_defaults.is_some_and(|defaults| defaults.shadow_sent(&mut args));
+    let cache_args = unshadowed.filter(|_| plan.has_where_key || plan.coerce_spread || shadowed);
 
     if let Some(relation) = &plan.where_auth
         && let Some(found) = shared.relation(&plan.model_type, relation)

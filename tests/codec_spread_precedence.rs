@@ -265,7 +265,7 @@ async fn omitted_direct_variable_keeps_unshadowed_spread_default() {
 }
 
 #[tokio::test]
-async fn explicit_nested_values_keep_legacy_collision_semantics() {
+async fn a_sent_direct_value_wins_over_a_sent_spread_value() {
     for order in ORDERS {
         for typed in [false, true] {
             for request in pair(
@@ -274,12 +274,7 @@ async fn explicit_nested_values_keep_legacy_collision_semantics() {
                 json!({"input":{"token":"in:5"},"token":"in:7"}),
             ) {
                 let run = run("invalid-default", typed, order, request).await;
-                let token = match (typed, order) {
-                    (true, Order::SpreadFirst) => json!(7),
-                    (true, Order::DirectFirst) => json!(5),
-                    (false, Order::SpreadFirst) => json!("in:7"),
-                    (false, Order::DirectFirst) => json!("in:5"),
-                };
+                let token = if typed { json!(7) } else { json!("in:7") };
                 success(&run, json!({"token":token,"note":"spread"}));
                 parsed_once_each(&run, if typed { &["in:5", "in:7"] } else { &[] });
             }
