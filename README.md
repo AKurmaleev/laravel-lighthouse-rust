@@ -162,6 +162,14 @@ arrive as different `Value` variants. `@trim`, `@convertEmptyStringsToNull` and 
 **Defaults.** A codec does not change which defaults apply. A default that applies without a codec is parsed like a
 value the client sent. A default that does not apply, such as an omitted input field in an `@update`, stays absent.
 
+On non-keyed model reads and root Query custom resolvers using native `@spread` default expansion, a schema-added
+spread value that existing argument precedence discards is not parsed when the field has no argument/input rules,
+field/input validators, `@hash`, `@upload` or `@inject`. A present direct argument, including explicit null, reserves
+its name and any renamed attribute; an omitted variable does not become an explicit null winner. Unshadowed
+defaults and values explicitly supplied inside spread inputs still parse normally. Fields with the observers above
+retain complete-input parsing before validation, transforms and injection. Default removal remains at its ordinary
+late stage in both cases; this exception does not bypass GraphQL input validation or change mutation defaults.
+
 **Output.** `serialize` runs for each value of the scalar in the response, whether it comes from a resolver or a
 database column.
 

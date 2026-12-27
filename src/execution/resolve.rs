@@ -137,7 +137,10 @@ pub(crate) async fn run(shared: &Shared, plan: &FieldPlan, call: Call<'_>) -> Re
         )?);
     }
     if let Some(sent) = &call.sent {
-        super::input::parse(shared, &plan.field.args, &mut args, sent)?;
+        let defaults = spread_defaults
+            .as_mut()
+            .and_then(|defaults| defaults.prepare_parse(document, plan).then_some(&*defaults));
+        super::input::parse(shared, &plan.field.args, &mut args, sent, defaults)?;
     }
     prepare(
         document,

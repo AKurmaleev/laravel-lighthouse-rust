@@ -1,13 +1,14 @@
 //! Parsing the arguments whose scalar has a codec.
 //!
-//! This runs on the finished arguments: every omission and default is already settled. It only replaces the
-//! non-null codec leaves that are present.
+//! This runs after omission/default coercion and before validation and transforms. It only replaces
+//! present non-null codec leaves. The spread-default owner may exclude additions that will be discarded
+//! on observer-free fields; the complete row remains intact until ordinary late collision removal.
 
 use std::collections::HashSet;
 
 use serde_json::Value as Json;
 
-use super::args::{input_fields, wraps_singletons};
+use super::args::{SpreadDefaults, input_fields, wraps_singletons};
 use super::resolve::Shared;
 use crate::datasource::Row;
 use crate::error::Result;
@@ -35,12 +36,29 @@ pub(super) fn needed(document: &Document, lighthouse: &Lighthouse, defs: &[Input
 
 /// Replace every codec leaf in `args` with its parsed value. `sent` holds the same arguments as the client wrote
 /// them: JSON has no enum values, so only `sent` still tells `RED` from `"RED"`.
-pub(super) fn parse(shared: &Shared, defs: &[InputValueDef], args: &mut Row, sent: &Value) -> Result<()> {
-    parse_row(shared, defs, args, Some(sent), true)
+pub(super) fn parse<'a>(
+    shared: &'a Shared,
+    defs: &'a [InputValueDef],
+    args: &mut Row,
+    sent: &Value,
+    defaults: Option<&SpreadDefaults<'_>>,
+) -> Result<()> {
+    parse_row(shared, defs, args, Some(sent), true, defaults, &mut Vec::new())
 }
 
-fn parse_row(shared: &Shared, defs: &[InputValueDef], row: &mut Row, sent: Option<&Value>, wrap: bool) -> Result<()> {
+fn parse_row<'a>(
+    shared: &'a Shared,
+    defs: &'a [InputValueDef],
+    row: &mut Row,
+    sent: Option<&Value>,
+    wrap: bool,
+    defaults: Option<&SpreadDefaults<'_>>,
+    path: &mut Vec<&'a str>,
+) -> Result<()> {
     for def in defs {
+        if defaults.is_some_and(|defaults| defaults.skips_parse(path, &def.name)) {
+            continue;
+        }
         let Some(value) = row.get_mut(&def.name) else { continue };
         let sent = match sent {
             Some(Value::Object(fields)) => fields.get(&def.name),
@@ -48,12 +66,35 @@ fn parse_row(shared: &Shared, defs: &[InputValueDef], row: &mut Row, sent: Optio
         };
         // A value the client did not send comes from the schema default.
         let sent = sent.filter(|sent| **sent != Value::Null).or(def.default.as_ref());
-        parse_value(shared, &def.ty, value, sent, wrap && wraps_singletons(def))?;
+        if defaults.is_some() {
+            path.push(&def.name);
+        }
+        let parsed = parse_value(
+            shared,
+            &def.ty,
+            value,
+            sent,
+            wrap && wraps_singletons(def),
+            defaults,
+            path,
+        );
+        if defaults.is_some() {
+            path.pop();
+        }
+        parsed?;
     }
     Ok(())
 }
 
-fn parse_value(shared: &Shared, ty: &Ty, value: &mut Json, sent: Option<&Value>, wrap: bool) -> Result<()> {
+fn parse_value<'a>(
+    shared: &'a Shared,
+    ty: &'a Ty,
+    value: &mut Json,
+    sent: Option<&Value>,
+    wrap: bool,
+    defaults: Option<&SpreadDefaults<'_>>,
+    path: &mut Vec<&'a str>,
+) -> Result<()> {
     if value.is_null() {
         return Ok(());
     }
@@ -64,21 +105,21 @@ fn parse_value(shared: &Shared, ty: &Ty, value: &mut Json, sent: Option<&Value>,
             *value = Json::Array(vec![value.take()]);
         }
         let Json::Array(items) = value else {
-            return parse_value(shared, item, value, sent, wrap);
+            return parse_value(shared, item, value, sent, wrap, defaults, path);
         };
         for (index, value) in items.iter_mut().enumerate() {
             let sent = match sent {
                 Some(Value::List(items)) => items.get(index),
                 single => single,
             };
-            parse_value(shared, item, value, sent, wrap)?;
+            parse_value(shared, item, value, sent, wrap, defaults, path)?;
         }
     } else if let Some(codec) = codec {
         *value = (codec.parse)(&wire_value(value, sent))?;
     } else if let Json::Object(row) = value
         && let Some(fields) = input_fields(&shared.document, ty)
     {
-        parse_row(shared, fields, row, sent, wrap)?;
+        parse_row(shared, fields, row, sent, wrap, defaults, path)?;
     }
     Ok(())
 }
