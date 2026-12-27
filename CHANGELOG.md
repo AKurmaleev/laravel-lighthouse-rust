@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- `@skip` and `@include` use the operation's `true` or `false` variable default when the request leaves the variable
+  out, so `$run: Boolean! = true` no longer counts as `false`
+  ([#111](https://github.com/ozkanozcan/laravel-lighthouse-rust/issues/111)). Arguments that use such a variable are
+  now validated as if the client had sent it: an input object or list with an invalid or missing value next to the
+  variable is now rejected.
+
 ### Added
 
 - Ordered paginated relations can batch on MySQL 8.4 and MariaDB 11.4 in all three pagination modes.
