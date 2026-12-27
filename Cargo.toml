@@ -40,7 +40,7 @@ mysql = ["laravel", "laravel-rust/database-mysql"]
 search = ["laravel", "laravel-rust/search"]
 
 [dependencies]
-laravel-rust = { version = ">=0.4, <0.6", default-features = false, optional = true }
+laravel-rust = { version = ">=0.4, <0.8", default-features = false, optional = true }
 async-graphql = { version = "7.2", default-features = false, features = ["dynamic-schema", "dataloader"] }
 async-graphql-value = "7.2"
 base64 = "0.23"
@@ -58,7 +58,7 @@ tracing = "0.1"
 
 [dev-dependencies]
 # The default test suite uses in-memory SQLite. The opt-in mysql_pagination tests use real servers.
-laravel-rust = { version = ">=0.4, <0.6", default-features = false, features = ["database-sqlite"] }
+laravel-rust = { version = ">=0.4, <0.8", default-features = false, features = ["database-sqlite"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 
 [[example]]

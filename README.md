@@ -11,7 +11,7 @@ Christopher Moore and Benedikt Franke, MIT licensed). It keeps Lighthouse's dire
 types, config keys and error format, so a Lighthouse schema usually works unchanged. Execution runs on
 [async-graphql](https://github.com/async-graphql/async-graphql) (MIT OR Apache-2.0) with its dynamic schema.
 
-> **Beta notice.** Laravel Rust (`laravel-rust` 0.4.x and 0.5.x) is in beta and its API may change before 1.0. All framework
+> **Beta notice.** Laravel Rust (`laravel-rust` 0.4.x to 0.7.x) is in beta and its API may change before 1.0. All framework
 > code in this crate lives in the `integration` module behind the `laravel` feature, so a framework change only
 > touches that layer. The schema loader and the directive engine do not depend on the framework.
 
@@ -157,10 +157,14 @@ the built-in date format of its scalar. `Int`, `Float`, `String`, `Boolean` and 
 **Input.** `parse` runs once for each value of the scalar in a field's arguments, also inside lists and input objects.
 It runs after `@guard` and `@throttle` and before validation, `@can*` and the resolver. Enum values and strings
 arrive as different `Value` variants. `@trim`, `@convertEmptyStringsToNull` and the matching settings run after
-`parse`, so they still change a string that `parse` returns.
+`parse`, so `@trim` and a `@convertEmptyStringsToNull` on the argument still change a string that `parse` returns.
 
 **Defaults.** A codec does not change which defaults apply. A default that applies without a codec is parsed like a
 value the client sent. A default that does not apply, such as an omitted input field in an `@update`, stays absent.
+
+A variable that the request omits leaves out the argument or input field that uses it, at every depth, in writes and
+in the arguments of a resolver. If the schema declares a default there, the default applies, also for an input field in
+an `@update`. The default of an input field never starts a nested write.
 
 A direct argument and a `@spread` field with the same name follow one order, whichever is declared first: a sent
 direct value, the direct argument's default, a sent spread value, the spread argument's default, then an input field
@@ -197,9 +201,13 @@ contract.
 | `LIGHTHOUSE_DEBUG` | `APP_DEBUG` | Add `extensions.debugMessage` to internal errors |
 | `LIGHTHOUSE_TRANSACTIONAL_MUTATIONS` | `true` | Run each mutation field in a transaction |
 | `LIGHTHOUSE_TRIM_STRINGS` | `true` | Trim every string argument |
-| `LIGHTHOUSE_CONVERT_EMPTY_STRINGS_TO_NULL` | `true` | Turn `""` arguments into `null` |
+| `LIGHTHOUSE_CONVERT_EMPTY_STRINGS_TO_NULL` | `true` | Turn `""` into `null` for nullable `String` arguments |
 | `LIGHTHOUSE_BATCHLOAD_RELATIONS` | `true` | Batch relation queries (dataloader) |
 | `LIGHTHOUSE_VALIDATE_ON_BOOT` | `false` | Build the schema at boot so an invalid schema stops the deploy |
+
+`LIGHTHOUSE_CONVERT_EMPTY_STRINGS_TO_NULL` and `@convertEmptyStringsToNull` on a field convert only values of type
+`String`. `String!`, `ID` and custom scalars keep `""`, and so do the fields of input objects inside a list. The
+directive on an argument or input field converts a value of any type.
 
 ## Writing a schema
 
@@ -665,9 +673,11 @@ A soft-deleting table is one with a `deleted_at` column (or a registered model w
 type columns hold each model's morph value: `Model::META.morph` for registered models (`post`), the snake case model
 name otherwise, or what `Lighthouse::morph_map` sets. The morph name defaults to the singular field name plus `able`
 (`comments` to `commentable`); pass `morphName` when it differs, as with `taggable`. Nested operations follow
-Lighthouse: `connect`, `create`, `update`, `upsert`, `disconnect` and `delete` on `belongsTo`; `create`, `update`,
-`upsert`, `delete`, `connect` and `disconnect` on `hasOne`, `hasMany` and the morph relations; and `connect`, `sync`,
-`syncWithoutDetaching`, `disconnect`, `create`, `update`, `upsert` and `delete` on the many-to-many relations.
+Lighthouse: `create`, `connect`, `update`, `upsert`, `disconnect` and `delete` on `belongsTo`; `create`, `update`,
+`upsert`, `connect`, `disconnect` and `delete` on `hasOne`, `hasMany` and the morph relations; `connect`, `disconnect`
+and `delete` on `morphTo`; and `sync`, `syncWithoutDetaching`, `create`, `update`, `upsert`, `delete`, `connect` and
+`disconnect` on the many-to-many relations. The operations of one input run in this order, whatever order the client
+wrote them in.
 
 `@upsert` and `@upsertMany` match by primary key by default. To match by other columns, use a non-empty
 list of distinct columns such as `@upsert(identifyingColumns: ["code", "issue"])`. After argument renaming,
@@ -675,6 +685,13 @@ each input row must supply a non-null value for every configured column. On a ne
 `@morphOne` or `@morphMany` relation the columns that link the row to its parent count as supplied.
 If a relation would change a supplied identifying value, the mutation returns an error.
 If those columns match no row, the Laravel integration tries the supplied primary key before inserting.
+
+A `morphTo` `connect` takes the morph value of a type the relation returns (`post`, not `Post`) and the key of an
+existing row.
+
+As in Lighthouse, a `hasOne` or `morphOne` input keeps the parent to one related row: `create` returns an error
+when the row exists, and `upsert` updates it, returning an error for a different `id`. The `@create` and `@upsert`
+directives on an input field do not check this.
 
 A nested upsert below `@hasOne`, `@hasMany`, `@morphOne` or `@morphMany` only matches the parent's own rows.
 In the example below, a user can update the body of one of their posts by its title without its ID. A post
@@ -935,8 +952,7 @@ return a client error before helper scopes or reads; the field's arguments stay 
 and the resolver. Unrelated opaque scope arguments and existing flat `@eq` values are not walked
 or restricted by this guard. Flat width, callback output, total work and earlier engine processing are not bounded.
 
-If an `@orderBy` list entry has a blank column, or input trimming turned its column into null, the helper
-returns an error before any scope or database read runs.
+If an `@orderBy` list entry has a blank column, the helper returns an error before any scope or database read runs.
 
 ## More hooks
 

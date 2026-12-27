@@ -542,6 +542,16 @@ input UpdateImageInput {
     imageable: ImageableRelation
 }
 
+input DescribedArticleInput {
+    title: String!
+    summary: String = "Plain"
+}
+
+input TaggedArticleInput {
+    title: String!
+    topics: CreateTopicsRelation = { create: [{ name: "auto" }] }
+}
+
 input NestedArticleDetails {
     writer: CreateWriterRelation
     topics: CreateTopicsRelation
@@ -570,6 +580,9 @@ extend type Mutation {
     renameArticle(id: ID!, title: String, summary: String): Article @update(model: "Article")
     draftArticle(title: String!, summary: String = "Sketch", status: String): Article! @create(model: "Article")
     upsertTopic(id: ID, name: String!): Topic! @upsert(identifyingColumns: ["name"])
+    describeArticle(input: DescribedArticleInput = { title: "Fallback", summary: "Given" } @spread): Article!
+        @create(model: "Article")
+    createTaggedArticle(input: TaggedArticleInput! @spread): Article! @create(model: "Article")
 
     createImage(input: CreateAttachedImageInput! @spread): Image! @create(model: "Image")
     updateImage(input: UpdateImageInput! @spread): Image @update(model: "Image")
@@ -599,6 +612,11 @@ extend type Query {
     ruledArticles(title: String @rules(apply: ["min:3"]) @eq): [Article!] @all @orderBy(column: "id", direction: ASC)
 }
 
+input ConvertedArticleInput {
+    title: String!
+    summary: String @convertEmptyStringsToNull
+}
+
 input DroppedArticleInput {
     title: String!
     ignored: String @drop
@@ -619,6 +637,8 @@ extend type Mutation {
     createTrimmedTopic(name: String! @trim): Topic! @create(model: "Topic")
     createWriterTrimmingAll(name: String!, bio: String): Writer! @create(model: "Writer") @trim
     createWriterNullingEmpty(name: String!, bio: String): Writer! @create(model: "Writer") @convertEmptyStringsToNull
+    createConvertedProfile(motto: String! @convertEmptyStringsToNull): Profile! @create(model: "Profile")
+    createConvertedArticles(inputs: [ConvertedArticleInput!]!): [Article!]! @createMany(model: "Article")
     createDroppedArticle(input: DroppedArticleInput! @spread): Article! @create(model: "Article")
     createRuledArticle(input: RuledArticleInput! @spread): Article! @create(model: "Article")
     createRuledTopics(inputs: [RuledTopicInput!]!): [Topic!]! @createMany(model: "Topic")

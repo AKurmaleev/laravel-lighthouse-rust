@@ -22,7 +22,7 @@ final class InputCases
                     'add' => ['topics' => [[4, 'padded']]],
                 ],
             ],
-            '@trim of a blank required string (PHP stores an empty string, Rust null)' => [
+            '@trim of a blank required string stores an empty string' => [
                 'request' => [
                     'query' => 'mutation { createTrimmedTopic(name: "   ") { id name } }',
                     'variables' => [],
@@ -30,10 +30,6 @@ final class InputCases
                 'expected' => [
                     'data' => ['createTrimmedTopic' => ['id' => '4', 'name' => '']],
                     'add' => ['topics' => [[4, '']]],
-                ],
-                'rust' => [
-                    'data' => null,
-                    'errors' => [['message' => 'Internal server error', 'path' => ['createTrimmedTopic']]],
                 ],
             ],
             '@trim on a filter argument' => [
@@ -94,7 +90,7 @@ final class InputCases
                     'add' => ['writers' => [[4, 'Dee', null]]],
                 ],
             ],
-            '@convertEmptyStringsToNull on a field with an empty required string (PHP keeps the empty string, Rust stores null)' => [
+            '@convertEmptyStringsToNull on a field keeps an empty required string' => [
                 'request' => [
                     'query' => 'mutation { createWriterNullingEmpty(name: "") { id name bio } }',
                     'variables' => [],
@@ -103,9 +99,82 @@ final class InputCases
                     'data' => ['createWriterNullingEmpty' => ['id' => '4', 'name' => '', 'bio' => null]],
                     'add' => ['writers' => [[4, '', null]]],
                 ],
-                'rust' => [
-                    'data' => null,
-                    'errors' => [['message' => 'Internal server error', 'path' => ['createWriterNullingEmpty']]],
+            ],
+            'An empty string in a nested input becomes null only for a nullable field' => [
+                'request' => [
+                    'query' => 'mutation { createArticle(input: {title: "", writer: {create: {name: "", bio: ""}}}) { title writer { name bio } } }',
+                    'variables' => [],
+                ],
+                'expected' => [
+                    'data' => ['createArticle' => ['title' => '', 'writer' => ['name' => '', 'bio' => null]]],
+                    'add' => ['articles' => [[104, 4, '', null, 'draft']], 'writers' => [[4, '', null]]],
+                ],
+            ],
+            'An empty nullable string in a @createMany item stays empty' => [
+                'request' => [
+                    'query' => 'mutation { createArticles(inputs: [{title: "T", summary: ""}]) { summary } }',
+                    'variables' => [],
+                ],
+                'expected' => [
+                    'data' => ['createArticles' => [['summary' => '']]],
+                    'add' => ['articles' => [[104, null, 'T', '', 'draft']]],
+                ],
+            ],
+            'An empty nullable string in a nested create list stays empty' => [
+                'request' => [
+                    'query' => 'mutation { createWriter(input: {name: "Dee", articles: {create: [{title: "T", summary: " "}]}}) { articles { summary } } }',
+                    'variables' => [],
+                ],
+                'expected' => [
+                    'data' => ['createWriter' => ['articles' => [['summary' => '']]]],
+                    'add' => ['writers' => [[4, 'Dee', null]], 'articles' => [[104, 4, 'T', '', 'draft']]],
+                ],
+            ],
+            'An empty item of a list of required strings stays empty' => [
+                'request' => [
+                    'query' => '{ notes(labels: ["", "blue"]) { id } }',
+                    'variables' => [],
+                ],
+                'expected' => [
+                    'data' => ['notes' => [['id' => '22']]],
+                ],
+            ],
+            '@convertEmptyStringsToNull on a required argument converts it' => [
+                'request' => [
+                    'query' => 'mutation { createConvertedProfile(motto: "") { motto } }',
+                    'variables' => [],
+                ],
+                'expected' => [
+                    'data' => ['createConvertedProfile' => ['motto' => null]],
+                    'add' => ['profiles' => [[21, null, null]]],
+                ],
+            ],
+            '@convertEmptyStringsToNull on an input field reaches list items' => [
+                'request' => [
+                    'query' => 'mutation { createConvertedArticles(inputs: [{title: "T", summary: ""}, {title: "", summary: "s"}]) { title summary } }',
+                    'variables' => [],
+                ],
+                'expected' => [
+                    'data' => ['createConvertedArticles' => [['title' => 'T', 'summary' => null], ['title' => '', 'summary' => 's']]],
+                    'add' => ['articles' => [[104, null, 'T', null, 'draft'], [105, null, '', 's', 'draft']]],
+                ],
+            ],
+            'An empty value in a where condition is compared as given' => [
+                'request' => [
+                    'query' => '{ filteredNotes(where: {column: "label", operator: EQ, value: ""}) { id } }',
+                    'variables' => [],
+                ],
+                'expected' => [
+                    'data' => ['filteredNotes' => []],
+                ],
+            ],
+            'An empty column in a where condition adds no condition' => [
+                'request' => [
+                    'query' => '{ filteredNotes(where: {AND: [{column: "", value: 1}, {column: "label", value: "blue"}]}) { id } }',
+                    'variables' => [],
+                ],
+                'expected' => [
+                    'data' => ['filteredNotes' => [['id' => '22']]],
                 ],
             ],
             '@convertEmptyStringsToNull turns an empty filter into a null comparison' => [
@@ -215,7 +284,7 @@ final class InputCases
                     ],
                 ],
             ],
-            '@rules min on an empty required string (PHP accepts it, Rust turns it into null and rejects it)' => [
+            '@rules min accepts an empty required string' => [
                 'request' => [
                     'query' => 'mutation { createRuledArticle(input: {title: "", status: "draft"}) { id } }',
                     'variables' => [],
@@ -223,16 +292,6 @@ final class InputCases
                 'expected' => [
                     'data' => ['createRuledArticle' => ['id' => '104']],
                     'add' => ['articles' => [[104, null, '', null, 'draft']]],
-                ],
-                'rust' => [
-                    'data' => null,
-                    'errors' => [
-                        [
-                            'message' => 'Validation failed for the field [createRuledArticle].',
-                            'path' => ['createRuledArticle'],
-                            'validation' => ['input.title' => ['The input.title field must be a string.']],
-                        ],
-                    ],
                 ],
             ],
             '@rules on a later @createMany input rejects the whole list' => [

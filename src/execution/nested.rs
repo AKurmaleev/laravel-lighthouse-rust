@@ -8,12 +8,12 @@ use serde_json::{Map, Value as Json};
 
 use super::args::finalize;
 use super::loader::KeyValue;
-use super::plan::{ModelRef, RelationKind, model_for_type, morph_value};
+use super::plan::{ModelRef, MorphTo, RelationKind, model_for_type, morph_to};
 use super::resolve::{Shared, upsert_mutation, validate_upsert_columns};
 use crate::datasource::{Context, Mutation, MutationOutput, Row};
 use crate::error::{Error, Result};
 use crate::query::{Condition, QuerySpec, Trashed};
-use crate::schema::{Directive, Document, HasDirectives, InputValueDef, Kind};
+use crate::schema::{Document, HasDirectives, InputValueDef, Kind};
 
 /// The operations an argument asks for on one relation.
 #[derive(Debug, Clone)]
@@ -26,7 +26,31 @@ pub(crate) struct NestedOp {
     identifying_columns: Vec<String>,
 }
 
-const ARG_RESOLVERS: [&str; 4] = ["create", "update", "upsert", "delete"];
+pub(super) const ARG_RESOLVERS: [&str; 4] = ["create", "update", "upsert", "delete"];
+
+/// The order in which the operations of one relation input run, whatever order the client wrote them in. It is
+/// the order of Lighthouse's nested arg resolvers.
+const BELONGS_TO_ORDER: &[&str] = &["create", "connect", "update", "upsert", "disconnect", "delete"];
+const MORPH_TO_ORDER: &[&str] = &["connect", "disconnect", "delete"];
+/// For `hasOne`, `hasMany`, `morphOne` and `morphMany`.
+const HAS_ORDER: &[&str] = &["create", "update", "upsert", "connect", "disconnect", "delete"];
+const MANY_TO_MANY_ORDER: &[&str] = &[
+    "sync",
+    "syncWithoutDetaching",
+    "create",
+    "update",
+    "upsert",
+    "delete",
+    "connect",
+    "disconnect",
+];
+
+/// The operations of one input in the given order. An unknown name comes last, where it is rejected.
+fn ordered<'a>(ops: &'a Row, order: &[&str]) -> Vec<(&'a String, &'a Json)> {
+    let mut ops: Vec<_> = ops.iter().collect();
+    ops.sort_by_key(|(name, _)| order.iter().position(|known| known == name).unwrap_or(order.len()));
+    ops
+}
 
 fn input_fields<'a>(shared: &'a Shared, type_name: &str) -> &'a [InputValueDef] {
     match shared.document.get(type_name).map(|ty| &ty.kind) {
@@ -60,8 +84,63 @@ pub(crate) fn is_write(document: &Document, model_type: &str, def: &InputValueDe
             })
 }
 
-fn morph_to_field<'a>(shared: &'a Shared, model_type: &str, name: &str) -> Option<&'a Directive> {
-    shared.document.get(model_type)?.field(name)?.directive("morphTo")
+/// The `@morphTo` relation behind a field, when it is one.
+fn morph_to_relation(shared: &Shared, model_type: &str, name: &str) -> Result<Option<MorphTo>> {
+    let Some(parent) = shared.document.get(model_type) else {
+        return Ok(None);
+    };
+    let Some(field) = parent.field(name) else {
+        return Ok(None);
+    };
+    field
+        .directive("morphTo")
+        .map(|directive| morph_to(&shared.document, &shared.lighthouse, parent, field, directive))
+        .transpose()
+        .map_err(|error| Error::internal(error.to_string()))
+}
+
+/// The columns a `morphTo` `connect` writes: the key of an existing row and the morph alias of its model. The
+/// client may only name an alias of a type the relation returns.
+async fn morph_target(context: &Context, morph: &MorphTo, value: &Json) -> Result<(Json, Json)> {
+    let alias = value.get("type").and_then(Json::as_str).unwrap_or_default();
+    let target = morph
+        .targets
+        .iter()
+        .find(|target| target.values.first().is_some_and(|known| known == alias))
+        .ok_or_else(|| Error::client(format!("The morph type {alias} does not resolve to a model class.")))?;
+    let id = value.get("id").cloned().unwrap_or(Json::Null);
+    if id.is_null()
+        || find(context, &target.model.table, &target.model.key, &id)
+            .await?
+            .is_none()
+    {
+        return Err(Error::client(format!(
+            "Cannot connect non-existing {} {}.",
+            target.model.name,
+            id.as_str().map_or_else(|| id.to_string(), str::to_owned)
+        )));
+    }
+
+    Ok((id, Json::String(alias.to_owned())))
+}
+
+/// The nested operations of a mutation field.
+#[derive(Debug, Default)]
+pub(crate) struct Nested {
+    /// Operations that apply to every model the field writes.
+    pub(crate) ops: Vec<NestedOp>,
+    /// The operations of each list item of `@createMany` and `@updateMany`, in the order of the items.
+    pub(crate) items: Vec<Vec<NestedOp>>,
+}
+
+impl Nested {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.ops.is_empty() && !self.has_item_ops()
+    }
+
+    pub(crate) fn has_item_ops(&self) -> bool {
+        self.items.iter().any(|ops| !ops.is_empty())
+    }
 }
 
 /// Split mutation arguments into the model's attributes and the nested relation operations.
@@ -70,6 +149,29 @@ pub(crate) fn split(
     model_type: &str,
     defs: &[InputValueDef],
     args: Row,
+) -> Result<(Row, Vec<NestedOp>)> {
+    split_fields(shared, model_type, defs, args, None)
+}
+
+/// Like [`split`], for `@createMany` and `@updateMany`: each item of the list argument has its own operations.
+pub(crate) fn split_many(
+    shared: &Shared,
+    model_type: &str,
+    defs: &[InputValueDef],
+    args: Row,
+) -> Result<(Row, Nested)> {
+    let mut items = Vec::new();
+    let (attributes, ops) = split_fields(shared, model_type, defs, args, Some(&mut items))?;
+
+    Ok((attributes, Nested { ops, items }))
+}
+
+fn split_fields(
+    shared: &Shared,
+    model_type: &str,
+    defs: &[InputValueDef],
+    args: Row,
+    mut many: Option<&mut Vec<Vec<NestedOp>>>,
 ) -> Result<(Row, Vec<NestedOp>)> {
     let mut plain_defs = Vec::new();
     let mut plain = Map::new();
@@ -88,7 +190,8 @@ pub(crate) fn split(
 
         if input && (def.has_directive("nest") || def.has_directive("spread")) {
             if let Json::Object(row) = value {
-                let (attributes, nested) = split(shared, model_type, input_fields(shared, def.ty.base()), row)?;
+                let fields = input_fields(shared, def.ty.base());
+                let (attributes, nested) = split_fields(shared, model_type, fields, row, many.as_deref_mut())?;
                 if def.has_directive("spread") {
                     extra.extend(attributes);
                 }
@@ -128,6 +231,28 @@ pub(crate) fn split(
             continue;
         }
 
+        if input
+            && def.ty.is_list()
+            && !def.has_directive("drop")
+            && let Some(items) = many.as_deref_mut()
+            && let Json::Array(list) = value
+        {
+            let fields = input_fields(shared, def.ty.base());
+            let mut rows = Vec::with_capacity(list.len());
+            for item in list {
+                rows.push(match item {
+                    Json::Object(row) => {
+                        let (attributes, nested) = split(shared, model_type, fields, row)?;
+                        items.push(nested);
+                        Json::Object(attributes)
+                    }
+                    other => other,
+                });
+            }
+            extra.insert(name, Json::Array(rows));
+            continue;
+        }
+
         plain_defs.push(def.clone());
         plain.insert(def.name.clone(), value);
     }
@@ -158,6 +283,12 @@ enum Write<'a> {
     Create,
     Update,
     Upsert(&'a [String]),
+    /// The upsert of a `hasOne` or `morphOne` input whose parent, a model of this name, already has this related
+    /// row.
+    UpsertRelated {
+        current: &'a Row,
+        parent: &'a str,
+    },
 }
 
 fn one(outputs: Vec<MutationOutput>) -> Option<Row> {
@@ -216,6 +347,22 @@ async fn write(
         },
         Write::Upsert(identifying) if link.is_empty() => upsert_mutation(&model, identifying, attributes),
         Write::Upsert(identifying) => parent_upsert(context, &model, identifying, attributes, link).await?,
+        Write::UpsertRelated { current, parent } => {
+            let current_id = current.get(&model.key).cloned().unwrap_or(Json::Null);
+            if let Some(id) = attributes.get(&model.key).filter(|id| !id.is_null())
+                && !same_value(id, &current_id)
+            {
+                let related = &model.name;
+                return Err(Error::client(format!(
+                    "Cannot upsert a related model: the {related} of this {parent} has a different ID than {}. To modify \
+                     the {related}, omit the ID or use its own. To replace it, delete it in a separate mutation first, \
+                     then create the new one.",
+                    id.as_str().map_or_else(|| id.to_string(), str::to_owned)
+                )));
+            }
+            attributes.insert(model.key.clone(), current_id);
+            parent_upsert(context, &model, &[], attributes, link).await?
+        }
         Write::Update => {
             let id = attributes
                 .remove(&model.key)
@@ -247,6 +394,25 @@ async fn write(
 async fn find(context: &Context, table: &str, key: &str, id: &Json) -> Result<Option<Row>> {
     let mut spec = QuerySpec::table(table);
     spec.filter(Condition::eq(key, id.clone()));
+    spec.limit(1);
+    Ok(context.source().select(spec).await?.into_iter().next())
+}
+
+/// Whether two column values hold the same key, such as `1` and `"1"`.
+fn same_value(a: &Json, b: &Json) -> bool {
+    a == b || matches!((KeyValue::from_json(a), KeyValue::from_json(b)), (Some(a), Some(b)) if a == b)
+}
+
+/// The related row a `hasOne` or `morphOne` parent has, without soft-deleted rows.
+async fn current_related(context: &Context, table: &str, link: &Row) -> Result<Option<Row>> {
+    // A parent without its key has no related row. Comparing with `null` would match unrelated rows.
+    if link.values().any(Json::is_null) {
+        return Ok(None);
+    }
+    let mut spec = QuerySpec::table(table);
+    for (column, value) in link {
+        spec.filter(Condition::eq(column.clone(), value.clone()));
+    }
     spec.limit(1);
     Ok(context.source().select(spec).await?.into_iter().next())
 }
@@ -287,15 +453,9 @@ async fn parent_upsert(
         let mut columns = Row::new();
         columns.insert(model.key.clone(), id.clone());
         if let Some(row) = first_where(context, &model.table, &columns).await?
-            && !link.iter().all(|(column, value)| {
-                row.get(column).is_some_and(|current| {
-                    current == value
-                        || matches!(
-                            (KeyValue::from_json(current), KeyValue::from_json(value)),
-                            (Some(a), Some(b)) if a == b
-                        )
-                })
-            })
+            && !link
+                .iter()
+                .all(|(column, value)| row.get(column).is_some_and(|current| same_value(current, value)))
         {
             return Err(Error::client(format!(
                 "The {} {} belongs to another parent and cannot be upserted through this relation.",
@@ -321,8 +481,7 @@ pub(crate) async fn apply_before(
     let set_link = |attributes: &mut Row, column: &str, value: Json| -> Result<()> {
         if identifying.iter().any(|key| key == column)
             && let Some(input) = attributes.get(column)
-            && input != &value
-            && !matches!((KeyValue::from_json(input), KeyValue::from_json(&value)), (Some(a), Some(b)) if a == b)
+            && !same_value(input, &value)
         {
             return Err(Error::client(format!(
                 "The relation conflicts with upsert identifying column {column}."
@@ -344,25 +503,18 @@ pub(crate) async fn apply_before(
     let model = model_for_type(&shared.document, &shared.lighthouse, type_name);
 
     for op in ops {
-        if let Some(directive) = morph_to_field(shared, type_name, &op.relation) {
-            let name = crate::naming::snake(directive.string("relation").unwrap_or(&op.relation));
-            let id_column = format!("{name}_id");
-            let type_column = format!("{name}_type");
-            for (operation, value) in &op.ops {
+        if let Some(morph) = morph_to_relation(shared, type_name, &op.relation)? {
+            for (operation, value) in ordered(&op.ops, MORPH_TO_ORDER) {
                 match operation.as_str() {
-                    "connect" => {
-                        let target = value.get("type").and_then(Json::as_str).unwrap_or_default();
-                        let target_model = model_for_type(&shared.document, &shared.lighthouse, target);
-                        set_link(attributes, &id_column, value.get("id").cloned().unwrap_or(Json::Null))?;
-                        set_link(
-                            attributes,
-                            &type_column,
-                            Json::String(morph_value(&shared.lighthouse, &target_model, target)),
-                        )?;
+                    // Lighthouse ignores a `connect` of `null`.
+                    "connect" if !value.is_null() => {
+                        let (id, alias) = morph_target(context, &morph, value).await?;
+                        set_link(attributes, &morph.id_column, id)?;
+                        set_link(attributes, &morph.type_column, alias)?;
                     }
                     "disconnect" | "delete" if value.as_bool() == Some(true) => {
-                        set_link(attributes, &id_column, Json::Null)?;
-                        set_link(attributes, &type_column, Json::Null)?;
+                        set_link(attributes, &morph.id_column, Json::Null)?;
+                        set_link(attributes, &morph.type_column, Json::Null)?;
                     }
                     _ => {}
                 }
@@ -382,7 +534,7 @@ pub(crate) async fn apply_before(
         }
 
         let fk = relation.parent_key.clone();
-        for (operation, value) in &op.ops {
+        for (operation, value) in ordered(&op.ops, BELONGS_TO_ORDER) {
             let defs = op_fields(shared, &op, operation);
             match operation.as_str() {
                 "connect" => {
@@ -490,14 +642,34 @@ pub(crate) async fn apply_after(
                     link.insert(column.clone(), Json::String(value.clone()));
                 }
 
-                for (operation, value) in &op.ops {
+                // Lighthouse keeps an implicit `hasOne` or `morphOne` input to one related row. The `@create` and
+                // `@upsert` arg resolvers do not.
+                let single = !op.explicit && matches!(relation.kind, RelationKind::HasOne | RelationKind::MorphOne);
+
+                for (operation, value) in ordered(&op.ops, HAS_ORDER) {
                     let defs = op_fields(shared, &op, operation);
                     match operation.as_str() {
                         "create" | "upsert" => {
-                            let mode = if operation == "create" {
-                                Write::Create
+                            let current = if single && !value.is_null() {
+                                current_related(context, &related.table, &link).await?
                             } else {
-                                Write::Upsert(&op.identifying_columns)
+                                None
+                            };
+                            let parent_model = model_for_type(&shared.document, &shared.lighthouse, type_name);
+                            let mode = match (operation.as_str(), &current) {
+                                ("create", None) => Write::Create,
+                                ("create", Some(_)) => {
+                                    return Err(Error::client(format!(
+                                        "Cannot create a related model: a {} already exists for this {}. Use upsert \
+                                         to modify the existing model.",
+                                        related.name, parent_model.name
+                                    )));
+                                }
+                                (_, Some(current)) => Write::UpsertRelated {
+                                    current,
+                                    parent: &parent_model.name,
+                                },
+                                (_, None) => Write::Upsert(&op.identifying_columns),
                             };
                             for item in items(value) {
                                 write(shared, context, &relation.related_type, &defs, item, mode, &link).await?;
@@ -572,7 +744,7 @@ pub(crate) async fn apply_after(
                         .filter_map(|row| row.get(&pivot.related_pivot_key).and_then(KeyValue::from_json)),
                 );
 
-                for (operation, value) in &op.ops {
+                for (operation, value) in ordered(&op.ops, MANY_TO_MANY_ORDER) {
                     let defs = op_fields(shared, &op, operation);
                     let mut attach_ids: Vec<(Json, Row)> = Vec::new();
 
@@ -669,9 +841,19 @@ pub(crate) async fn apply_after(
                         }
                     }
 
+                    // Like Eloquent, the sync operations write their pivot values to rows that are attached already.
+                    let update_attached = matches!(operation.as_str(), "sync" | "syncWithoutDetaching");
                     for (id, extra) in attach_ids {
                         let Some(key) = KeyValue::from_json(&id) else { continue };
                         if !attached.insert(key) {
+                            if update_attached && !extra.is_empty() {
+                                let mut query = pivot_query();
+                                query.filter(Condition::eq(pivot.related_pivot_key.clone(), id));
+                                context
+                                    .source()
+                                    .mutate(vec![Mutation::UpdateWhere { query, values: extra }])
+                                    .await?;
+                            }
                             continue;
                         }
                         let mut values = base.clone();

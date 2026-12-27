@@ -112,12 +112,12 @@ async fn directional_codec_converts_both_domains_before_resolver_and_at_stored_o
         ),
         ("{ echo { direct values opaque } }", json!({}), json!("out:42"), 1, 3),
         (
-            // An omitted variable arrives as null, with or without a codec.
+            // An omitted variable leaves the argument on its default, with or without a codec.
             "query($v: Encoded) { echo(value: $v) { direct values opaque } }",
             json!({}),
-            Json::Null,
-            0,
-            2,
+            json!("out:42"),
+            1,
+            3,
         ),
         (
             "{ echo(value: null) { direct values opaque } }",
@@ -470,8 +470,8 @@ async fn parsing_keeps_enum_values_single_items_omissions_and_opaque_values() {
         (
             "query($v: Token) { values(items: [[{token: $v}]]) }",
             json!({}),
-            json!({"items":[[{"token":null}]]}),
-            0,
+            json!({"items":[[{"token":{"kind":"enum","text":"DEFAULT"}}]]}),
+            1,
         ),
         (
             "query($v: Token) { values(items: [[{token: $v}]]) }",
@@ -485,12 +485,7 @@ async fn parsing_keeps_enum_values_single_items_omissions_and_opaque_values() {
             json!({"items":[[{"token":{"kind":"string","text":"LITERAL"}}]]}),
             1,
         ),
-        (
-            "query($v: Token) { values(optional: $v) }",
-            json!({}),
-            json!({"optional":null}),
-            0,
-        ),
+        ("query($v: Token) { values(optional: $v) }", json!({}), json!({}), 0),
         ("{ values(items: {}) }", json!({}), json!({"items":[[{}]]}), 0),
         ("{ values(optional: null) }", json!({}), json!({"optional":null}), 0),
     ] {

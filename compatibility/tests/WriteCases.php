@@ -120,7 +120,7 @@ final class WriteCases
                     'add' => ['articles' => [[104, null, 'Same', null, 'draft'], [105, null, 'Same', null, 'draft']]],
                 ],
             ],
-            'A failing alias keeps the rows written before it (PHP stops there, Rust also runs the next field)' => [
+            'A failing alias keeps the rows written before it and stops the mutation' => [
                 'request' => [
                     'query' => 'mutation { a: createTopic(name: "kept") { id } b: createTopic(name: "math") { id } c: createTopic(name: "after") { id } }',
                     'variables' => [],
@@ -129,11 +129,6 @@ final class WriteCases
                     'data' => null,
                     'errors' => [['message' => 'Internal server error', 'path' => ['b']]],
                     'add' => ['topics' => [[4, 'kept']]],
-                ],
-                'rust' => [
-                    'data' => null,
-                    'errors' => [['message' => 'Internal server error', 'path' => ['b']]],
-                    'add' => ['topics' => [[4, 'kept'], [5, 'after']]],
                 ],
             ],
             '@createMany writes each input with its own omitted fields' => [
@@ -158,7 +153,7 @@ final class WriteCases
                 ],
                 'expected' => ['data' => ['createArticles' => []]],
             ],
-            '@createMany rolls back every input when a nested connect fails (error message differs: Rust does not run nested operations here)' => [
+            '@createMany rolls back every input when a nested connect fails (error wording differs)' => [
                 'request' => [
                     'query' => 'mutation { createArticles(inputs: [{title: "A"}, {title: "B", writer: {connect: 99}}]) { id } }',
                     'variables' => [],
@@ -169,10 +164,10 @@ final class WriteCases
                 ],
                 'rust' => [
                     'data' => null,
-                    'errors' => [['message' => 'Internal server error', 'path' => ['createArticles']]],
+                    'errors' => [['message' => 'No query results for model [Writer] 99', 'path' => ['createArticles']]],
                 ],
             ],
-            '@createMany runs nested relation operations of each input (Rust fails)' => [
+            '@createMany runs nested relation operations of each input' => [
                 'request' => [
                     'query' => 'mutation { createArticles(inputs: [{title: "A", topics: {connect: [1]}}, {title: "B", writer: {connect: 2}}]) { id writer { id } topics { id } } }',
                     'variables' => [],
@@ -188,10 +183,6 @@ final class WriteCases
                         'articles' => [[104, null, 'A', null, 'draft'], [105, 2, 'B', null, 'draft']],
                         'article_topic' => [[104, 1, null]],
                     ],
-                ],
-                'rust' => [
-                    'data' => null,
-                    'errors' => [['message' => 'Internal server error', 'path' => ['createArticles']]],
                 ],
             ],
             '@update keeps the values of omitted fields' => [
@@ -321,7 +312,7 @@ final class WriteCases
                     'drop' => ['articles' => [[101, 1, 'Notes', null, 'draft']]],
                 ],
             ],
-            '@updateMany runs nested relation operations of each input (Rust fails)' => [
+            '@updateMany runs nested relation operations of each input' => [
                 'request' => [
                     'query' => 'mutation { updateArticles(inputs: [{id: 101, topics: {connect: [3]}}]) { id topics { id } } }',
                     'variables' => [],
@@ -329,10 +320,6 @@ final class WriteCases
                 'expected' => [
                     'data' => ['updateArticles' => [['id' => '101', 'topics' => [['id' => '3']]]]],
                     'add' => ['article_topic' => [[101, 3, null]]],
-                ],
-                'rust' => [
-                    'data' => null,
-                    'errors' => [['message' => 'Internal server error', 'path' => ['updateArticles']]],
                 ],
             ],
             '@upsert without an ID inserts' => [

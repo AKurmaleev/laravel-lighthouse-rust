@@ -1640,13 +1640,17 @@ async fn enhancement_preserves_prepared_spread_rename_and_immutable_scope_argume
         "#,
         )
         .scope("Post", "eligible", |q, args| {
-            assert_eq!(args, &json!({"title":"Rust tips"}));
+            // The omitted `$options` variable leaves the argument on its default.
+            assert_eq!(args, &json!({"title":"Rust tips","marker":true}));
             q.where_eq("published", true);
         })
         .resolver("Report", move |mut info| {
             calls.fetch_add(1, Ordering::SeqCst);
             async move {
-                assert_eq!(info.args, json!({"title":"Rust tips"}).as_object().unwrap().clone());
+                assert_eq!(
+                    info.args,
+                    json!({"title":"Rust tips","marker":true}).as_object().unwrap().clone()
+                );
                 info.args
                     .insert("title".into(), json!("mutated after native preparation"));
                 enhanced_post_report(info, &["eligible"]).await
@@ -1732,7 +1736,13 @@ async fn enhancement_values_preserve_null_omission_defaults_and_bound_json() {
             .assert_graphql_ok()
             .assert_json_path(&format!("data.{path}"), expected);
     }
-    for (value, id) in [(json!({"k":1}), "5"), (json!(" Borrow wisely "), "1"), (json!(""), "2")] {
+    // Only a nullable `String` turns an empty string into null.
+    app.graphql(r#"{ report(body: "") { rows { id } total } defaulted(body: "") { rows { id } total } }"#)
+        .await
+        .assert_graphql_ok()
+        .assert_json_path("data.report", json!({"rows":[],"total":0}))
+        .assert_json_path("data.defaulted", json!({"rows":[{"id":"2"}],"total":1}));
+    for (value, id) in [(json!({"k":1}), "5"), (json!(" Borrow wisely "), "1")] {
         app.graphql_with(
             "query($body: Any) { report(body: $body) { rows { id } total } }",
             json!({"body":value}),

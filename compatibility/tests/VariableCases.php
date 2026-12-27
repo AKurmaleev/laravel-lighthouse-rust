@@ -199,17 +199,12 @@ final class VariableCases
                     'drop' => ['articles' => [[100, 1, 'Engines', 'Gears', 'published']]],
                 ],
             ],
-            'An omitted variable in an input field leaves the column unchanged (Rust stores null)' => [
+            'An omitted variable in an input field leaves the column unchanged' => [
                 'request' => [
                     'query' => 'mutation ($s: String) { updateArticle(input: {id: 100, summary: $s}) { summary } }',
                     'variables' => [],
                 ],
                 'expected' => ['data' => ['updateArticle' => ['summary' => 'Gears']]],
-                'rust' => [
-                    'data' => ['updateArticle' => ['summary' => null]],
-                    'add' => ['articles' => [[100, 1, 'Engines', null, 'published']]],
-                    'drop' => ['articles' => [[100, 1, 'Engines', 'Gears', 'published']]],
-                ],
             ],
             'An omitted field of an input object variable leaves the column unchanged' => [
                 'request' => [
@@ -222,7 +217,7 @@ final class VariableCases
                     'drop' => ['articles' => [[100, 1, 'Engines', 'Gears', 'published']]],
                 ],
             ],
-            'An omitted variable for a required column in an update (Rust fails)' => [
+            'An omitted variable for a required column in an update leaves it unchanged' => [
                 'request' => [
                     'query' => 'mutation ($t: String) { updateArticle(input: {id: 100, title: $t, summary: "n"}) { title summary } }',
                     'variables' => [],
@@ -232,12 +227,8 @@ final class VariableCases
                     'add' => ['articles' => [[100, 1, 'Engines', 'n', 'published']]],
                     'drop' => ['articles' => [[100, 1, 'Engines', 'Gears', 'published']]],
                 ],
-                'rust' => [
-                    'data' => ['updateArticle' => null],
-                    'errors' => [['message' => 'Internal server error', 'path' => ['updateArticle']]],
-                ],
             ],
-            'An omitted variable for a nullable argument leaves the column unchanged (Rust stores null)' => [
+            'An omitted variable for a nullable argument leaves the column unchanged' => [
                 'request' => [
                     'query' => 'mutation ($s: String) { renameArticle(id: 100, title: "T", summary: $s) { summary } }',
                     'variables' => [],
@@ -247,13 +238,8 @@ final class VariableCases
                     'add' => ['articles' => [[100, 1, 'T', 'Gears', 'published']]],
                     'drop' => ['articles' => [[100, 1, 'Engines', 'Gears', 'published']]],
                 ],
-                'rust' => [
-                    'data' => ['renameArticle' => ['summary' => null]],
-                    'add' => ['articles' => [[100, 1, 'T', null, 'published']]],
-                    'drop' => ['articles' => [[100, 1, 'Engines', 'Gears', 'published']]],
-                ],
             ],
-            'An omitted variable in an input field keeps the database default on create (Rust fails)' => [
+            'An omitted variable in an input field keeps the database default on create' => [
                 'request' => [
                     'query' => 'mutation ($s: String) { createArticle(input: {title: "T", status: $s}) { status } }',
                     'variables' => [],
@@ -262,12 +248,8 @@ final class VariableCases
                     'data' => ['createArticle' => ['status' => 'draft']],
                     'add' => ['articles' => [[104, null, 'T', null, 'draft']]],
                 ],
-                'rust' => [
-                    'data' => null,
-                    'errors' => [['message' => 'Internal server error', 'path' => ['createArticle']]],
-                ],
             ],
-            'An omitted variable for an argument keeps the database default on create (Rust fails)' => [
+            'An omitted variable for an argument keeps the database default on create' => [
                 'request' => [
                     'query' => 'mutation ($s: String) { draftArticle(title: "T", status: $s) { status summary } }',
                     'variables' => [],
@@ -276,12 +258,8 @@ final class VariableCases
                     'data' => ['draftArticle' => ['status' => 'draft', 'summary' => 'Sketch']],
                     'add' => ['articles' => [[104, null, 'T', 'Sketch', 'draft']]],
                 ],
-                'rust' => [
-                    'data' => null,
-                    'errors' => [['message' => 'Internal server error', 'path' => ['draftArticle']]],
-                ],
             ],
-            'An omitted variable takes the argument default in the schema (Rust stores null)' => [
+            'An omitted variable takes the argument default in the schema' => [
                 'request' => [
                     'query' => 'mutation ($s: String) { draftArticle(title: "T", summary: $s) { summary } }',
                     'variables' => [],
@@ -290,8 +268,110 @@ final class VariableCases
                     'data' => ['draftArticle' => ['summary' => 'Sketch']],
                     'add' => ['articles' => [[104, null, 'T', 'Sketch', 'draft']]],
                 ],
+            ],
+            'An omitted variable in a @createMany item keeps the database default' => [
+                'request' => [
+                    'query' => 'mutation ($s: String) { createArticles(inputs: [{title: "T", status: $s}, {title: "U", status: "published"}]) { status } }',
+                    'variables' => [],
+                ],
+                'expected' => [
+                    'data' => ['createArticles' => [['status' => 'draft'], ['status' => 'published']]],
+                    'add' => ['articles' => [[104, null, 'T', null, 'draft'], [105, null, 'U', null, 'published']]],
+                ],
+            ],
+            'An omitted variable in an @updateMany item leaves the column unchanged' => [
+                'request' => [
+                    'query' => 'mutation ($s: String) { updateArticles(inputs: [{id: 100, title: "T", summary: $s}]) { summary } }',
+                    'variables' => [],
+                ],
+                'expected' => [
+                    'data' => ['updateArticles' => [['summary' => 'Gears']]],
+                    'add' => ['articles' => [[100, 1, 'T', 'Gears', 'published']]],
+                    'drop' => ['articles' => [[100, 1, 'Engines', 'Gears', 'published']]],
+                ],
+            ],
+            'An omitted variable in an @upsert leaves the column unchanged' => [
+                'request' => [
+                    'query' => 'mutation ($s: String) { upsertArticle(input: {id: 100, title: "T", summary: $s}) { summary } }',
+                    'variables' => [],
+                ],
+                'expected' => [
+                    'data' => ['upsertArticle' => ['summary' => 'Gears']],
+                    'add' => ['articles' => [[100, 1, 'T', 'Gears', 'published']]],
+                    'drop' => ['articles' => [[100, 1, 'Engines', 'Gears', 'published']]],
+                ],
+            ],
+            'An omitted variable in a nested update leaves the column unchanged' => [
+                'request' => [
+                    'query' => 'mutation ($s: String) { updateWriter(input: {id: 1, articles: {update: [{id: 100, title: "T", summary: $s}]}}) { id } }',
+                    'variables' => [],
+                ],
+                'expected' => [
+                    'data' => ['updateWriter' => ['id' => '1']],
+                    'add' => ['articles' => [[100, 1, 'T', 'Gears', 'published']]],
+                    'drop' => ['articles' => [[100, 1, 'Engines', 'Gears', 'published']]],
+                ],
+            ],
+            'An omitted variable for a nested operation runs nothing' => [
+                'request' => [
+                    'query' => 'mutation ($t: UpdateTopicsRelation) { updateArticle(input: {id: 100, title: "T", topics: $t}) { title } }',
+                    'variables' => [],
+                ],
+                'expected' => [
+                    'data' => ['updateArticle' => ['title' => 'T']],
+                    'add' => ['articles' => [[100, 1, 'T', 'Gears', 'published']]],
+                    'drop' => ['articles' => [[100, 1, 'Engines', 'Gears', 'published']]],
+                ],
+            ],
+            'An omitted variable takes the default of an input field' => [
+                'request' => [
+                    'query' => 'mutation ($s: String) { describeArticle(input: {title: "T", summary: $s}) { summary } }',
+                    'variables' => [],
+                ],
+                'expected' => [
+                    'data' => ['describeArticle' => ['summary' => 'Plain']],
+                    'add' => ['articles' => [[104, null, 'T', 'Plain', 'draft']]],
+                ],
+            ],
+            'An omitted input variable takes the argument default' => [
+                'request' => [
+                    'query' => 'mutation ($i: DescribedArticleInput) { describeArticle(input: $i) { title summary } }',
+                    'variables' => [],
+                ],
+                'expected' => [
+                    'data' => ['describeArticle' => ['title' => 'Fallback', 'summary' => 'Given']],
+                    'add' => ['articles' => [[104, null, 'Fallback', 'Given', 'draft']]],
+                ],
+            ],
+            'An input field left out of a write (PHP stores its default, Rust leaves it absent)' => [
+                'request' => [
+                    'query' => 'mutation { describeArticle(input: {title: "T"}) { summary } }',
+                    'variables' => [],
+                ],
+                'expected' => [
+                    'data' => ['describeArticle' => ['summary' => 'Plain']],
+                    'add' => ['articles' => [[104, null, 'T', 'Plain', 'draft']]],
+                ],
                 'rust' => [
-                    'data' => ['draftArticle' => ['summary' => null]],
+                    'data' => ['describeArticle' => ['summary' => null]],
+                    'add' => ['articles' => [[104, null, 'T', null, 'draft']]],
+                ],
+            ],
+            'An omitted variable for a nested operation with a default (PHP runs the default, Rust runs nothing)' => [
+                'request' => [
+                    'query' => 'mutation ($t: CreateTopicsRelation) { createTaggedArticle(input: {title: "T", topics: $t}) { title } }',
+                    'variables' => [],
+                ],
+                'expected' => [
+                    'data' => ['createTaggedArticle' => ['title' => 'T']],
+                    'add' => [
+                        'articles' => [[104, null, 'T', null, 'draft']],
+                        'topics' => [[4, 'auto']],
+                        'article_topic' => [[104, 4, null]],
+                    ],
+                ],
+                'rust' => [
+                    'data' => ['createTaggedArticle' => ['title' => 'T']],
                     'add' => ['articles' => [[104, null, 'T', null, 'draft']]],
                 ],
             ],
