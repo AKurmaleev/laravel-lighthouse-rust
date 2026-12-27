@@ -57,15 +57,10 @@ A reason that starts with `crate:` comes from code outside the engine. A new eng
 | 3.10 | `{ args(point: 1) }` | request error | the resolver receives `1` |
 | 3.10 | `query($v: Int) { args(point: {x: 1, y: $v}) }` without `v` | `y` is 5 | `y` is null |
 | 3.10 | `query($v: Color) { args(point: {x: 1, y: 2, color: $v}) }` without `v` | no `color` | `color` is null |
-| 5.3.2 | `mutation { save(x: 1) ... on Mutation { save(x: 2) } }` | request error | `save` runs, then a field error |
 | 5.8.5 | `query($v: Int) { required(n: $v) one }` with `{"v": 1}` | request error | accepted |
 | 6.1.2 | `query($v: Int!) { required(n: $v) one }` without `v` | request error | `one` runs, `required` is left out of `data` |
 | 6.1.2 | `query($v: Int!, $s: Boolean!) { one required(n: $v) @skip(if: $s) }` with `{"s": true}` | request error | no error |
-| 6.3 | `{ one @skip(if: true) }` | `{}` | `data` is null |
-| 6.3 | `{ box { a @skip(if: true) } one }` | `box` is `{}` | `box` is null |
-| 6.3 | `{ pet { ... on Dog { barks } } }` where the pet is a cat | `pet` is `{}` | `pet` is null |
 | 6.3.1 | `mutation { touch { a } save touch { slow } }` | `slow` runs before `save` | `slow` runs after `save` |
-| 6.3.2 | `{ box { a @skip(if: true) } box { b } }` | `box` has `b` | `box` is null |
 | 6.3.2 | `{ pet { ... on Pet { ... on Cat { lives } } } }` | `lives` is 9 | `pet` is null |
 | 6.3.2 | `{ animal { ... on Pet { ... on Dog { barks } } } }` | `barks` is true | `animal` is null |
 | 6.4.1 | `query($v: Int) { args(int: $v) }` without `v` | no `int` argument | `int` is null |

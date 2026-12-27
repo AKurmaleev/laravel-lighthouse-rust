@@ -79,8 +79,7 @@ async fn a_type_condition_selects_the_concrete_type() {
         )
         .known_failure("a fragment on a union never applies"),
         // 6.4.3: an object without matching fields is an empty map.
-        data("no match", "{ pet { ... on Dog { barks } } }", json!({ "pet": {} }))
-            .known_failure("an object without collected fields is null"),
+        data("no match", "{ pet { ... on Dog { barks } } }", json!({ "pet": {} })),
     ])
     .await;
 }

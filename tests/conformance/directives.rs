@@ -114,20 +114,17 @@ async fn a_skipped_field_leaves_no_trace() {
         )
         .resolves(&["one"]),
         // 6.3: no collected fields give an empty map.
-        data("all root fields", "{ one @skip(if: true) }", json!({}))
-            .known_failure("data is null when every root field is skipped"),
+        data("all root fields", "{ one @skip(if: true) }", json!({})),
         data(
             "all fields of an object",
             "{ box { a @skip(if: true) } one }",
             json!({ "box": {}, "one": 1 }),
-        )
-        .known_failure("an object without collected fields is null"),
+        ),
         data(
             "all fields of one occurrence",
             "{ box { a @skip(if: true) } box { b } }",
             json!({ "box": { "b": 2 } }),
-        )
-        .known_failure("an object without collected fields is null and hides its other occurrence"),
+        ),
     ])
     .await;
 }

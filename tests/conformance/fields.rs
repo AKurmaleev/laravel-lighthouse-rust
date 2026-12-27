@@ -67,8 +67,7 @@ async fn repeated_objects_merge_their_selections() {
             Value::Null,
             None,
             request_error(),
-        )
-        .known_failure("a conflict with a fragment on the same type is found during execution"),
+        ),
     ])
     .await;
 }
