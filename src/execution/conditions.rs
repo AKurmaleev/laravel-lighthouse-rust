@@ -84,7 +84,12 @@ fn build(shared: &Shared, model_type: &str, value: &Json) -> Result<Condition> {
 
     let mut parts = Vec::new();
 
-    if let Some(column) = input.get("column").and_then(Json::as_str) {
+    // An empty column adds no condition, like an absent one.
+    if let Some(column) = input
+        .get("column")
+        .and_then(Json::as_str)
+        .filter(|column| !column.is_empty())
+    {
         let operator = input.get("operator").and_then(Json::as_str).unwrap_or("=");
         let given = input.get("value");
         let missing = || {

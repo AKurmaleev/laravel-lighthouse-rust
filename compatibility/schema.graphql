@@ -612,6 +612,11 @@ extend type Query {
     ruledArticles(title: String @rules(apply: ["min:3"]) @eq): [Article!] @all @orderBy(column: "id", direction: ASC)
 }
 
+input ConvertedArticleInput {
+    title: String!
+    summary: String @convertEmptyStringsToNull
+}
+
 input DroppedArticleInput {
     title: String!
     ignored: String @drop
@@ -632,6 +637,8 @@ extend type Mutation {
     createTrimmedTopic(name: String! @trim): Topic! @create(model: "Topic")
     createWriterTrimmingAll(name: String!, bio: String): Writer! @create(model: "Writer") @trim
     createWriterNullingEmpty(name: String!, bio: String): Writer! @create(model: "Writer") @convertEmptyStringsToNull
+    createConvertedProfile(motto: String! @convertEmptyStringsToNull): Profile! @create(model: "Profile")
+    createConvertedArticles(inputs: [ConvertedArticleInput!]!): [Article!]! @createMany(model: "Article")
     createDroppedArticle(input: DroppedArticleInput! @spread): Article! @create(model: "Article")
     createRuledArticle(input: RuledArticleInput! @spread): Article! @create(model: "Article")
     createRuledTopics(inputs: [RuledTopicInput!]!): [Topic!]! @createMany(model: "Topic")

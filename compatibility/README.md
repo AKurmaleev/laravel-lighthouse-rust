@@ -173,16 +173,12 @@ These cases count as the same result.
 Each of these cases has a `rust` expectation beside the PHP one. The case names
 state the difference.
 
-Input defaults and empty strings:
+Input defaults:
 
 - An input field that the client leaves out of a write takes its schema default in
   PHP. Rust leaves it absent, unless an omitted variable supplies the field.
 - The default of an input field starts a nested write in PHP. Rust never runs one
   that the client did not ask for.
-- Rust turns an empty or blank string into `null` even when the argument type is
-  `String!`. PHP converts only nullable strings by default, and also keeps a
-  `String!` under a field level `@convertEmptyStringsToNull`. `@rules(apply:
-  ["min:3"])` on a `String!` therefore rejects `""` in Rust and accepts it in PHP.
 
 Nested writes:
 

@@ -157,7 +157,7 @@ the built-in date format of its scalar. `Int`, `Float`, `String`, `Boolean` and 
 **Input.** `parse` runs once for each value of the scalar in a field's arguments, also inside lists and input objects.
 It runs after `@guard` and `@throttle` and before validation, `@can*` and the resolver. Enum values and strings
 arrive as different `Value` variants. `@trim`, `@convertEmptyStringsToNull` and the matching settings run after
-`parse`, so they still change a string that `parse` returns.
+`parse`, so `@trim` and a `@convertEmptyStringsToNull` on the argument still change a string that `parse` returns.
 
 **Defaults.** A codec does not change which defaults apply. A default that applies without a codec is parsed like a
 value the client sent. A default that does not apply, such as an omitted input field in an `@update`, stays absent.
@@ -201,9 +201,13 @@ contract.
 | `LIGHTHOUSE_DEBUG` | `APP_DEBUG` | Add `extensions.debugMessage` to internal errors |
 | `LIGHTHOUSE_TRANSACTIONAL_MUTATIONS` | `true` | Run each mutation field in a transaction |
 | `LIGHTHOUSE_TRIM_STRINGS` | `true` | Trim every string argument |
-| `LIGHTHOUSE_CONVERT_EMPTY_STRINGS_TO_NULL` | `true` | Turn `""` arguments into `null` |
+| `LIGHTHOUSE_CONVERT_EMPTY_STRINGS_TO_NULL` | `true` | Turn `""` into `null` for nullable `String` arguments |
 | `LIGHTHOUSE_BATCHLOAD_RELATIONS` | `true` | Batch relation queries (dataloader) |
 | `LIGHTHOUSE_VALIDATE_ON_BOOT` | `false` | Build the schema at boot so an invalid schema stops the deploy |
+
+`LIGHTHOUSE_CONVERT_EMPTY_STRINGS_TO_NULL` and `@convertEmptyStringsToNull` on a field convert only values of type
+`String`. `String!`, `ID` and custom scalars keep `""`, and so do the fields of input objects inside a list. The
+directive on an argument or input field converts a value of any type.
 
 ## Writing a schema
 
@@ -939,8 +943,7 @@ return a client error before helper scopes or reads; the field's arguments stay 
 and the resolver. Unrelated opaque scope arguments and existing flat `@eq` values are not walked
 or restricted by this guard. Flat width, callback output, total work and earlier engine processing are not bounded.
 
-If an `@orderBy` list entry has a blank column, or input trimming turned its column into null, the helper
-returns an error before any scope or database read runs.
+If an `@orderBy` list entry has a blank column, the helper returns an error before any scope or database read runs.
 
 ## More hooks
 

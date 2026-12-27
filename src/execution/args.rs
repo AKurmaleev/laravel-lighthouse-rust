@@ -585,6 +585,45 @@ impl<'a> SpreadDefaults<'a> {
     }
 }
 
+/// Which empty strings become null.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EmptyStrings {
+    Keep,
+    /// The rule of a field: only values whose named type is a nullable `String`. It reaches input objects, but not
+    /// input objects inside lists.
+    Nullable,
+    /// The rule of a directive on the argument itself: every value, whatever its type.
+    Convert,
+}
+
+impl EmptyStrings {
+    /// The rule for one argument or input field, given the rule of the object that holds it.
+    fn of(self, def: &InputValueDef) -> Self {
+        if def.has_directive("convertEmptyStringsToNull") {
+            Self::Convert
+        } else {
+            self
+        }
+    }
+
+    /// The rule for the fields of an input object that has this rule. `listed` tells whether it sits in a list.
+    fn inside(self, listed: bool) -> Self {
+        match self {
+            Self::Nullable if listed => Self::Keep,
+            Self::Convert => Self::Nullable,
+            rule => rule,
+        }
+    }
+
+    fn converts(self, ty: &Ty) -> bool {
+        match self {
+            Self::Keep => false,
+            Self::Nullable => matches!(ty, Ty::Named(name) if name == "String"),
+            Self::Convert => true,
+        }
+    }
+}
+
 /// Map enum names to internal values, trim strings and turn empty strings into null.
 pub(crate) fn prepare(
     document: &Document,
@@ -594,6 +633,11 @@ pub(crate) fn prepare(
     trim: bool,
     empty: bool,
 ) {
+    let empty = if empty {
+        EmptyStrings::Nullable
+    } else {
+        EmptyStrings::Keep
+    };
     prepare_input(document, enums, defs, args, trim, empty, true);
 }
 
@@ -625,7 +669,7 @@ fn prepare_input(
     defs: &[InputValueDef],
     args: &mut Row,
     trim: bool,
-    empty: bool,
+    empty: EmptyStrings,
     wrap: bool,
 ) {
     for def in defs {
@@ -643,8 +687,7 @@ fn prepare_input(
                 }
             }
             let trim = trim || def.has_directive("trim");
-            let empty = empty || def.has_directive("convertEmptyStringsToNull");
-            prepare_value(document, enums, &def.ty, value, trim, empty, wrap);
+            prepare_value(document, enums, &def.ty, value, trim, empty.of(def), wrap, false);
         }
     }
 }
@@ -669,12 +712,22 @@ fn decode_global_ids(value: &mut Json, mode: &str) {
     }
 }
 
-fn prepare_value(document: &Document, enums: &Enums, ty: &Ty, value: &mut Json, trim: bool, empty: bool, wrap: bool) {
+#[allow(clippy::too_many_arguments)]
+fn prepare_value(
+    document: &Document,
+    enums: &Enums,
+    ty: &Ty,
+    value: &mut Json,
+    trim: bool,
+    empty: EmptyStrings,
+    wrap: bool,
+    listed: bool,
+) {
     match ty.nullable() {
         Ty::List(item) => {
             if let Json::Array(items) = value {
                 for item_value in items {
-                    prepare_value(document, enums, item, item_value, trim, empty, wrap);
+                    prepare_value(document, enums, item, item_value, trim, empty, wrap, true);
                 }
             }
         }
@@ -686,7 +739,7 @@ fn prepare_value(document: &Document, enums: &Enums, ty: &Ty, value: &mut Json, 
             }
             Some(Kind::Input { fields }) => {
                 if let Json::Object(row) = value {
-                    prepare_input(document, enums, fields, row, trim, empty, wrap);
+                    prepare_input(document, enums, fields, row, trim, empty.inside(listed), wrap);
                 }
             }
             _ => {
@@ -698,7 +751,7 @@ fn prepare_value(document: &Document, enums: &Enums, ty: &Ty, value: &mut Json, 
                         }
                     }
 
-                    if empty && text.is_empty() {
+                    if text.is_empty() && empty.converts(ty) {
                         *value = Json::Null;
                         return;
                     }
@@ -1540,7 +1593,8 @@ fn collect_builder_args(
                 "orderBy" if controls => {
                     if let Json::Array(clauses) = value {
                         for clause in clauses {
-                            let Some(column) = clause.get("column").and_then(Json::as_str) else {
+                            let column = clause.get("column").and_then(Json::as_str);
+                            let Some(column) = column.filter(|column| !column.is_empty()) else {
                                 out.invalid_orders = true;
                                 continue;
                             };

@@ -1736,7 +1736,13 @@ async fn enhancement_values_preserve_null_omission_defaults_and_bound_json() {
             .assert_graphql_ok()
             .assert_json_path(&format!("data.{path}"), expected);
     }
-    for (value, id) in [(json!({"k":1}), "5"), (json!(" Borrow wisely "), "1"), (json!(""), "2")] {
+    // Only a nullable `String` turns an empty string into null.
+    app.graphql(r#"{ report(body: "") { rows { id } total } defaulted(body: "") { rows { id } total } }"#)
+        .await
+        .assert_graphql_ok()
+        .assert_json_path("data.report", json!({"rows":[],"total":0}))
+        .assert_json_path("data.defaulted", json!({"rows":[{"id":"2"}],"total":1}));
+    for (value, id) in [(json!({"k":1}), "5"), (json!(" Borrow wisely "), "1")] {
         app.graphql_with(
             "query($body: Any) { report(body: $body) { rows { id } total } }",
             json!({"body":value}),
