@@ -2,9 +2,13 @@
 
 namespace Compatibility;
 
+use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Gate;
 use Laravel\Scout\ScoutServiceProvider;
 use LogicException;
+use Nuwave\Lighthouse\Auth\AuthServiceProvider as LighthouseAuthServiceProvider;
+use Nuwave\Lighthouse\Validation\ValidationServiceProvider;
 use Nuwave\Lighthouse\GlobalId\GlobalIdServiceProvider;
 use Nuwave\Lighthouse\LighthouseServiceProvider;
 use Nuwave\Lighthouse\OrderBy\OrderByServiceProvider;
@@ -41,6 +45,12 @@ final class NoteCompatibilityTest extends TestCase
             ModelReadCases::all(),
             PaginationCases::all(),
             RelationPaginationCases::all(),
+            WriteCases::all(),
+            NestedWriteCases::all(),
+            RelationReadCases::all(),
+            InputCases::all(),
+            VariableCases::all(),
+            AccessCases::all(),
         ];
 
         foreach ($providers as $cases) {
@@ -60,6 +70,8 @@ final class NoteCompatibilityTest extends TestCase
     {
         return [
             LighthouseServiceProvider::class,
+            LighthouseAuthServiceProvider::class,
+            ValidationServiceProvider::class,
             GlobalIdServiceProvider::class,
             OrderByServiceProvider::class,
             PaginationServiceProvider::class,
@@ -68,6 +80,15 @@ final class NoteCompatibilityTest extends TestCase
             SoftDeletesServiceProvider::class,
             WhereConditionsServiceProvider::class,
         ];
+    }
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        Relation::morphMap(['writer' => Writer::class, 'article' => Article::class]);
+        Gate::policy(Article::class, ArticlePolicy::class);
+        Gate::define('admin', static fn (User $user): bool => $user->id === 1);
     }
 
     protected function defineEnvironment($app): void
@@ -117,6 +138,27 @@ final class NoteCompatibilityTest extends TestCase
 
         NoteAssertions::assertRead('PHP', $php, $data, $error, $errorPath);
         NoteAssertions::assertRead('Rust', $rust, $data, $error, $errorPath);
+    }
+
+    /**
+     * @param  array{query: string, variables: array, user?: int}  $request
+     * @param  array<string, mixed>  $expected
+     * @param  array<string, mixed>|null  $rust
+     */
+    #[DataProviderExternal(WriteCases::class, 'all')]
+    #[DataProviderExternal(NestedWriteCases::class, 'all')]
+    #[DataProviderExternal(RelationReadCases::class, 'all')]
+    #[DataProviderExternal(InputCases::class, 'all')]
+    #[DataProviderExternal(VariableCases::class, 'all')]
+    #[DataProviderExternal(AccessCases::class, 'all')]
+    #[TestDox('$_dataName')]
+    public function test_library(array $request, array $expected, ?array $rust = null): void
+    {
+        [$phpResult, $rustResult] = $this->runCase($request);
+
+        NoteAssertions::assertSameTables($phpResult->tables_before, $rustResult->tables_before);
+        NoteAssertions::assertLibrary('PHP', $phpResult, $expected);
+        NoteAssertions::assertLibrary('Rust', $rustResult, $rust ?? $expected);
     }
 
     #[DataProviderExternal(MutationCases::class, 'softDeletesAndRestores')]
@@ -191,6 +233,12 @@ final class NoteCompatibilityTest extends TestCase
      */
     private function runCase(array $request): array
     {
+        $this->seedRows();
+
+        if (isset($request['user'])) {
+            $this->actingAs(User::query()->findOrFail($request['user']));
+        }
+
         $php = $this->runPhp($request['query'], $request['variables']);
         $rust = self::$rustResults[$this->dataName()];
 
@@ -201,12 +249,10 @@ final class NoteCompatibilityTest extends TestCase
 
     private function runPhp(string $query, array $variables): stdClass
     {
-        $sql = file_get_contents(__DIR__.'/../notes.sql') ?: throw new RuntimeException('Cannot read notes.sql.');
-        DB::unprepared($sql);
-
         // Query the table directly so soft-deleted notes stay visible.
         $notes = DB::table('notes')->orderBy('id');
         $before = $notes->get()->all();
+        $tablesBefore = $this->tables();
         $response = $this->postGraphQL(['query' => $query, 'variables' => (object) $variables]);
 
         return (object) [
@@ -214,6 +260,21 @@ final class NoteCompatibilityTest extends TestCase
             'body' => json_decode($response->getContent(), flags: JSON_THROW_ON_ERROR),
             'before' => $before,
             'after' => $notes->get()->all(),
+            'tables_before' => $tablesBefore,
+            'tables_after' => $this->tables(),
         ];
+    }
+
+    private function seedRows(): void
+    {
+        $sql = file_get_contents(__DIR__.'/../notes.sql') ?: throw new RuntimeException('Cannot read notes.sql.');
+        DB::unprepared($sql);
+    }
+
+    private function tables(): stdClass
+    {
+        $sql = file_get_contents(__DIR__.'/../snapshot.sql') ?: throw new RuntimeException('Cannot read snapshot.sql.');
+
+        return json_decode(DB::selectOne($sql)->tables, flags: JSON_THROW_ON_ERROR);
     }
 }
