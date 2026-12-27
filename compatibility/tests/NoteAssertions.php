@@ -175,8 +175,8 @@ final class NoteAssertions
         Assert::assertSame(array_map(get_object_vars(...), $expected), array_map(get_object_vars(...), $actual), $message);
     }
 
-    /** @param  array<string, mixed>  $data */
-    private static function assertResponse(string $engine, stdClass $result, ?array $data): void
+    /** @param  array<string, mixed>|stdClass|null  $data An empty object is written as `(object) []`. */
+    private static function assertResponse(string $engine, stdClass $result, array|stdClass|null $data): void
     {
         Assert::assertSame(200, $result->status, "$engine HTTP status");
         Assert::assertSame(
