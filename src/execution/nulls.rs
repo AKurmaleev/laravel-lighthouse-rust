@@ -36,8 +36,9 @@ struct NullPropagation {
 #[derive(Default)]
 struct State {
     errors: Vec<ServerError>,
-    /// The paths of `errors`. Every occurrence of a repeated field fails alike, and the response reports it once.
-    reported: HashSet<String>,
+    /// The path and message of each of `errors`. Every occurrence of a repeated field fails alike, and the response
+    /// reports it once.
+    reported: HashSet<(String, String)>,
     /// The response positions that must be null. The empty path is `data` itself.
     nulls: HashSet<Vec<String>>,
 }
@@ -174,7 +175,7 @@ impl Extension for NullPropagation {
                     return Err(error);
                 }
                 let mut state = self.state();
-                if state.reported.insert(path_key(&error.path)) {
+                if state.reported.insert((path_key(&error.path), error.message.clone())) {
                     state.errors.push(error);
                 }
                 state.nulls.insert(node.to_string_vec());
