@@ -12,38 +12,22 @@ use std::sync::{Arc, Mutex, PoisonError};
 use serde_json::Value as Json;
 use tokio::sync::OnceCell;
 
-use crate::engine::parser::types::{ExecutableDocument, Field, OperationDefinition, Selection};
-use crate::engine::{Name, Positioned, QueryPathNode, QueryValue};
-use crate::error::{Error, Result};
+use crate::engine::QueryPathNode;
+use crate::engine::parser::types::{ExecutableDocument, OperationDefinition, Selection};
+use crate::error::Result;
 
-/// The resolved fields of one request, by response path.
+/// The resolved fields of one request, by response path. `merging` has checked that all occurrences of a path are the
+/// same field with the same arguments.
+///
+/// The cells need no Tokio runtime. If the occurrence that fills one is cancelled, a waiting one takes over.
 #[derive(Default)]
-pub(super) struct Resolutions(Mutex<HashMap<String, Arc<Resolution>>>);
-
-struct Resolution {
-    name: Name,
-    arguments: Vec<(Positioned<Name>, Positioned<QueryValue>)>,
-    /// Needs no Tokio runtime. If the occurrence that fills it is cancelled, a waiting one takes over.
-    result: OnceCell<Result<Json>>,
-}
-
-impl Resolution {
-    fn matches(&self, field: &Field) -> bool {
-        self.name == field.name.node
-            && self.arguments.len() == field.arguments.len()
-            && self
-                .arguments
-                .iter()
-                .all(|(name, value)| field.get_argument(&name.node) == Some(value))
-    }
-}
+pub(super) struct Resolutions(Mutex<HashMap<String, Arc<OnceCell<Result<Json>>>>>);
 
 impl Resolutions {
     /// The result of the field at `path`, from `resolve` unless another occurrence already runs or ran it.
     pub(super) async fn once(
         &self,
         path: &QueryPathNode<'_>,
-        field: &Field,
         resolve: impl Future<Output = Result<Json>>,
     ) -> Result<Json> {
         let resolution = Arc::clone(
@@ -51,26 +35,9 @@ impl Resolutions {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .entry(path.to_string())
-                .or_insert_with(|| {
-                    Arc::new(Resolution {
-                        name: field.name.node.clone(),
-                        arguments: field.arguments.clone(),
-                        result: OnceCell::new(),
-                    })
-                }),
+                .or_default(),
         );
-
-        // The engine's validation compares neither a field with one inside a fragment on the same type, nor the
-        // sub-selections of two occurrences. Such a conflict only shows up here.
-        if !resolution.matches(field) {
-            return Err(Error::client(format!(
-                "Fields \"{}\" conflict because they are different fields or have differing arguments. Use different \
-                 aliases on the fields to fetch both if this was intentional.",
-                field.response_key().node
-            )));
-        }
-
-        resolution.result.get_or_init(|| resolve).await.clone()
+        resolution.get_or_init(|| resolve).await.clone()
     }
 }
 

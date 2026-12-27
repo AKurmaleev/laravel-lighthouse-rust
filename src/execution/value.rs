@@ -6,6 +6,7 @@ use crate::engine::dynamic::FieldValue;
 use crate::engine::{Name, Value};
 use serde_json::Value as Json;
 
+use super::empty::Finder;
 use super::resolve::Shared;
 use crate::datasource::Row;
 use crate::error::{Error, Result};
@@ -209,12 +210,13 @@ fn resolve_type(
     })
 }
 
-/// Convert a resolver result into a field value of the given type.
+/// Convert a resolver result into a field value of the given type, and note its empty objects.
 pub(crate) fn to_field_value(
     shared: &Shared,
     ty: &Ty,
     json: Json,
     model: Option<&str>,
+    mut empty: Option<&mut Finder<'_>>,
 ) -> Result<Option<FieldValue<'static>>> {
     let document = &shared.document;
     let enums = &shared.enums;
@@ -230,8 +232,15 @@ pub(crate) fn to_field_value(
             };
 
             let mut values = Vec::with_capacity(items.len());
-            for item_json in items {
-                values.push(to_field_value(shared, item, item_json, model)?.unwrap_or(FieldValue::NULL));
+            for (index, item_json) in items.into_iter().enumerate() {
+                if let Some(empty) = &mut empty {
+                    empty.enter(index);
+                }
+                let value = to_field_value(shared, item, item_json, model, empty.as_deref_mut())?;
+                values.push(value.unwrap_or(FieldValue::NULL));
+                if let Some(empty) = &mut empty {
+                    empty.leave();
+                }
             }
 
             Ok(Some(FieldValue::list(values)))
@@ -244,7 +253,12 @@ pub(crate) fn to_field_value(
                 match &def.kind {
                     Kind::Object { .. } => {
                         return match json {
-                            Json::Object(row) => Ok(Some(FieldValue::owned_any(Record(row)))),
+                            Json::Object(row) => {
+                                if let Some(empty) = empty {
+                                    empty.object(name);
+                                }
+                                Ok(Some(FieldValue::owned_any(Record(row))))
+                            }
                             other => Err(Error::internal(format!("expected an object for {name}, got {other}"))),
                         };
                     }
@@ -256,6 +270,9 @@ pub(crate) fn to_field_value(
                                         "the object type of a {name} record is unknown: give it a __typename or register a type resolver"
                                     ))
                                 })?;
+                                if let Some(empty) = empty {
+                                    empty.object(&type_name);
+                                }
                                 Ok(Some(FieldValue::owned_any(Record(row)).with_type(type_name)))
                             }
                             other => Err(Error::internal(format!("expected an object for {name}, got {other}"))),
