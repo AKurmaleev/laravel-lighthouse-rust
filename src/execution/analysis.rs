@@ -7,7 +7,7 @@ use crate::engine::parser::types::{
     DocumentOperations, ExecutableDocument, FragmentDefinition, OperationDefinition, OperationType, Selection,
     SelectionSet,
 };
-use crate::engine::{Name, Positioned, Variables};
+use crate::engine::{Name, Positioned, Value, Variables};
 use serde_json::Value as Json;
 
 use super::resolve::Shared;
@@ -26,6 +26,32 @@ fn operation<'a>(document: &'a ExecutableDocument, name: Option<&str>) -> Option
             operations.values().next().map(|operation| &operation.node)
         }
         _ => None,
+    }
+}
+
+/// Add the selected operation's Boolean variable defaults for variables the request leaves out.
+///
+/// The engine reads only the request's variables for `@skip` and `@include`. Other defaults stay out, because a
+/// variable in the request also turns on the engine's validation of every argument that uses it.
+pub(super) fn apply_boolean_defaults(request: &mut crate::engine::Request) {
+    let name = request.operation_name.clone();
+    // The engine reports parse failures and unknown operations.
+    let Ok(document) = request.parsed_query() else {
+        return;
+    };
+    let Some(op) = operation(document, name.as_deref()) else {
+        return;
+    };
+    let defaults: Vec<_> = op
+        .variable_definitions
+        .iter()
+        .filter_map(|def| match def.node.default_value.as_ref()?.node {
+            Value::Boolean(flag) => Some((def.node.name.node.clone(), Value::Boolean(flag))),
+            _ => None,
+        })
+        .collect();
+    for (name, value) in defaults {
+        request.variables.entry(name).or_insert(value);
     }
 }
 
