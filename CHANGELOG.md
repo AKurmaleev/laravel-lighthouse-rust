@@ -6,14 +6,6 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
-### Fixed
-
-- `@skip` and `@include` use the operation's `true` or `false` variable default when the request leaves the variable
-  out, so `$run: Boolean! = true` no longer counts as `false`
-  ([#111](https://github.com/ozkanozcan/laravel-lighthouse-rust/issues/111)). Arguments that use such a variable are
-  now validated as if the client had sent it: an input object or list with an invalid or missing value next to the
-  variable is now rejected.
-
 ### Added
 
 - Ordered paginated relations can batch on MySQL 8.4 and MariaDB 11.4 in all three pagination modes.
@@ -30,11 +22,18 @@ All notable changes to this project are documented here. The format follows
   `@globalId`. Before, a single value was not wrapped into a declared list, `@enum` values were not mapped,
   and `@trim`, `@convertEmptyStringsToNull` and a nested `@globalId` were skipped below that point.
 
+- `@skip` and `@include` use the operation's `true` or `false` variable default when the request leaves the variable
+  out, so `$run: Boolean! = true` no longer counts as `false`
+  ([#111](https://github.com/ozkanozcan/laravel-lighthouse-rust/issues/111)). Arguments that use such a variable are
+  now validated as if the client had sent it: an input object or list with an invalid or missing value next to the
+  variable is now rejected.
+
 ### Thanks
 
 - [@paulfbusch](https://github.com/paulfbusch) for batched relation pages on MySQL and MariaDB
   ([#105](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/105)) and indexed `@hasManyThrough` pages on SQLite
-  ([#109](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/109)).
+  ([#109](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/109)), and for reporting the ignored
+  variable defaults ([#111](https://github.com/ozkanozcan/laravel-lighthouse-rust/issues/111)).
 - [@AKurmaleev](https://github.com/AKurmaleev) for finding the lost list coercion below `@globalId`
   ([#113](https://github.com/ozkanozcan/laravel-lighthouse-rust/pull/113)).
 
