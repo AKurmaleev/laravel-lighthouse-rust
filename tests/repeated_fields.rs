@@ -274,27 +274,19 @@ async fn validation_rejects_conflicting_fields_before_any_resolver_runs() {
     }
 }
 
-/// The engine's validation misses these. The second field is refused instead of answered with the first one's result.
+/// The engine's validation misses these. `field_merging.rs` covers the whole rule.
 #[tokio::test]
-async fn a_conflict_that_validation_misses_is_an_error() {
-    for (query, path, resolved) in [
-        (
-            "mutation { save(x: 1) ... on Mutation { save(x: 2) } }",
-            json!(["save"]),
-            1,
-        ),
-        ("mutation { a: save ... on Mutation { a: other } }", json!(["a"]), 1),
-        (
-            "{ obj { child(x: 1) { n } } obj { child(x: 2) { n } } }",
-            json!(["obj", "child"]),
-            2,
-        ),
+async fn a_conflict_that_validation_misses_is_rejected_before_any_resolver_runs() {
+    for query in [
+        "mutation { save(x: 1) ... on Mutation { save(x: 2) } }",
+        "mutation { a: save ... on Mutation { a: other } }",
+        "{ obj { child(x: 1) { n } } obj { child(x: 2) { n } } }",
     ] {
         let (response, fields) = execute(query).await;
-        assert_eq!(fields.len(), resolved, "{query}: {fields:?}");
+        assert!(fields.is_empty(), "{query}: {fields:?}");
         let errors = response["errors"].as_array().unwrap();
         assert_eq!(errors.len(), 1, "{query}: {response}");
-        assert_eq!(errors[0]["path"], path, "{query}: {response}");
+        assert!(errors[0].get("path").is_none(), "{query}: {response}");
         assert!(
             errors[0]["message"].as_str().unwrap().contains("conflict"),
             "{response}"

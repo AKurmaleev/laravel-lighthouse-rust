@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use super::resolve::Shared;
 use crate::engine::extensions::{Extension, ExtensionContext, ExtensionFactory, NextExecute, NextResolve, ResolveInfo};
+use crate::engine::parser::types::ExecutableDocument;
 use crate::engine::{PathSegment, QueryPathNode, QueryPathSegment, Response, ServerError, ServerResult, Value};
 use crate::registry::ScalarCodec;
 
@@ -110,6 +111,13 @@ impl Extension for NullPropagation {
         operation_name: Option<&str>,
         next: NextExecute<'_>,
     ) -> Response {
+        // The last step before the first resolver. Only a request that can repeat a field carries its document.
+        if let Some(document) = ctx.data_opt::<ExecutableDocument>()
+            && let Err(conflict) = super::merging::check(&self.shared.document, document, operation_name)
+        {
+            return Response::from_errors(vec![*conflict]);
+        }
+
         let mut response = next.run(ctx, operation_name).await;
         let State { errors, nulls, .. } = std::mem::take(&mut *self.state());
 

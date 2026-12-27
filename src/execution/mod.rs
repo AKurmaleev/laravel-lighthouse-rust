@@ -9,6 +9,7 @@ mod eager;
 pub(crate) mod enhancement;
 mod input;
 mod loader;
+mod merging;
 mod nested;
 mod nulls;
 mod plan;
@@ -345,9 +346,7 @@ fn object_field(shared: &Arc<Shared>, plan: FieldPlan) -> Field {
 
             // Reading a stored attribute again is cheaper than remembering it.
             let result = match (ctx.data_opt::<Resolutions>(), &ctx.path_node) {
-                (Some(resolutions), Some(path)) if !plan.simple => {
-                    resolutions.once(path, &ctx.item.node, resolution).await
-                }
+                (Some(resolutions), Some(path)) if !plan.simple => resolutions.once(path, resolution).await,
                 _ => resolution.await,
             };
             let result = match result {
@@ -645,8 +644,9 @@ impl GraphQL {
         {
             request = request.data(missing);
         }
-        if analysis::repeats_a_field(&mut request) {
-            request = request.data(Resolutions::default());
+        if let Some(document) = analysis::repeating_document(&mut request) {
+            // `NullPropagation` checks the document with `merging` once the engine has validated it.
+            request = request.data(Resolutions::default()).data(document);
         }
         self.schema.execute(request.data(context)).await
     }

@@ -15,10 +15,10 @@ use super::value::to_json;
 use crate::datasource::Row;
 use crate::schema::{Directive, HasDirectives, Kind};
 
-type Fragments = HashMap<Name, Positioned<FragmentDefinition>>;
+pub(super) type Fragments = HashMap<Name, Positioned<FragmentDefinition>>;
 
 /// The operation a request runs.
-fn operation<'a>(document: &'a ExecutableDocument, name: Option<&str>) -> Option<&'a OperationDefinition> {
+pub(super) fn operation<'a>(document: &'a ExecutableDocument, name: Option<&str>) -> Option<&'a OperationDefinition> {
     match (&document.operations, name) {
         (DocumentOperations::Single(operation), _) => Some(&operation.node),
         (DocumentOperations::Multiple(operations), Some(name)) => operations.get(name).map(|operation| &operation.node),
@@ -71,16 +71,15 @@ pub(super) fn missing_variables(request: &mut crate::engine::Request) -> Option<
     (!missing.is_empty()).then_some(MissingVariables(missing))
 }
 
-/// Whether the selected operation can select a field twice with the same response path.
-pub(super) fn repeats_a_field(request: &mut crate::engine::Request) -> bool {
+/// The request's document, if the selected operation can select a field twice with the same response path.
+pub(super) fn repeating_document(request: &mut crate::engine::Request) -> Option<ExecutableDocument> {
     let name = request.operation_name.clone();
-    let Ok(document) = request.parsed_query() else {
-        return false;
-    };
-    operation(document, name.as_deref()).is_some_and(|op| super::repeats::repeats_a_field(document, op))
+    let document = request.parsed_query().ok()?;
+    let op = operation(document, name.as_deref())?;
+    super::repeats::repeats_a_field(document, op).then(|| document.clone())
 }
 
-fn root_type(kind: OperationType) -> &'static str {
+pub(super) fn root_type(kind: OperationType) -> &'static str {
     match kind {
         OperationType::Query => "Query",
         OperationType::Mutation => "Mutation",
@@ -89,32 +88,30 @@ fn root_type(kind: OperationType) -> &'static str {
 }
 
 /// A selected field with the type it was selected on.
-struct Selected<'a> {
-    parent: String,
-    field: &'a crate::engine::parser::types::Field,
+#[derive(Clone, Copy)]
+pub(super) struct Selected<'a> {
+    pub(super) parent: &'a str,
+    pub(super) field: &'a Positioned<crate::engine::parser::types::Field>,
 }
 
 /// Flatten fragments: every field of a selection set, with the type it is selected on.
-fn fields<'a>(
+pub(super) fn fields<'a>(
     set: &'a SelectionSet,
-    parent: &str,
+    parent: &'a str,
     fragments: &'a Fragments,
     seen: &mut HashSet<Name>,
     out: &mut Vec<Selected<'a>>,
 ) {
     for item in &set.items {
         match &item.node {
-            Selection::Field(field) => out.push(Selected {
-                parent: parent.to_owned(),
-                field: &field.node,
-            }),
+            Selection::Field(field) => out.push(Selected { parent, field }),
             Selection::InlineFragment(fragment) => {
                 let on = fragment
                     .node
                     .type_condition
                     .as_ref()
-                    .map_or_else(|| parent.to_owned(), |condition| condition.node.on.node.to_string());
-                fields(&fragment.node.selection_set.node, &on, fragments, seen, out);
+                    .map_or(parent, |condition| condition.node.on.node.as_str());
+                fields(&fragment.node.selection_set.node, on, fragments, seen, out);
             }
             Selection::FragmentSpread(spread) => {
                 let name = &spread.node.fragment_name.node;
@@ -122,8 +119,8 @@ fn fields<'a>(
                     continue;
                 }
                 if let Some(fragment) = fragments.get(name) {
-                    let on = fragment.node.type_condition.node.on.node.to_string();
-                    fields(&fragment.node.selection_set.node, &on, fragments, seen, out);
+                    let on = fragment.node.type_condition.node.on.node.as_str();
+                    fields(&fragment.node.selection_set.node, on, fragments, seen, out);
                 }
                 seen.remove(name);
             }
@@ -196,13 +193,13 @@ fn selection_complexity(
         .map(|selected| {
             let definition = shared
                 .document
-                .get(&selected.parent)
-                .and_then(|ty| ty.field(&selected.field.name.node));
-            let child_type = definition.map_or_else(String::new, |definition| definition.ty.base().to_owned());
+                .get(selected.parent)
+                .and_then(|ty| ty.field(&selected.field.node.name.node));
+            let child_type = definition.map_or("", |definition| definition.ty.base());
             let children = selection_complexity(
                 shared,
-                &selected.field.selection_set.node,
-                &child_type,
+                &selected.field.node.selection_set.node,
+                child_type,
                 fragments,
                 variables,
                 depth + 1,
@@ -210,7 +207,7 @@ fn selection_complexity(
             let Some(definition) = definition else {
                 return 1 + children;
             };
-            let args = arguments(selected.field, variables);
+            let args = arguments(&selected.field.node, variables);
 
             if let Some(function) = definition
                 .directive("complexity")
@@ -223,7 +220,7 @@ fn selection_complexity(
             if shared
                 .document
                 .paginated
-                .contains_key(&(selected.parent.clone(), selected.field.name.node.to_string()))
+                .contains_key(&(selected.parent.to_owned(), selected.field.node.name.node.to_string()))
             {
                 let first = args
                     .get("first")
@@ -306,8 +303,8 @@ fn visit_cache(
     for item in selected {
         let Some(definition) = shared
             .document
-            .get(&item.parent)
-            .and_then(|ty| ty.field(&item.field.name.node))
+            .get(item.parent)
+            .and_then(|ty| ty.field(&item.field.node.name.node))
         else {
             continue;
         };
@@ -330,7 +327,7 @@ fn visit_cache(
 
         visit_cache(
             shared,
-            &item.field.selection_set.node,
+            &item.field.node.selection_set.node,
             definition.ty.base(),
             fragments,
             control,
