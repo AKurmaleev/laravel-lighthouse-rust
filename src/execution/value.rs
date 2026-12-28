@@ -231,11 +231,17 @@ pub(crate) fn to_field_value(
                 return Err(Error::internal(format!("expected a list for a field of type {ty}")));
             };
 
-            // Nullable built-ins already preserve null in the engine and have no child completion to track.
-            let finder = match item.as_ref() {
-                Ty::Named(name) if crate::schema::document::BUILTIN_SCALARS.contains(&name.as_str()) => None,
-                _ => finder,
-            };
+            // Nullable built-ins need no per-item path or type lookup.
+            if let Ty::Named(name) = item.as_ref()
+                && crate::schema::document::BUILTIN_SCALARS.contains(&name.as_str())
+            {
+                return Ok(Some(FieldValue::list(
+                    items
+                        .into_iter()
+                        .map(|value| FieldValue::value(coerce_scalar(document, name, value))),
+                )));
+            }
+
             let mut values = Vec::with_capacity(items.len());
             for (index, item_json) in items.into_iter().enumerate() {
                 let item_finder = finder.map(|finder| finder.item(index));

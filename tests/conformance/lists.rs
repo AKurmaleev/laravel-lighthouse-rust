@@ -7,7 +7,7 @@ use crate::harness::{case, data, run};
 #[tokio::test]
 async fn lists_keep_their_shape() {
     run([
-        data("null leaves", "{ ints }", json!({ "ints": [1, null, 3] })),
+        data("coerced Int and null", "{ ints }", json!({ "ints": [1, null, 3] })),
         data("empty list", "{ empty }", json!({ "empty": [] })),
         data("null list", "{ noList }", json!({ "noList": null })),
         data(
