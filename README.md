@@ -578,6 +578,49 @@ rejects the empty title.
 Validation can call custom scalar validators and complexity functions. It skips lifecycle hooks and
 resolvers. If you only need to run the request, call `execute` directly. It already validates the request.
 
+## Preparing a request for execution
+
+Use `GraphQL::prepare` when an application check has to run between GraphQL validation and the first
+resolver. The returned `PreparedRequest` owns the request and its context. Its `execute` method consumes
+it and reuses the validation result.
+
+```rust
+use laravel_lighthouse::{Context, GraphQL, Request, Response, ResponseError};
+
+async fn run(graphql: &GraphQL, request: Request, context: Context) -> Result<Response, Vec<ResponseError>> {
+    let prepared = graphql.prepare(request, context).await?;
+    // Application checks can return early here, before any mutation or execution hook runs.
+    Ok(prepared.execute().await)
+}
+```
+
+Dropping the prepared request has no execution effects. Its lifecycle starts when you call
+`prepared.execute()`. Direct `graphql.execute(...)` keeps its existing lifecycle, including callbacks
+for parsed requests that fail validation. A rewritten document needs its own validation.
+
+## Collected fields in resolvers
+
+```graphql
+query {
+  profile: user(id: 1) { name }
+  profile: user(id: 1) { posts(first: 1) { title } }
+}
+```
+
+The `user` field runs once. In field middleware or a custom resolver, `info.field_name()` is `user`,
+`info.response_key()` is `profile`, and
+`info.selection().locations()` contains both source positions. Iterating `info.selection().selection_set()`
+gives `name` and `posts`. The latter's child is `title`.
+
+The selection contains only active occurrences. For interfaces and unions, `parent_type()` identifies
+the concrete object each child applies to. A child can appear once for each possible object. Aliases
+with different response keys remain separate. A mutation completes all children of a repeated field
+at its first active occurrence, before the next root field starts.
+
+The original query is checked against the configured depth and complexity limits before collection.
+A separate planning limit of 1,000,000 field occurrences and branch references bounds expansion
+across concrete types. Exceeding it returns a request error before any resolver runs.
+
 ## Testing
 
 ```rust
@@ -1049,7 +1092,7 @@ apply to Rust. Of the other 97, 92 are implemented (95%). Not implemented: `@asy
 | `MakesGraphQLRequests` test helper | done |
 | Subscriptions and broadcasting | not done: needs a WebSocket subscription transport |
 | Apollo federation | not done |
-| Query cache, validation cache, persisted queries | not done |
+| Cross-request query and validation caches, persisted queries | not done |
 | `@defer`, tracing | not done |
 | Lifecycle events (`StartRequest`, `ManipulateAST`, ...) | not done |
 | Native executable directives/global field middleware/explicit metadata | supported; see contract above |

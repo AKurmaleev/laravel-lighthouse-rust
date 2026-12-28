@@ -38,6 +38,7 @@ impl Shared {
 
 /// The inputs of one field resolution.
 pub(crate) struct Call<'a> {
+    pub(crate) selection: Option<crate::SelectionField>,
     pub(crate) context: &'a Context,
     pub(crate) loader: Option<&'a DataLoader<BatchLoader>>,
     pub(crate) root: Option<&'a Row>,
@@ -273,8 +274,7 @@ pub(crate) async fn run(shared: &Shared, plan: &FieldPlan, call: Call<'_>) -> Re
                 authorized: &authorized,
                 #[cfg(feature = "laravel")]
                 enhancement: prepared.enhancement(),
-                parent_type: &plan.parent,
-                field_name: &plan.field.name,
+                selection: call.selection.as_ref(),
             },
             builder,
             nested,
@@ -282,13 +282,10 @@ pub(crate) async fn run(shared: &Shared, plan: &FieldPlan, call: Call<'_>) -> Re
         .await;
     }
 
-    let info = ResolveInfo::new(
-        root.cloned(),
-        final_args.clone(),
-        context.clone(),
-        plan.parent.as_str(),
-        plan.field.name.as_str(),
-    );
+    let Some(selection) = call.selection.as_ref() else {
+        return Err(Error::internal("Field middleware requires a collected selection."));
+    };
+    let info = ResolveInfo::new(root.cloned(), final_args.clone(), context.clone(), selection.clone());
     let mut next = crate::schema::extensions::Next::new(move |info| {
         Box::pin(async move {
             if info.args != *prepared.args() {
@@ -303,8 +300,7 @@ pub(crate) async fn run(shared: &Shared, plan: &FieldPlan, call: Call<'_>) -> Re
                 authorized: &authorized,
                 #[cfg(feature = "laravel")]
                 enhancement: prepared.enhancement(),
-                parent_type: &plan.parent,
-                field_name: &plan.field.name,
+                selection: call.selection.as_ref(),
             };
             // Middleware can replace the source or open a transaction. Only query the transaction
             // state for resolvers that can use the request loader.
@@ -339,8 +335,7 @@ struct ResolvedCall<'a> {
     authorized: &'a [AuthorizedKeys],
     #[cfg(feature = "laravel")]
     enhancement: Option<&'a Arc<super::enhancement::Snapshot>>,
-    parent_type: &'a str,
-    field_name: &'a str,
+    selection: Option<&'a crate::SelectionField>,
 }
 
 async fn finish(
@@ -831,18 +826,15 @@ async fn resolve(
             method(root.unwrap_or(&empty), final_args)
         }
         Resolver::Custom(resolver) | Resolver::CustomPaginate(_, resolver) => {
+            let Some(selection) = call.selection else {
+                return Err(Error::internal("Custom resolvers require a collected selection."));
+            };
             let pagination = if let Resolver::CustomPaginate(pagination, _) = &plan.resolver {
                 Some((pagination, page_args(pagination, final_args)?.0))
             } else {
                 None
             };
-            let info = ResolveInfo::new(
-                root.cloned(),
-                final_args.clone(),
-                context.clone(),
-                call.parent_type,
-                call.field_name,
-            );
+            let info = ResolveInfo::new(root.cloned(), final_args.clone(), context.clone(), selection.clone());
             #[cfg(feature = "laravel")]
             let info = {
                 let mut info = info;
@@ -1039,7 +1031,7 @@ async fn resolve(
             morph_to_field(shared, plan, context, loader, root, final_args, builder, morph).await
         }
         Resolver::Namespaced => Ok(Json::Object(Row::new())),
-        Resolver::Node => node(shared, context, final_args).await,
+        Resolver::Node => node(shared, context, final_args, call.selection).await,
     }
 }
 
@@ -1794,7 +1786,12 @@ pub(crate) fn encode_global_id(type_name: &str, id: &Json) -> String {
 }
 
 /// The Relay `node(id:)` field: find a record of any `@node` type by its global ID.
-async fn node(shared: &Shared, context: &Context, final_args: &Row) -> Result<Json> {
+async fn node(
+    shared: &Shared,
+    context: &Context,
+    final_args: &Row,
+    selection: Option<&crate::SelectionField>,
+) -> Result<Json> {
     let Some(id) = final_args.get("id").and_then(Json::as_str) else {
         return Ok(Json::Null);
     };
@@ -1815,7 +1812,10 @@ async fn node(shared: &Shared, context: &Context, final_args: &Row) -> Result<Js
             .ok_or_else(|| Error::internal(format!("no node resolver [{resolver_name}]")))?;
         let mut args = Row::new();
         args.insert("id".to_owned(), key_value);
-        resolver(ResolveInfo::new(None, args, context.clone(), "Query", "node")).await?
+        let Some(selection) = selection else {
+            return Err(Error::internal("Node resolvers require a collected selection."));
+        };
+        resolver(ResolveInfo::new(None, args, context.clone(), selection.clone())).await?
     } else {
         let model = match ty.directive("node").and_then(|directive| directive.string("model")) {
             Some(class) => super::plan::model_by_class(&shared.lighthouse, class),

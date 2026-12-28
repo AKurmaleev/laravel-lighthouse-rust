@@ -3,6 +3,7 @@
 mod analysis;
 mod args;
 mod cache;
+mod collection;
 mod conditions;
 mod eager;
 mod empty;
@@ -15,7 +16,7 @@ mod nested;
 mod nulls;
 mod omitted;
 mod plan;
-mod repeats;
+mod prepared;
 mod resolve;
 mod uploads;
 mod value;
@@ -32,7 +33,7 @@ use crate::engine::{QueryPathNode, SDLExportOptions};
 use self::empty::{EmptyObjects, Finder};
 use self::loader::BatchLoader;
 use self::plan::{FieldPlan, Resolver, plan_field};
-use self::repeats::Resolutions;
+pub use self::prepared::PreparedRequest;
 use self::resolve::{Call, Shared, run};
 pub use self::value::Record;
 use self::value::{Enums, date_scalar, to_field_value, to_json, valid_date_input};
@@ -50,9 +51,6 @@ pub struct GraphQL {
     shared: Arc<Shared>,
     tracks_missing_variables: bool,
 }
-
-/// Stop after the engine and Lighthouse have checked this request.
-struct ValidateOnly;
 
 impl std::fmt::Debug for GraphQL {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -306,6 +304,11 @@ fn object_field(shared: &Arc<Shared>, plan: FieldPlan) -> Field {
     let composite = shared.document.is_composite(field_def.ty.base());
     let simple_leaf = plan.simple && !field_def.ty.is_list() && !composite;
     let has_codec_args = input::needed(&shared.document, &shared.lighthouse, &field_def.args);
+    let needs_selection = !plan.middleware.is_empty()
+        || matches!(
+            plan.resolver,
+            Resolver::Custom(_) | Resolver::CustomPaginate(..) | Resolver::Node
+        );
     let plan = Arc::new(plan);
     let resolver_shared = Arc::clone(shared);
 
@@ -332,8 +335,7 @@ fn object_field(shared: &Arc<Shared>, plan: FieldPlan) -> Field {
             let context = ctx
                 .data::<Context>()
                 .map_err(|_| crate::engine::Error::new("Internal server error"))?;
-            // Pinned here, so that passing it on does not copy the whole future.
-            let resolution = std::pin::pin!(async {
+            let result = {
                 let loader = ctx.data::<DataLoader<BatchLoader>>().ok();
                 let root = row_from_parent(ctx.parent_value);
                 let mut args = row_from_args(&ctx.args);
@@ -347,6 +349,7 @@ fn object_field(shared: &Arc<Shared>, plan: FieldPlan) -> Field {
                 });
                 let call = Call {
                     context,
+                    selection: needs_selection.then(|| collection::selection(&shared.document, &plan.parent, ctx.ctx)),
                     loader,
                     root,
                     args,
@@ -355,12 +358,6 @@ fn object_field(shared: &Arc<Shared>, plan: FieldPlan) -> Field {
                     unsent_fields,
                 };
                 run(&shared, &plan, call).await
-            });
-
-            // Reading a stored attribute again is cheaper than remembering it.
-            let result = match (ctx.data_opt::<Resolutions>(), &ctx.path_node) {
-                (Some(resolutions), Some(path)) if !plan.simple => resolutions.once(path, resolution).await,
-                _ => resolution.await,
             };
             let result = result.and_then(|json| {
                 let mut empty = composite.then(|| Finder::new(&shared.document, ctx.ctx)).flatten();
@@ -604,13 +601,9 @@ impl GraphQL {
     /// Returns the request errors with their original source locations when available. Checks include
     /// field conflicts across fragments and the configured depth and complexity limits.
     pub async fn validate_request(&self, request: impl Into<Request>) -> Result<(), Vec<ResponseError>> {
-        let operation = crate::engine::request(request.into());
-        let response = self.execute_operation(operation, None).await;
-        if response.errors.is_empty() {
-            Ok(())
-        } else {
-            Err(response.errors.into_iter().map(crate::engine::response_error).collect())
-        }
+        self.prepare_request(crate::engine::request(request.into()))
+            .await
+            .map(drop)
     }
 
     /// Run a request with a per-request [`Context`].
@@ -619,11 +612,23 @@ impl GraphQL {
         let lifecycle = &self.shared.lighthouse.lifecycle;
         if lifecycle.is_empty() {
             let operation = crate::engine::request(request);
-            return crate::engine::response(self.execute_operation(operation, Some(context)).await);
+            return crate::engine::response(self.execute_operation(operation, context).await);
         }
 
-        let mut operation = crate::engine::request(request.clone());
-        if let Err(error) = operation.parsed_query() {
+        let operation = crate::engine::request(request.clone());
+        self.execute_with_hooks(request, operation, context).await
+    }
+
+    async fn execute_with_hooks(
+        &self,
+        request: Request,
+        mut operation: crate::engine::Request,
+        context: Context,
+    ) -> Response {
+        let lifecycle = &self.shared.lighthouse.lifecycle;
+        if !prepared::is_prepared(&operation)
+            && let Err(error) = operation.parsed_query()
+        {
             return Response::from_errors(vec![crate::engine::response_error(error)]);
         }
         let mut hooks = crate::lifecycle::OperationHooks::new(lifecycle);
@@ -635,7 +640,7 @@ impl GraphQL {
             })
             .await;
         let response = if started.is_ok() {
-            crate::engine::response(self.execute_operation(operation, Some(context.clone())).await)
+            crate::engine::response(self.execute_operation(operation, context.clone()).await)
         } else {
             Response::default()
         };
@@ -647,50 +652,58 @@ impl GraphQL {
     async fn execute_operation(
         &self,
         mut request: crate::engine::Request,
-        context: Option<Context>,
+        context: Context,
     ) -> crate::engine::Response {
-        analysis::apply_boolean_defaults(&mut request);
-
-        // The engine reports parse failures.
-        if let Some(max) = self.shared.lighthouse.settings.max_query_complexity
-            && let Ok(document) = request.parsed_query().cloned()
-        {
-            let complexity = analysis::complexity(
-                &self.shared,
-                &document,
-                request.operation_name.as_deref(),
-                &request.variables,
-            );
-            if complexity > max {
-                return crate::engine::Response::from_errors(vec![crate::engine::ServerError::new(
-                    format!("Max query complexity should be {max} but got {complexity}."),
-                    None,
-                )]);
+        if !prepared::is_prepared(&request) {
+            let collect = match self.preflight(&mut request) {
+                Ok(collect) => collect,
+                Err(error) => return crate::engine::Response::from_errors(vec![error]),
+            };
+            if collect {
+                request = match Box::pin(self.prepare_operation(request, collect)).await {
+                    Ok(prepared) => prepared,
+                    Err(errors) => return crate::engine::Response::from_errors(errors),
+                };
             }
         }
+        self.run_request(request, context).await
+    }
 
+    /// Check the original document before any fields are combined or skipped.
+    fn preflight(&self, request: &mut crate::engine::Request) -> Result<bool, crate::engine::ServerError> {
+        request.parsed_query()?;
+        analysis::apply_boolean_defaults(request);
+        let name = request.operation_name.clone();
+        let variables = std::mem::take(&mut request.variables);
+        let document = request.parsed_query()?;
+        if let Some(max) = self.shared.lighthouse.settings.max_query_complexity {
+            let complexity = analysis::complexity(&self.shared, document, name.as_deref(), &variables);
+            if complexity > max {
+                return Err(crate::engine::ServerError::new(
+                    format!("Max query complexity should be {max} but got {complexity}."),
+                    None,
+                ));
+            }
+        }
+        let collect = collection::needed(&self.shared.document, document, name.as_deref());
+        request.variables = variables;
+        if self.tracks_missing_variables
+            && let Some(missing) = analysis::missing_variables(request)
+        {
+            request.data.insert(missing);
+        }
+        Ok(collect)
+    }
+
+    async fn run_request(&self, mut request: crate::engine::Request, context: Context) -> crate::engine::Response {
         // A core caller may poll the request without a Tokio runtime. In that case even asking
         // a source to decline a batch would spawn a task before it can return Ok(None).
-        if let Some(context) = &context
-            && (context.can_spawn)()
-            && (context.spawner.is_some() || tokio::runtime::Handle::try_current().is_ok())
-        {
-            request = request.data(loader_for(context));
+        if (context.can_spawn)() && (context.spawner.is_some() || tokio::runtime::Handle::try_current().is_ok()) {
+            request = request.data(loader_for(&context));
         }
-        if self.tracks_missing_variables
-            && let Some(missing) = analysis::missing_variables(&mut request)
-        {
-            request = request.data(missing);
-        }
-        if let Some(document) = analysis::repeating_document(&mut request) {
-            // `NullPropagation` checks the document with `merging` once the engine has validated it.
-            request = request.data(Resolutions::default()).data(document);
-        }
-        let request = match context {
-            Some(context) => request.data(context).data(EmptyObjects::default()),
-            None => request.data(ValidateOnly),
-        };
-        self.schema.execute(request).await
+        self.schema
+            .execute(request.data(context).data(EmptyObjects::default()))
+            .await
     }
 
     /// The `Cache-Control` header value for a request, from the `@cacheControl` directives of the fields it selects:

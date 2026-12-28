@@ -51,8 +51,7 @@ async fn repeated_objects_merge_their_selections() {
             "items of nested lists",
             "{ boxGrid { a } boxGrid { b } }",
             json!({ "boxGrid": [[{ "a": 1, "b": 2 }], [], [{ "a": 3, "b": 4 }]] }),
-        )
-        .known_failure("lists of lists are not merged"),
+        ),
         // 5.3.2: the two calls differ, so the document is rejected and nothing runs.
         case(
             "different arguments",
@@ -64,6 +63,13 @@ async fn repeated_objects_merge_their_selections() {
         case(
             "different arguments in a fragment",
             "mutation { save(x: 1) ... on Mutation { save(x: 2) } }",
+            Value::Null,
+            None,
+            request_error(),
+        ),
+        case(
+            "a skipped fragment still conflicts",
+            "mutation { save(x: 1) ... on Mutation @skip(if: true) { save(x: 2) } }",
             Value::Null,
             None,
             request_error(),

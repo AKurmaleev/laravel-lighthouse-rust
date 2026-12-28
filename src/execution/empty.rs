@@ -11,7 +11,7 @@ use std::sync::{Mutex, PoisonError};
 use super::analysis::Fragments;
 use crate::engine::parser::types::{Selection, SelectionSet};
 use crate::engine::{Context, QueryPathNode};
-use crate::schema::{Document, Kind};
+use crate::schema::Document;
 
 /// The response paths of the empty objects of one request.
 #[derive(Default)]
@@ -78,18 +78,10 @@ impl<'a> Finder<'a> {
                     None => return false,
                 },
             };
-            condition.is_none_or(|condition| self.applies(condition.node.on.node.as_str(), name))
-                && self.selects_a_field(&set.node, name)
+            condition.is_none_or(|condition| {
+                self.schema
+                    .type_condition_applies(condition.node.on.node.as_str(), name)
+            }) && self.selects_a_field(&set.node, name)
         })
-    }
-
-    fn applies(&self, condition: &str, name: &str) -> bool {
-        condition == name || match self.schema.get(condition).map(|ty| &ty.kind) {
-            Some(Kind::Union { members }) => members.iter().any(|member| member == name),
-            Some(Kind::Interface { .. }) => self.schema.get(name).is_some_and(
-                |ty| matches!(&ty.kind, Kind::Object { implements, .. } if implements.iter().any(|of| of == condition)),
-            ),
-            _ => false,
-        }
     }
 }

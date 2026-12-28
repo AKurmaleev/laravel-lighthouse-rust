@@ -4,6 +4,18 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project follows
 [Semantic Versioning](https://semver.org/) (0.x releases may change the API between minor versions).
 
+## [Unreleased]
+
+### Added
+
+- `GraphQL::prepare` validates a request for a single later execution. Resolvers and field middleware can inspect
+  the response key, source locations and active child fields through `ResolveInfo::selection`.
+
+### Fixed
+
+- Repeated fields complete their combined selections once per object. This preserves mutation order, merges
+  fields in nested lists and applies union and interface fragments to the matching objects.
+
 ## [0.18.1] - 2026-12-27
 
 ### Changed

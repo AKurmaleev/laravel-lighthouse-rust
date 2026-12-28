@@ -10,16 +10,17 @@
 //!
 //! [`crate::Lighthouse::lifecycle`] stores a shared `Send + Sync` factory. [`crate::GraphQL::execute`]
 //! creates fresh [`ExecutionHooks`] for each parsed operation, including each parseable HTTP batch member.
-//! [`crate::GraphQL::validate_request`] skips the factory entirely.
+//! [`crate::GraphQL::validate_request`] and [`crate::GraphQL::prepare`] skip the factory entirely.
+//! [`crate::PreparedRequest::execute`] creates it when execution starts, after successful preparation.
 //!
-//! All start callbacks run before complexity checks and engine validation/execution. Then all extension
+//! For direct execution, start callbacks precede complexity checks and engine validation. Then all extension
 //! callbacks run, their contributions merge (later keys win), all result callbacks run, and all end
 //! callbacks observe the manipulated response. Callbacks within each stage follow factory order,
 //! then registration order. `None` contributes nothing; `Some` containing null is an explicit value.
 //!
 //! # Errors and cancellation
 //!
-//! Parse rejection creates no hooks and emits no execution events. Parsed operations returning
+//! Parse rejection creates no hooks and emits no execution events. Directly executed operations returning
 //! validation, complexity or resolver errors still run the response stages and end callbacks.
 //! A start/extension/result callback returning `Err` stops the remaining non-final callbacks;
 //! all end callbacks from every constructed set are still attempted once. Errors append after

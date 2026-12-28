@@ -58,11 +58,7 @@ A reason that starts with `crate:` comes from code outside the engine. A new eng
 | 5.8.5 | `query($v: Int) { required(n: $v) one }` with `{"v": 1}` | request error | accepted |
 | 6.1.2 | `query($v: Int!) { required(n: $v) one }` without `v` | request error | `one` runs, `required` is left out of `data` |
 | 6.1.2 | `query($v: Int!, $s: Boolean!) { one required(n: $v) @skip(if: $s) }` with `{"s": true}` | request error | no error |
-| 6.3.1 | `mutation { touch { a } save touch { slow } }` | `slow` runs before `save` | `slow` runs after `save` |
-| 6.3.2 | `{ pet { ... on Pet { ... on Cat { lives } } } }` | `lives` is 9 | `pet` is null |
-| 6.3.2 | `{ animal { ... on Pet { ... on Dog { barks } } } }` | `barks` is true | `animal` is null |
 | 6.4.1 | `query($v: Int = 3) { required(n: $v) one }` with `{"v": null}` | field error on `required` | the request is rejected |
-| 6.4.3 | `{ boxGrid { a } boxGrid { b } }`, a list of lists | items have `a` and `b` | items have `a` |
 | 6.4.3 | `{ boxesWithNull { a } }`, a `[Box]` with a null item | the item is null | the item is `{"a": null}` |
 | 6.4.3 | `{ petsWithNull { __typename } }`, a `[Pet]` with a null item | the item is null | null with an error |
 | 6.4.3 | `{ matrixWithNull }`, a `[[Int]]` with a null item | the item is null | null with an error |

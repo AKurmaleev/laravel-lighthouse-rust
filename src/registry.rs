@@ -63,14 +63,8 @@ impl Default for Settings {
 /// The field identity is read-only, so middleware cannot redirect resolution to another field:
 ///
 /// ```compile_fail,E0616
-/// fn forge(mut info: laravel_lighthouse::ResolveInfo) {
-///     info.field_name = "other".into();
-/// }
-/// ```
-///
-/// ```compile_fail,E0616
-/// fn forge(mut info: laravel_lighthouse::ResolveInfo) {
-///     info.parent_type = "Other".into();
+/// fn forge(mut info: laravel_lighthouse::ResolveInfo, other: laravel_lighthouse::ResolveInfo) {
+///     info.selection = other.selection().clone();
 /// }
 /// ```
 #[derive(Debug, Clone)]
@@ -81,26 +75,18 @@ pub struct ResolveInfo {
     pub args: Row,
     /// The request context.
     pub context: Context,
-    parent_type: String,
-    field_name: String,
+    selection: crate::SelectionField,
     #[cfg(feature = "laravel")]
     pub(crate) enhancement: Option<Arc<crate::execution::enhancement::Snapshot>>,
 }
 
 impl ResolveInfo {
-    pub(crate) fn new(
-        root: Option<Row>,
-        args: Row,
-        context: Context,
-        parent_type: impl Into<String>,
-        field_name: impl Into<String>,
-    ) -> Self {
+    pub(crate) fn new(root: Option<Row>, args: Row, context: Context, selection: crate::SelectionField) -> Self {
         Self {
             root,
             args,
             context,
-            parent_type: parent_type.into(),
-            field_name: field_name.into(),
+            selection,
             #[cfg(feature = "laravel")]
             enhancement: None,
         }
@@ -109,13 +95,25 @@ impl ResolveInfo {
     /// The parent type name.
     #[must_use]
     pub fn parent_type(&self) -> &str {
-        &self.parent_type
+        self.selection.parent_type()
     }
 
     /// The field name.
     #[must_use]
     pub fn field_name(&self) -> &str {
-        &self.field_name
+        self.selection.name()
+    }
+
+    /// The field selected by the operation, including its collected child fields.
+    #[must_use]
+    pub fn selection(&self) -> &crate::SelectionField {
+        &self.selection
+    }
+
+    /// The key used for this field in the response.
+    #[must_use]
+    pub fn response_key(&self) -> &str {
+        self.selection.response_key()
     }
 }
 
@@ -371,7 +369,7 @@ impl Lighthouse {
         self
     }
 
-    /// [`crate::GraphQL::execute`] calls this factory once per parsed operation, including each valid batch member.
+    /// Register a factory for each executed operation, including each valid batch member.
     ///
     /// The shared factory must not retain request-specific state. Put that state in its fresh callbacks.
     #[must_use]
