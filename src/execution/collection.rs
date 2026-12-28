@@ -15,7 +15,7 @@ use crate::engine::parser::types::{
 };
 use crate::engine::{Context, Name, Pos, Positioned, QueryPathSegment, ServerError, Variables};
 use crate::schema::{Document, Kind};
-use crate::selection::Occurrence;
+use crate::selection::{Occurrence, SelectionLookup};
 use crate::{Location, SelectionField};
 
 /// Different concrete types can require distinct projections even for a small input document.
@@ -112,6 +112,7 @@ pub(super) fn selection(schema: &Document, parent: &str, ctx: &Context<'_>) -> S
 
 pub(super) struct Collected {
     roots: Vec<SelectionField>,
+    root_lookup: SelectionLookup,
 }
 
 impl Collected {
@@ -120,19 +121,13 @@ impl Collected {
             return None;
         }
         let key = info.alias.unwrap_or(info.name);
-        let find = |fields: &[SelectionField]| {
-            fields
-                .iter()
-                .find(|field| field.parent_type() == info.parent_type && field.response_key() == key)
-                .cloned()
-        };
         if info.path_node.parent.is_none() {
-            return find(&self.roots);
+            return self.root_lookup.find(&self.roots, info.parent_type, key);
         }
         CURRENT
             .try_with(|parent| match info.path_node.segment {
                 QueryPathSegment::Index(_) => Some(parent.clone()),
-                QueryPathSegment::Name(_) => find(parent.selection_set()),
+                QueryPathSegment::Name(_) => parent.find_child(info.parent_type, key),
             })
             .ok()
             .flatten()
@@ -405,7 +400,10 @@ impl Collected {
         .ok_or_else(|| Box::new(ServerError::new("Operation not found.", None)))?;
         operation.node.selection_set.node = root;
         document.fragments.extend(generated);
-        Ok(Self { roots })
+        Ok(Self {
+            roots,
+            root_lookup: SelectionLookup::default(),
+        })
     }
 }
 

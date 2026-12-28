@@ -1,6 +1,6 @@
 //! Read-only information about one field selected by a GraphQL operation.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::{Arc, OnceLock};
 
@@ -29,6 +29,45 @@ struct SelectionData {
     locations: Vec<Location>,
     occurrences: Vec<Arc<Occurrence>>,
     children: OnceLock<Vec<SelectionField>>,
+    child_lookup: SelectionLookup,
+}
+
+type FieldsByParent = HashMap<String, HashMap<String, usize>>;
+
+/// Index wide selections once, preserving the original field order for resolvers.
+#[derive(Default)]
+pub(crate) struct SelectionLookup(OnceLock<Box<FieldsByParent>>);
+
+impl SelectionLookup {
+    const INDEX_THRESHOLD: usize = 16;
+
+    pub(crate) fn find(
+        &self,
+        fields: &[SelectionField],
+        parent_type: &str,
+        response_key: &str,
+    ) -> Option<SelectionField> {
+        if fields.len() < Self::INDEX_THRESHOLD {
+            return fields
+                .iter()
+                .find(|field| field.parent_type() == parent_type && field.response_key() == response_key)
+                .cloned();
+        }
+
+        let lookup = self.0.get_or_init(|| {
+            let mut lookup = FieldsByParent::new();
+            for (index, field) in fields.iter().enumerate() {
+                lookup
+                    .entry(field.parent_type().to_owned())
+                    .or_default()
+                    .entry(field.response_key().to_owned())
+                    .or_insert(index);
+            }
+            Box::new(lookup)
+        });
+        let index = lookup.get(parent_type)?.get(response_key)?;
+        fields.get(*index).cloned()
+    }
 }
 
 impl fmt::Debug for SelectionField {
@@ -89,6 +128,7 @@ impl SelectionField {
             locations,
             occurrences,
             children: OnceLock::new(),
+            child_lookup: SelectionLookup::default(),
         }))
     }
 
@@ -129,6 +169,12 @@ impl SelectionField {
             [source] => &source.children,
             _ => self.0.children.get_or_init(|| self.merge_children()),
         }
+    }
+
+    pub(crate) fn find_child(&self, parent_type: &str, response_key: &str) -> Option<Self> {
+        self.0
+            .child_lookup
+            .find(self.selection_set(), parent_type, response_key)
     }
 
     pub(crate) fn occurrences(&self) -> &[Arc<Occurrence>] {

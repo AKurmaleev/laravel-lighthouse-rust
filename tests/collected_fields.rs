@@ -168,6 +168,60 @@ async fn resolver_sees_merged_children_alias_locations_and_concrete_parent_types
 }
 
 #[tokio::test]
+async fn wide_selections_keep_aliases_separate_at_the_root_and_on_each_concrete_type() {
+    let aliases = |field: &str| {
+        (0..32)
+            .map(|index| format!("s{index}: {field}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let query = format!(
+        "{{ {} pets {{ ... on Cat {{ {} }} ... on Dog {{ {} }} }} }}",
+        aliases("label"),
+        aliases("meow"),
+        aliases("bark")
+    );
+    let graphql = GraphQL::build(
+        Lighthouse::new()
+            .schema_sdl(
+                r#"
+                type Query { label: String @field(resolver: "Field") pets: [Pet!]! @field(resolver: "Pets") }
+                union Pet = Cat | Dog
+                type Cat { meow: String @field(resolver: "Field") }
+                type Dog { bark: String @field(resolver: "Field") }
+                "#,
+            )
+            .resolver("Pets", |info| async move {
+                assert_eq!(info.selection().selection_set().len(), 64);
+                Ok(json!([{ "__typename": "Cat" }, { "__typename": "Dog" }]))
+            })
+            .resolver("Field", |info| async move {
+                Ok(json!(format!(
+                    "{}:{}:{}",
+                    info.parent_type(),
+                    info.field_name(),
+                    info.response_key()
+                )))
+            }),
+    )
+    .unwrap();
+
+    let response = graphql.execute(query, Context::new(Arc::new(NoData))).await;
+    assert!(response.errors.is_empty(), "{:?}", response.errors);
+    let data = response.data;
+    for (object, parent, field) in [
+        (&data, "Query", "label"),
+        (&data["pets"][0], "Cat", "meow"),
+        (&data["pets"][1], "Dog", "bark"),
+    ] {
+        for index in 0..32 {
+            let key = format!("s{index}");
+            assert_eq!(object[&key], format!("{parent}:{field}:{key}"));
+        }
+    }
+}
+
+#[tokio::test]
 async fn middleware_cannot_replace_the_planned_selection_by_forwarding_other_info() {
     let first = Arc::new(Mutex::new(None::<laravel_lighthouse::ResolveInfo>));
     let middleware_first = Arc::clone(&first);
