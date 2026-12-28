@@ -697,22 +697,22 @@ impl GraphQL {
                 )]);
             }
         }
-        let positions = variable_positions::validate(self.schema.registry(), document);
+        let invalid = variable_positions::invalid_usages(self.schema.registry(), document);
         let mut preparation = Preparation::default();
         for (key, definition) in document.operations.iter() {
             if !collection::needed(&self.shared.document, &definition.node, &document.fragments) {
                 continue;
             }
             let selected = name.is_none() || name.as_deref() == key.map(|key| key.as_str());
-            if selected && positions.is_ok() {
+            if selected && invalid.is_empty() {
                 preparation.collect = true;
             } else {
                 preparation.check_only.push((definition.pos, key.cloned()));
             }
         }
-        if let Err(errors) = positions {
+        if !invalid.is_empty() {
             // Still run the engine's document rules, without substituting values into invalid positions.
-            preparation.errors = errors;
+            preparation.errors = variable_positions::locate(invalid, &request.query);
             return Ok(preparation);
         }
         let missing = analysis::prepare_variables(operation, &mut variables, self.tracks_missing_variables)

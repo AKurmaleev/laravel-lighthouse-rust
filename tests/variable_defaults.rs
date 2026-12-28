@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use futures_util::future::BoxFuture;
 use laravel_lighthouse::query::{Aggregate, QuerySpec};
 use laravel_lighthouse::{
-    Context, DataSource, GraphQL, Lighthouse, Mutation, MutationOutput, Request, Result, Row, Variables,
+    Context, DataSource, GraphQL, Lighthouse, Location, Mutation, MutationOutput, Request, Result, Row, Variables,
 };
 use serde_json::{Value, json};
 
@@ -228,6 +228,37 @@ async fn variables_inside_a_scalar_list_literal_keep_the_scalar_type() {
         errors[0].message,
         r#"Variable "$v" of type "Int" used in position expecting type "JSON"."#
     );
+}
+
+#[tokio::test]
+async fn nested_variable_errors_point_at_each_invalid_use_in_the_original_query() {
+    let graphql = GraphQL::build(Lighthouse::new().schema_sdl(
+        "scalar JSON
+         input Inner { ok: Int n: Int! }
+         input Outer { text: [String] raw: JSON inner: Inner values: [[Int!]!] }
+         type Query { inspect(input: Outer): Int }",
+    ))
+    .unwrap();
+    let query = r#"query($v: Int) {
+  inspect(input: {
+    text: ["escaped \" $v", """block \""" $v
+    $v"""] # $v
+    raw: {a: $v}
+    inner: {ok: $v, n: $v}
+    values: [[$v, $v]]
+  })
+}"#;
+    let errors = graphql.validate_request(query).await.unwrap_err();
+
+    assert_eq!(errors.len(), 3, "{errors:?}");
+    let declaration = Location { line: 1, column: 7 };
+    for (error, (line, column)) in errors.iter().zip([(6, 24), (7, 15), (7, 19)]) {
+        assert_eq!(
+            error.message,
+            r#"Variable "$v" of type "Int" used in position expecting type "Int!"."#
+        );
+        assert_eq!(error.locations, [declaration, Location { line, column }]);
+    }
 }
 
 /// A Boolean default is now part of the request, so the engine checks the whole argument that uses it.

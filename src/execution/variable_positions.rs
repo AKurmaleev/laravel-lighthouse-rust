@@ -11,8 +11,37 @@ use crate::engine::parser::types::{
 use crate::engine::registry::{MetaInputValue, MetaType, MetaTypeName, Registry};
 use crate::engine::{Name, Pos, Positioned, QueryValue, ServerError, Value};
 
+/// The parser keeps positions only on argument roots. For a nested value, remember which
+/// variable token within the argument caused the error.
+pub(super) struct InvalidUsage {
+    error: ServerError,
+    argument: Pos,
+    occurrence: Option<usize>,
+}
+
+pub(super) fn locate(invalid: Vec<InvalidUsage>, query: &str) -> Vec<ServerError> {
+    let mut tokens = None;
+    let mut errors = Vec::with_capacity(invalid.len());
+    for mut usage in invalid {
+        let mut pos = usage.argument;
+        if let Some(occurrence) = usage.occurrence {
+            // Scan the source once, and only if a nested variable failed validation.
+            let tokens = tokens.get_or_insert_with(|| variable_tokens(query));
+            let first = tokens.partition_point(|token| *token < pos);
+            if let Some(token) = tokens.get(first + occurrence) {
+                pos = *token;
+            }
+        }
+        usage.error.locations.push(pos);
+        errors.push(usage.error);
+    }
+    // Operations are stored in a hash map. Report errors in source order.
+    errors.sort_by(|left, right| left.locations.cmp(&right.locations));
+    errors
+}
+
 /// The executable schema also describes the arguments of built-in directives and introspection fields.
-pub(super) fn validate(schema: &Registry, document: &ExecutableDocument) -> Result<(), Vec<ServerError>> {
+pub(super) fn invalid_usages(schema: &Registry, document: &ExecutableDocument) -> Vec<InvalidUsage> {
     let mut errors = Vec::new();
     for (_, operation) in document.operations.iter() {
         let definitions = &operation.node.variable_definitions;
@@ -26,19 +55,13 @@ pub(super) fn validate(schema: &Registry, document: &ExecutableDocument) -> Resu
         };
         checker.operation(&operation.node, &document.fragments);
     }
-    if errors.is_empty() {
-        Ok(())
-    } else {
-        // Operations are stored in a hash map. Report errors in source order.
-        errors.sort_by(|left, right| left.locations.cmp(&right.locations));
-        Err(errors)
-    }
+    errors
 }
 
 struct Checker<'a, 'e> {
     schema: &'a Registry,
     variables: HashMap<&'a Name, &'a Positioned<VariableDefinition>>,
-    errors: &'e mut Vec<ServerError>,
+    errors: &'e mut Vec<InvalidUsage>,
 }
 
 impl<'a> Checker<'a, '_> {
@@ -111,28 +134,39 @@ impl<'a> Checker<'a, '_> {
     }
 
     fn value(&mut self, value: &Positioned<QueryValue>, input: &MetaInputValue) {
-        // Only argument roots have positions in the parser. Keep that anchor for nested literals.
+        // Count all variable tokens in source order, even in untyped parts of a custom scalar.
+        let mut occurrence = 0;
         let mut pending = Vec::new();
-        let mut next = Some((&value.node, input.ty.as_str(), input.default_value.is_some()));
+        let mut next = Some((&value.node, Some(input.ty.as_str()), input.default_value.is_some()));
         while let Some((literal, ty, has_default)) = next {
             match literal {
-                QueryValue::Variable(name) => self.usage(name, ty, has_default, value.pos),
+                QueryValue::Variable(name) => {
+                    if let Some(ty) = ty {
+                        let nested = (!matches!(value.node, QueryValue::Variable(_))).then_some(occurrence);
+                        self.usage(name, ty, has_default, value.pos, nested);
+                    }
+                    occurrence += 1;
+                }
                 QueryValue::List(items) => {
                     // A custom scalar can itself accept a list literal. Its elements keep the scalar type.
-                    let item = match MetaTypeName::create(ty).unwrap_non_null() {
+                    let item = ty.map(|ty| match MetaTypeName::create(ty).unwrap_non_null() {
                         MetaTypeName::List(item) => item,
                         _ => MetaTypeName::concrete_typename(ty),
-                    };
+                    });
                     pending.extend(items.iter().rev().map(|value| (value, item, false)));
                 }
                 QueryValue::Object(fields) => {
-                    let parent = MetaTypeName::concrete_typename(ty);
-                    if let Some(MetaType::InputObject { input_fields, .. }) = self.schema.types.get(parent) {
-                        for (name, value) in fields.iter().rev() {
-                            if let Some(field) = input_fields.get(name.as_str()) {
-                                pending.push((value, field.ty.as_str(), field.default_value.is_some()));
-                            }
-                        }
+                    let parent = ty.and_then(|ty| self.schema.types.get(MetaTypeName::concrete_typename(ty)));
+                    for (name, value) in fields.iter().rev() {
+                        let field = match parent {
+                            Some(MetaType::InputObject { input_fields, .. }) => input_fields.get(name.as_str()),
+                            _ => None,
+                        };
+                        pending.push((
+                            value,
+                            field.map(|f| f.ty.as_str()),
+                            field.is_some_and(|f| f.default_value.is_some()),
+                        ));
                     }
                 }
                 _ => {}
@@ -141,21 +175,70 @@ impl<'a> Checker<'a, '_> {
         }
     }
 
-    fn usage(&mut self, name: &Name, ty: &str, location_default: bool, pos: Pos) {
+    fn usage(&mut self, name: &Name, ty: &str, location_default: bool, argument: Pos, occurrence: Option<usize>) {
         let Some(def) = self.variables.get(name) else {
             return; // Undefined variables have their own validation rule.
         };
         let declared = &def.node.var_type.node;
         let variable_default = !matches!(def.node.default_value(), None | Some(Value::Null));
         if !compatible(declared, ty, variable_default || location_default) {
-            let mut error = ServerError::new(
+            let error = ServerError::new(
                 format!(r#"Variable "${name}" of type "{declared}" used in position expecting type "{ty}"."#),
                 Some(def.pos),
             );
-            error.locations.push(pos);
-            self.errors.push(error);
+            self.errors.push(InvalidUsage {
+                error,
+                argument,
+                occurrence,
+            });
         }
     }
+}
+
+/// Find the dollar signs in an already parsed document, ignoring comments and string contents.
+fn variable_tokens(query: &str) -> Vec<Pos> {
+    #[derive(Clone, Copy)]
+    enum Mode {
+        Code,
+        Comment,
+        Quoted,
+        Block,
+    }
+    use Mode::*;
+
+    let mut tokens = Vec::new();
+    let mut mode = Code;
+    let mut pos = Pos::from((1, 1));
+    let mut chars = query.chars();
+    while let Some(ch) = chars.next() {
+        match (mode, ch) {
+            (Code, '$') => tokens.push(pos),
+            (Code, '#') => mode = Comment,
+            (Comment, '\r' | '\n') => mode = Code,
+            (Code | Block, '"') if chars.as_str().starts_with("\"\"") => {
+                mode = if matches!(mode, Code) { Block } else { Code };
+                chars.nth(1);
+                pos.column += 2;
+            }
+            (Code, '"') => mode = Quoted,
+            (Quoted, '"') => mode = Code,
+            (Quoted, '\\') => {
+                chars.next();
+                pos.column += 1;
+            }
+            (Block, '\\') if chars.as_str().starts_with("\"\"\"") => {
+                chars.nth(2);
+                pos.column += 3;
+            }
+            _ => {}
+        }
+        match ch {
+            '\n' => pos = Pos::from((pos.line + 1, 1)),
+            '\r' => pos.column = 1,
+            _ => pos.column += 1,
+        }
+    }
+    tokens
 }
 
 /// A default can relax only the outer non-null requirement, never that of a list's elements.
