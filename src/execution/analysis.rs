@@ -29,75 +29,40 @@ pub(super) fn operation<'a>(document: &'a ExecutableDocument, name: Option<&str>
     }
 }
 
-/// Add the selected operation's Boolean variable defaults for variables the request leaves out.
-///
-/// The engine reads only the request's variables for `@skip` and `@include`. Other defaults stay out, because a
-/// variable in the request also turns on the engine's validation of every argument that uses it.
-pub(super) fn apply_boolean_defaults(request: &mut crate::engine::Request) {
-    let name = request.operation_name.clone();
-    // The engine reports parse failures and unknown operations.
-    let Ok(document) = request.parsed_query() else {
-        return;
-    };
-    let Some(op) = operation(document, name.as_deref()) else {
-        return;
-    };
-    let defaults: Vec<_> = op
-        .variable_definitions
-        .iter()
-        .filter_map(|def| match def.node.default_value.as_ref()?.node {
-            Value::Boolean(flag) => Some((def.node.name.node.clone(), Value::Boolean(flag))),
-            _ => None,
-        })
-        .collect();
-    for (name, value) in defaults {
-        request.variables.entry(name).or_insert(value);
-    }
-}
-
 /// Variables with neither an explicit value nor a default in the selected operation.
 pub(super) struct MissingVariables(pub(super) HashSet<Name>);
 
-pub(super) fn missing_variables(
-    request: &mut crate::engine::Request,
-    track_missing: bool,
-) -> Result<Option<MissingVariables>, ServerError> {
-    let name = request.operation_name.take();
-    let variables = std::mem::take(&mut request.variables);
-    let result = match request
-        .parsed_query()
-        .ok()
-        .and_then(|document| operation(document, name.as_deref()))
-    {
-        Some(op) => missing_variables_for_operation(op, &variables, track_missing),
-        None => Ok(None),
-    };
-    request.operation_name = name;
-    request.variables = variables;
-    result
-}
-
-fn missing_variables_for_operation(
+/// Reject missing required variables and remember nullable omissions for input handling.
+pub(super) fn prepare_variables(
     operation: &OperationDefinition,
-    variables: &Variables,
+    variables: &mut Variables,
     track_missing: bool,
 ) -> Result<Option<MissingVariables>, ServerError> {
     let mut missing = track_missing.then(HashSet::new);
     for def in &operation.variable_definitions {
-        if variables.contains_key(&def.node.name.node) || def.node.default_value.is_some() {
+        let name = &def.node.name.node;
+        if variables.contains_key(name) {
+            continue;
+        }
+        if let Some(default) = &def.node.default_value {
+            // The engine reads @skip and @include from variables. Supplying other defaults here would
+            // also trigger runtime validation of every argument that uses them.
+            if let Value::Boolean(flag) = default.node {
+                variables.insert(name.clone(), Value::Boolean(flag));
+            }
             continue;
         }
         if !def.node.var_type.node.nullable {
             return Err(ServerError::new(
                 format!(
-                    "Variable \"${}\" of required type \"{}\" was not provided.",
-                    def.node.name.node, def.node.var_type.node
+                    "Variable \"${name}\" of required type \"{}\" was not provided.",
+                    def.node.var_type.node
                 ),
                 Some(def.pos),
             ));
         }
         if let Some(missing) = &mut missing {
-            missing.insert(def.node.name.node.clone());
+            missing.insert(name.clone());
         }
     }
 
@@ -236,16 +201,12 @@ fn arguments(field: &crate::engine::parser::types::Field, variables: &Variables)
 
 /// The complexity of a request, counting each field as 1 plus its children, paginated fields as their children
 /// times the page size, and `@complexity` fields through their registered function.
-pub(crate) fn complexity(
+pub(super) fn complexity(
     shared: &Shared,
-    document: &ExecutableDocument,
-    operation_name: Option<&str>,
+    operation: &OperationDefinition,
+    fragments: &Fragments,
     variables: &Variables,
 ) -> usize {
-    let Some(operation) = operation(document, operation_name) else {
-        return 0;
-    };
-
     let mut effective = variables.clone();
     for variable in &operation.variable_definitions {
         if !effective.contains_key(&variable.node.name.node)
@@ -258,7 +219,7 @@ pub(crate) fn complexity(
         shared,
         &operation.selection_set.node,
         root_type(operation.ty),
-        &document.fragments,
+        fragments,
         &effective,
         0,
     )

@@ -10,8 +10,8 @@ use super::analysis::{self, Fragments};
 use super::merging::{self, CheckedFields};
 use crate::engine::extensions::ResolveInfo;
 use crate::engine::parser::types::{
-    DocumentOperations, ExecutableDocument, Field, FragmentDefinition, FragmentSpread, Selection, SelectionSet,
-    TypeCondition,
+    DocumentOperations, ExecutableDocument, Field, FragmentDefinition, FragmentSpread, OperationDefinition, Selection,
+    SelectionSet, TypeCondition,
 };
 use crate::engine::{Context, Name, Pos, Positioned, QueryPathSegment, ServerError, Variables};
 use crate::schema::{Document, Kind};
@@ -24,10 +24,7 @@ const MAX_COLLECTION_WORK: usize = 1_000_000;
 type Checked<T> = Result<T, Box<ServerError>>;
 
 /// Ordinary selections are already grouped. Let the engine run them directly, in a single pass.
-pub(super) fn needed(schema: &Document, document: &ExecutableDocument, name: Option<&str>) -> bool {
-    let Some(operation) = analysis::operation(document, name) else {
-        return false;
-    };
+pub(super) fn needed(schema: &Document, operation: &OperationDefinition, fragments: &Fragments) -> bool {
     // A fragment shares its enclosing object's response keys, even when it is skipped.
     // Before validation, follow each named fragment at most once to bound cycles and repeated spreads.
     let root = &operation.selection_set;
@@ -66,7 +63,7 @@ pub(super) fn needed(schema: &Document, document: &ExecutableDocument, name: Opt
                 }
                 Selection::FragmentSpread(spread) => {
                     let name = &spread.node.fragment_name.node;
-                    let Some(fragment) = document.fragments.get(name) else {
+                    let Some(fragment) = fragments.get(name) else {
                         return true;
                     };
                     if !opened.insert(name) || fragment.node.type_condition.node.on.node != parent {
@@ -442,7 +439,11 @@ mod tests {
         .unwrap();
         let needs_collection = |text| {
             let document = crate::engine::parser::parse_query(text).unwrap();
-            needed(&schema, &document, None)
+            needed(
+                &schema,
+                analysis::operation(&document, None).unwrap(),
+                &document.fragments,
+            )
         };
         assert!(!needs_collection(
             "{ box { a ...B } } fragment B on Box { ... on Box { b } }"

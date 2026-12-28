@@ -671,13 +671,16 @@ impl GraphQL {
 
     /// Check the original document before any fields are combined or skipped.
     fn preflight(&self, request: &mut crate::engine::Request) -> Result<bool, crate::engine::ServerError> {
-        request.parsed_query()?;
-        analysis::apply_boolean_defaults(request);
         let name = request.operation_name.clone();
-        let variables = std::mem::take(&mut request.variables);
+        let mut variables = std::mem::take(&mut request.variables);
         let document = request.parsed_query()?;
+        let Some(operation) = analysis::operation(document, name.as_deref()) else {
+            // Let the engine report unknown or ambiguous operation names.
+            request.variables = variables;
+            return Ok(false);
+        };
         if let Some(max) = self.shared.lighthouse.settings.max_query_complexity {
-            let complexity = analysis::complexity(&self.shared, document, name.as_deref(), &variables);
+            let complexity = analysis::complexity(&self.shared, operation, &document.fragments, &variables);
             if complexity > max {
                 return Err(crate::engine::ServerError::new(
                     format!("Max query complexity should be {max} but got {complexity}."),
@@ -685,9 +688,10 @@ impl GraphQL {
                 ));
             }
         }
-        let collect = collection::needed(&self.shared.document, document, name.as_deref());
+        let missing = analysis::prepare_variables(operation, &mut variables, self.tracks_missing_variables)?;
+        let collect = collection::needed(&self.shared.document, operation, &document.fragments);
         request.variables = variables;
-        if let Some(missing) = analysis::missing_variables(request, self.tracks_missing_variables)? {
+        if let Some(missing) = missing {
             request.data.insert(missing);
         }
         Ok(collect)
