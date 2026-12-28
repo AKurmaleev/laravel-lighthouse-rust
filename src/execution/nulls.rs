@@ -89,7 +89,7 @@ enum LeafSerializer<'a> {
 }
 
 impl LeafSerializer<'_> {
-    fn serialize(self, domain: Value, non_null: bool) -> crate::Result<Value> {
+    fn serialize(&self, domain: Value, non_null: bool) -> crate::Result<Value> {
         match self {
             Self::Codec(codec) => serialize(codec, domain, non_null),
             Self::Int => serialize_int(domain),
@@ -211,14 +211,14 @@ impl Extension for NullPropagation {
         {
             *value = Value::Object(Default::default());
         }
-        let mut serialization_failed = false;
+        let mut codec_failed = false;
         if let Some((serializer, position)) = codec
             && let Ok(Some(domain)) = &mut outcome
         {
             match serializer.serialize(std::mem::take(domain), non_null) {
                 Ok(serialized) => *domain = serialized,
                 Err(error) => {
-                    serialization_failed = true;
+                    codec_failed = matches!(serializer, LeafSerializer::Codec(_));
                     let error = super::graphql_error(&self.shared, error, Some(*node));
                     outcome = Err(error.into_server_error(position));
                 }
@@ -237,8 +237,8 @@ impl Extension for NullPropagation {
                     error.path = error_path(node);
                 }
                 // The engine stops a list at the first item error and hands that error to the list.
-                // A failed serialization is recorded here instead, so the other items still complete.
-                if non_null && matches!(node.segment, QueryPathSegment::Index(_)) && !serialization_failed {
+                // Record custom codec failures here instead so the remaining items still complete.
+                if non_null && matches!(node.segment, QueryPathSegment::Index(_)) && !codec_failed {
                     return Err(error);
                 }
                 let mut state = self.state();

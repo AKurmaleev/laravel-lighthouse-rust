@@ -88,6 +88,8 @@ type Query {
     requiredFraction: Int! @field(resolver: "Fixed")
     badInts: [Int] @field(resolver: "Fixed")
     badStrictInts: [Int!] @field(resolver: "Fixed")
+    badIntRows: [[Int!]] @field(resolver: "Fixed")
+    badRequiredIntRows: [[Int!]!] @field(resolver: "Fixed")
     intAsFloat: Float @field(resolver: "Fixed")
     notANumber: Float @field(resolver: "Fixed")
     objectAsString: String @field(resolver: "Fixed")
@@ -181,7 +183,10 @@ fn fixed(info: &ResolveInfo) -> Value {
         "unsignedTooLarge" => json!(u64::MAX),
         "tooSmall" => json!(i64::from(i32::MIN) - 1),
         "requiredFraction" => json!(1.5),
-        "badInts" | "badStrictInts" => json!([1, 1.5, 3]),
+        "badInts" | "badStrictInts" => json!([1, 1.5, 2.5, 4]),
+        "badIntRows" | "badRequiredIntRows" => {
+            json!([[1, 1.5, 2.5, 4], [5, 6, 7.5], [9, 10]])
+        }
         "intAsFloat" => json!(3),
         // JSON has no literal for it, so a resolver can only hand it over as text.
         "notANumber" => json!("NaN"),

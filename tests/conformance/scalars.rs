@@ -47,18 +47,41 @@ async fn results_that_do_not_fit_are_field_errors() {
         failing("unsigned int beyond 32 bits", "unsignedTooLarge", ""),
         failing("int below 32-bit range", "tooSmall", ""),
         case(
-            "fraction under a response alias",
+            "fractions in nullable list items",
             "{ result: badInts one }",
             Value::Null,
             None,
-            json!({ "data": { "result": [1, null, 3], "one": 1 }, "errors": [{ "path": ["result", 1] }] }),
+            json!({
+                "data": { "result": [1, null, null, 4], "one": 1 },
+                "errors": [{ "path": ["result", 1] }, { "path": ["result", 2] }]
+            }),
         ),
         case(
-            "fraction in a non-null list item",
-            "{ badStrictInts one }",
+            "fractions in non-null list items",
+            "{ result: badStrictInts one }",
             Value::Null,
             None,
-            json!({ "data": { "badStrictInts": null, "one": 1 }, "errors": [{ "path": ["badStrictInts", 1] }] }),
+            json!({ "data": { "result": null, "one": 1 }, "errors": [{ "path": ["result", 1] }] }),
+        ),
+        case(
+            "fractions in nullable nested lists",
+            "{ result: badIntRows one }",
+            Value::Null,
+            None,
+            json!({
+                "data": { "result": [null, null, [9, 10]], "one": 1 },
+                "errors": [{ "path": ["result", 0, 1] }, { "path": ["result", 1, 2] }]
+            }),
+        ),
+        case(
+            "fractions in non-null nested lists",
+            "{ result: badRequiredIntRows one }",
+            Value::Null,
+            None,
+            json!({
+                "data": { "result": null, "one": 1 },
+                "errors": [{ "path": ["result", 0, 1] }]
+            }),
         ),
         case(
             "fraction in a non-null int field",
