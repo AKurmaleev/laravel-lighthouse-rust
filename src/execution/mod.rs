@@ -39,7 +39,7 @@ use self::value::{Enums, date_scalar, to_field_value, to_json, valid_date_input}
 use crate::datasource::{Context, Row};
 use crate::error::{Error, SchemaError};
 use crate::registry::{Lighthouse, SchemaSource};
-use crate::request::{Request, Response};
+use crate::request::{Request, Response, ResponseError};
 use crate::schema::{Document, HasDirectives, InputValueDef, Kind, TypeDef, directives, load_schema_file, manipulate};
 
 /// An executable GraphQL schema built from SDL and a [`Lighthouse`] configuration; the counterpart of
@@ -50,6 +50,9 @@ pub struct GraphQL {
     shared: Arc<Shared>,
     tracks_missing_variables: bool,
 }
+
+/// Stop after the engine and Lighthouse have checked this request.
+struct ValidateOnly;
 
 impl std::fmt::Debug for GraphQL {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -590,13 +593,28 @@ impl GraphQL {
         })
     }
 
+    /// Check a request without running execution hooks or resolving fields.
+    ///
+    /// This uses the request checks from [`Self::execute`], including field conflicts and configured depth and
+    /// complexity limits. Custom scalar validators and complexity functions can run during these checks.
+    /// Field-level checks such as authorization and `@rules` run only during execution.
+    pub async fn validate_request(&self, request: impl Into<Request>) -> Result<(), Vec<ResponseError>> {
+        let operation = crate::engine::request(request.into());
+        let response = self.execute_operation(operation, None).await;
+        if response.errors.is_empty() {
+            Ok(())
+        } else {
+            Err(response.errors.into_iter().map(crate::engine::response_error).collect())
+        }
+    }
+
     /// Run a request with a per-request [`Context`].
     pub async fn execute(&self, request: impl Into<Request>, context: Context) -> Response {
         let request = request.into();
         let lifecycle = &self.shared.lighthouse.lifecycle;
         if lifecycle.is_empty() {
             let operation = crate::engine::request(request);
-            return crate::engine::response(self.execute_operation(operation, context).await);
+            return crate::engine::response(self.execute_operation(operation, Some(context)).await);
         }
 
         let mut operation = crate::engine::request(request.clone());
@@ -612,7 +630,7 @@ impl GraphQL {
             })
             .await;
         let response = if started.is_ok() {
-            crate::engine::response(self.execute_operation(operation, context.clone()).await)
+            crate::engine::response(self.execute_operation(operation, Some(context.clone())).await)
         } else {
             Response::default()
         };
@@ -624,7 +642,7 @@ impl GraphQL {
     async fn execute_operation(
         &self,
         mut request: crate::engine::Request,
-        context: Context,
+        context: Option<Context>,
     ) -> crate::engine::Response {
         analysis::apply_boolean_defaults(&mut request);
 
@@ -648,8 +666,11 @@ impl GraphQL {
 
         // A core caller may poll the request without a Tokio runtime. In that case even asking
         // a source to decline a batch would spawn a task before it can return Ok(None).
-        if (context.can_spawn)() && (context.spawner.is_some() || tokio::runtime::Handle::try_current().is_ok()) {
-            request = request.data(loader_for(&context));
+        if let Some(context) = &context
+            && (context.can_spawn)()
+            && (context.spawner.is_some() || tokio::runtime::Handle::try_current().is_ok())
+        {
+            request = request.data(loader_for(context));
         }
         if self.tracks_missing_variables
             && let Some(missing) = analysis::missing_variables(&mut request)
@@ -660,9 +681,11 @@ impl GraphQL {
             // `NullPropagation` checks the document with `merging` once the engine has validated it.
             request = request.data(Resolutions::default()).data(document);
         }
-        self.schema
-            .execute(request.data(context).data(EmptyObjects::default()))
-            .await
+        let request = match context {
+            Some(context) => request.data(context).data(EmptyObjects::default()),
+            None => request.data(ValidateOnly),
+        };
+        self.schema.execute(request).await
     }
 
     /// The `Cache-Control` header value for a request, from the `@cacheControl` directives of the fields it selects:

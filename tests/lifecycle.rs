@@ -127,6 +127,73 @@ async fn extension_null_is_not_an_absent_contribution() {
     );
 }
 
+#[tokio::test]
+async fn validate_request_skips_execution_hooks_and_mutation_resolvers() {
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let (hooks, writes) = (Arc::clone(&calls), Arc::clone(&calls));
+    let graphql = GraphQL::build(
+        Lighthouse::new()
+            .schema_sdl(r#"type Query { ping: Int } type Mutation { save(n: Int!): Int @field(resolver: "Save") }"#)
+            .resolver("Save", move |info| {
+                writes.lock().unwrap().push("save");
+                async move { Ok(info.args["n"].clone()) }
+            })
+            .lifecycle(move || {
+                hooks.lock().unwrap().push("hooks");
+                ExecutionHooks::new()
+            }),
+    )
+    .unwrap();
+    let request = Request::new("query Other { ping } mutation Save($n: Int!) { save(n: $n) }")
+        .operation_name("Save")
+        .variables(Variables::from_json(json!({"n": 3})));
+
+    graphql.validate_request(request.clone()).await.unwrap();
+    let errors = graphql
+        .validate_request("mutation { save(n: 1)\n  missing }")
+        .await
+        .unwrap_err();
+    assert_eq!(
+        errors[0].locations,
+        [laravel_lighthouse::Location { line: 2, column: 3 }]
+    );
+    assert!(calls.lock().unwrap().is_empty());
+
+    assert_eq!(
+        graphql.execute_json(request, context()).await,
+        json!({"data": {"save": 3}})
+    );
+    assert_eq!(*calls.lock().unwrap(), ["hooks", "save"]);
+}
+
+#[tokio::test]
+async fn validate_request_returns_the_same_request_errors_as_execute() {
+    let mut lighthouse = Lighthouse::new()
+        .schema_sdl("type Query { ping(n: Int): Int private: Int @guard obj: Obj } type Obj { id: ID }");
+    lighthouse.settings_mut().max_query_complexity = Some(2);
+    lighthouse.settings_mut().max_query_depth = Some(1);
+    let graphql = GraphQL::build(lighthouse).unwrap();
+
+    graphql.validate_request("{ private }").await.unwrap();
+    assert_eq!(
+        graphql.execute("{ private }", context()).await.errors[0].message,
+        "Unauthenticated."
+    );
+
+    for request in [
+        Request::new("{ ping("),
+        Request::new("query A { ping } query B { ping }").operation_name("Missing"),
+        Request::new("query Q($n: Int) { ping(n: $n) }").variables(Variables::from_json(json!({"n": true}))),
+        Request::new("{ obj { id } }"),
+        Request::new("{ a: ping b: ping c: ping }"),
+        Request::new("{ ping(n: 1) ...F } fragment F on Query { ping(n: 2) }"),
+    ] {
+        let expected = graphql.execute(request.clone(), context()).await.errors;
+        assert!(!expected.is_empty(), "{}", request.query);
+        assert_eq!(graphql.validate_request(request).await, Err(expected));
+    }
+}
+
 // Additional Rust control: engine validation rejection still reaches ordinary finalization.
 #[tokio::test]
 async fn validation_rejection_finalizes_without_resolver_effects() {

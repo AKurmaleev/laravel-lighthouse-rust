@@ -8,9 +8,11 @@
 //! recorded outside the callback's mutable AST; source-authored and hook-forged markers are rejected.
 //! Surviving placeholders remain repairable. No callback runs against frozen plans.
 //!
-//! [`crate::Lighthouse::lifecycle`] stores a `Send + Sync` factory, not request state. Each parsed
-//! operation creates fresh [`ExecutionHooks`], including each parseable HTTP batch member. All start
-//! callbacks run before complexity checks and engine validation/execution. Then all extension
+//! [`crate::Lighthouse::lifecycle`] stores a shared `Send + Sync` factory. [`crate::GraphQL::execute`]
+//! creates fresh [`ExecutionHooks`] for each parsed operation, including each parseable HTTP batch member.
+//! [`crate::GraphQL::validate_request`] skips the factory entirely.
+//!
+//! All start callbacks run before complexity checks and engine validation/execution. Then all extension
 //! callbacks run, their contributions merge (later keys win), all result callbacks run, and all end
 //! callbacks observe the manipulated response. Callbacks within each stage follow factory order,
 //! then registration order. `None` contributes nothing; `Some` containing null is an explicit value.

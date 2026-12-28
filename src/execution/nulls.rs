@@ -126,6 +126,10 @@ impl Extension for NullPropagation {
             return Response::from_errors(vec![*conflict]);
         }
 
+        if ctx.data_opt::<super::ValidateOnly>().is_some() {
+            return Response::default();
+        }
+
         let mut response = next.run(ctx, operation_name).await;
         // Without an error, the engine only leaves `data` out when no root field is selected.
         if response.data == Value::Null && response.errors.is_empty() {

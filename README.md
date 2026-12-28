@@ -68,9 +68,14 @@ Private resolver markers cannot be authored in SDL or forged by hooks: final val
 definition recorded by actual builtin generation outside the mutable AST. Without hooks, existing source
 checks and diagnostics are unchanged.
 
-`Lighthouse::lifecycle` registers a shared `Send + Sync` factory; every parsed operation, including each valid
-HTTP batch member, gets fresh `lifecycle::ExecutionHooks`. Keep user/request state in these operation-owned
-callbacks, not the factory. Callbacks require `Send`, not `Sync`; their boxed futures may borrow event payloads.
+`GraphQL::validate_request` accepts the same request as `GraphQL::execute` and needs no `Context`.
+`graphql.validate_request(request).await` returns `Ok(())` or the GraphQL errors as a `Vec<ResponseError>`.
+It checks field conflicts and configured depth and complexity limits. Execution hooks, authorization,
+`@rules` and resolvers run only when you execute the request.
+
+`Lighthouse::lifecycle` registers a shared `Send + Sync` factory. `GraphQL::execute` creates fresh
+`lifecycle::ExecutionHooks` for each parsed operation, including each valid HTTP batch member. Keep request
+state in the callbacks. They require `Send` but can be non-`Sync`, and their boxed futures may borrow event payloads.
 
 The four operation-hook registration methods intentionally take `Box::pin(async move { ... })`.
 On the supported stable toolchains, `AsyncFnMut + Send` does not guarantee a `Send` returned future;

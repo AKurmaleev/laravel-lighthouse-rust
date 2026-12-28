@@ -371,7 +371,7 @@ impl Lighthouse {
         self
     }
 
-    /// Register a factory invoked once per parsed operation, including each valid batch member.
+    /// [`crate::GraphQL::execute`] calls this factory once per parsed operation, including each valid batch member.
     ///
     /// The shared factory must not retain request-specific state. Put that state in its fresh callbacks.
     #[must_use]
