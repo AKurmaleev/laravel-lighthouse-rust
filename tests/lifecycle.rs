@@ -182,6 +182,7 @@ async fn validate_request_returns_the_same_request_errors_as_execute() {
 
     for request in [
         Request::new("{ ping("),
+        Request::new("{ missing other }"),
         Request::new("query A { ping } query B { ping }").operation_name("Missing"),
         Request::new("query Q($n: Int) { ping(n: $n) }").variables(Variables::from_json(json!({"n": true}))),
         Request::new("{ obj { id } }"),

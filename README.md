@@ -68,11 +68,6 @@ Private resolver markers cannot be authored in SDL or forged by hooks: final val
 definition recorded by actual builtin generation outside the mutable AST. Without hooks, existing source
 checks and diagnostics are unchanged.
 
-`GraphQL::validate_request` accepts the same request as `GraphQL::execute` and needs no `Context`.
-`graphql.validate_request(request).await` returns `Ok(())` or the GraphQL errors as a `Vec<ResponseError>`.
-It checks field conflicts and configured depth and complexity limits. Execution hooks, authorization,
-`@rules` and resolvers run only when you execute the request.
-
 `Lighthouse::lifecycle` registers a shared `Send + Sync` factory. `GraphQL::execute` creates fresh
 `lifecycle::ExecutionHooks` for each parsed operation, including each valid HTTP batch member. Keep request
 state in the callbacks. They require `Send` but can be non-`Sync`, and their boxed futures may borrow event payloads.
@@ -564,6 +559,24 @@ Repeated annotations keep their SDL order, but the `repeatable` keyword is not e
 ([async-graphql#1858](https://github.com/async-graphql/async-graphql/issues/1858)).
 
 [tests/PORTS.md](tests/PORTS.md) lists the PHP Lighthouse tests these features were checked against.
+
+## Validating a request without executing it
+
+Use `GraphQL::validate_request` before rewriting a query or mutation to get error locations in the
+original document. Pass a string or a `Request` with an operation name and variables. No `Context` is needed.
+
+With the [example schema](#writing-a-schema), an empty string is a valid GraphQL `String!`.
+
+```rust
+let mutation = r#"mutation { createPost(input: { title: "" }) { id } }"#;
+assert_eq!(graphql.validate_request(mutation).await, Ok(()));
+```
+
+No post is created. During [execution](#testing), `@guard` checks the user and the `required` rule
+rejects the empty title.
+
+Validation can call custom scalar validators and complexity functions. It skips lifecycle hooks and
+resolvers. If you only need to run the request, call `execute` directly. It already validates the request.
 
 ## Testing
 

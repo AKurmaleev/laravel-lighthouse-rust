@@ -595,9 +595,14 @@ impl GraphQL {
 
     /// Check a request without running execution hooks or resolving fields.
     ///
-    /// This uses the request checks from [`Self::execute`], including field conflicts and configured depth and
-    /// complexity limits. Custom scalar validators and complexity functions can run during these checks.
-    /// Field-level checks such as authorization and `@rules` run only during execution.
+    /// [`Self::execute`] already validates its input. Use this method when you need the result separately,
+    /// for example to report errors before rewriting the document. Custom scalar validators and complexity
+    /// functions can run. Authorization and `@rules` run only during execution.
+    ///
+    /// # Errors
+    ///
+    /// Returns the request errors with their original source locations when available. Checks include
+    /// field conflicts across fragments and the configured depth and complexity limits.
     pub async fn validate_request(&self, request: impl Into<Request>) -> Result<(), Vec<ResponseError>> {
         let operation = crate::engine::request(request.into());
         let response = self.execute_operation(operation, None).await;
