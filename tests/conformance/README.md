@@ -56,8 +56,6 @@ A reason that starts with `crate:` comes from code outside the engine. A new eng
 | 3.10 | `{ args(point: {x: 1}) }` where `y` defaults to 5, also as a variable | `y` is 5 | `y` is absent |
 | 3.10 | `{ args(point: 1) }` | request error | the resolver receives `1` |
 | 5.8.5 | `query($v: Int) { required(n: $v) one }` with `{"v": 1}` | request error | accepted |
-| 6.1.2 | `query($v: Int!) { required(n: $v) one }` without `v` | request error | `one` runs, `required` is left out of `data` |
-| 6.1.2 | `query($v: Int!, $s: Boolean!) { one required(n: $v) @skip(if: $s) }` with `{"s": true}` | request error | no error |
 | 6.4.1 | `query($v: Int = 3) { required(n: $v) one }` with `{"v": null}` | field error on `required` | the request is rejected |
 | 6.4.3 | `{ boxesWithNull { a } }`, a `[Box]` with a null item | the item is null | the item is `{"a": null}` |
 | 6.4.3 | `{ petsWithNull { __typename } }`, a `[Pet]` with a null item | the item is null | null with an error |

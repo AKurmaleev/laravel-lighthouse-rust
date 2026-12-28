@@ -12,6 +12,16 @@ final class VariableCases
     public static function all(): array
     {
         return [
+            'A missing required operation variable prevents earlier mutation fields from writing' => [
+                'request' => [
+                    'query' => 'mutation ($name: String!) { first: createTopic(name: "New") { id } second: createTopic(name: $name) { id } }',
+                    'variables' => [],
+                ],
+                'expected' => [
+                    'data' => null,
+                    'errors' => [['message' => 'Variable "$name" of required type "String!" was not provided.', 'path' => null]],
+                ],
+            ],
             '@skip takes a true variable default' => [
                 'request' => [
                     'query' => 'query ($s: Boolean = true) { articles { id title @skip(if: $s) } }',

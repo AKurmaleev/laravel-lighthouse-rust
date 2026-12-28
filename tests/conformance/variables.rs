@@ -221,8 +221,7 @@ async fn non_null_positions() {
     let received = |n: i32| json!({ "data": { "required": { "n": n }, "one": 1 } });
     run([
         // 6.1.2
-        required("missing", "Int!", json!({}), request_error())
-            .known_failure("a missing required variable only fails the fields that use it"),
+        required("missing", "Int!", json!({}), request_error()),
         required("null", "Int!", json!({ "v": null }), request_error()),
         required("a non-null type with a default", "Int! = 3", json!({}), received(3)),
         // 5.8.5: a nullable variable is allowed here when it has a default other than null.
@@ -251,8 +250,29 @@ async fn variables_are_checked_before_any_field_runs() {
             json!({ "s": true }),
             None,
             request_error(),
+        ),
+        case(
+            "missing for a field after an earlier mutation field",
+            "mutation($v: Int!) { slowSave save(x: $v) }",
+            json!({}),
+            None,
+            request_error(),
+        ),
+        case(
+            "missing variable in the selected operation",
+            "query Needs($v: Int!) { required(n: $v) } query Other { one }",
+            json!({}),
+            Some("Needs"),
+            request_error(),
+        ),
+        case(
+            "missing variable in an unselected operation",
+            "query Needs($v: Int!) { required(n: $v) } query Other { one }",
+            json!({}),
+            Some("Other"),
+            json!({ "data": { "one": 1 } }),
         )
-        .known_failure("a missing required variable only fails the fields that use it"),
+        .resolves(&["one"]),
         // 6.1.2: only declared variables are read.
         case(
             "undeclared value",

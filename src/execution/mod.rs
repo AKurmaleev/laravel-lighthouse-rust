@@ -687,9 +687,7 @@ impl GraphQL {
         }
         let collect = collection::needed(&self.shared.document, document, name.as_deref());
         request.variables = variables;
-        if self.tracks_missing_variables
-            && let Some(missing) = analysis::missing_variables(request)
-        {
+        if let Some(missing) = analysis::missing_variables(request, self.tracks_missing_variables)? {
             request.data.insert(missing);
         }
         Ok(collect)
