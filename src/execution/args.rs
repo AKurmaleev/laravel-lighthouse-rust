@@ -424,7 +424,7 @@ pub(super) struct SpreadDefaults<'a> {
     /// Whether to add input field defaults inside spread arguments.
     fill: bool,
     /// Spread fields selected for defaults by omitted variables or missing input fields.
-    unsent_fields: Vec<super::omitted::SpreadField<'a>>,
+    unsent_fields: super::omitted::SpreadFields<'a>,
     /// Whether the spread argument being expanded holds its own default.
     unsent: bool,
     /// Whether inserted object/list defaults fill ordinary child fields for resolver inputs and root creates.
@@ -445,8 +445,8 @@ impl<'a> SpreadDefaults<'a> {
         self.fill
             || self
                 .unsent_fields
-                .iter()
-                .any(|(path, field)| *path == self.path && field.name == def.name)
+                .get(&self.path)
+                .is_some_and(|fields| fields.contains(def.name.as_str()))
     }
 
     // Only spread edges share an argument namespace. Ordinary input objects
@@ -473,7 +473,7 @@ impl<'a> SpreadDefaults<'a> {
         plan: &'a FieldPlan,
         args: &mut Row,
         unsent: &[&InputValueDef],
-        unsent_fields: Vec<super::omitted::SpreadField<'a>>,
+        unsent_fields: super::omitted::SpreadFields<'a>,
     ) -> Result<Self> {
         let is_unsent = |def: &InputValueDef| unsent.iter().any(|other| other.name == def.name);
         let mut defaults = Self {

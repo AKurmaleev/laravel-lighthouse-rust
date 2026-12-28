@@ -155,8 +155,9 @@ all notes must stay unchanged.
 - [Inputs](tests/InputCases.php): `@trim`, `@convertEmptyStringsToNull`,
   `@drop`, `@inject`, `@rules` and `@rulesForArray`.
 - [Variables](tests/VariableCases.php): `@skip`, `@include` and variable
-  defaults or omissions in filters and writes. The `@create` cases distinguish
-  a missing input field from explicit `null` and a supplied value.
+  defaults or omissions in filters and writes. The `@create` and `@createMany`
+  cases distinguish missing fields from explicit `null` and supplied values,
+  including fields inside a `@spread` object in a list.
 - [Access](tests/AccessCases.php): `@auth`, `@guard`, `@can`, `@canFind`,
   `@canModel`, `@canQuery`, `@canResolved` and `@whereAuth`. A request names a
   seeded user. Both sides define the same

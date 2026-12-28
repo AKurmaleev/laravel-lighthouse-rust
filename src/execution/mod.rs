@@ -96,7 +96,7 @@ fn omit_undefined<'a>(
     args: &mut Row,
     plan: &'a FieldPlan,
     shared: &'a Shared,
-) -> Vec<omitted::SpreadField<'a>> {
+) -> omitted::SpreadFields<'a> {
     use std::collections::HashSet;
 
     use crate::engine::Name;
@@ -212,7 +212,7 @@ fn omit_undefined<'a>(
         let none = HashSet::new();
         let missing = missing.map_or(&none, |missing| &missing.0);
         keep_sent(document, &plan.field.args, args, &argument, missing);
-        return Vec::new();
+        return omitted::SpreadFields::new();
     }
     if matches!(plan.resolver, Resolver::ForceDelete) {
         // Restore omitted arguments through filter coercion. Even an object
@@ -238,7 +238,9 @@ fn omit_undefined<'a>(
         return omitted::apply(shared, plan, args, &argument, missing);
     }
 
-    let Some(missing) = missing else { return Vec::new() };
+    let Some(missing) = missing else {
+        return omitted::SpreadFields::new();
+    };
 
     let model_read = !plan.is_mutation();
     if plan.has_where_key {
@@ -255,7 +257,7 @@ fn omit_undefined<'a>(
                 args.insert(def.name.clone(), default.to_json());
             }
         }
-        return Vec::new();
+        return omitted::SpreadFields::new();
     }
 
     for def in &plan.field.args {
@@ -264,7 +266,7 @@ fn omit_undefined<'a>(
             restore_filter(document, def, raw, args, &missing.0, model_read);
         }
     }
-    Vec::new()
+    omitted::SpreadFields::new()
 }
 
 /// The arguments the client did not send: left out of the query, or given an omitted variable. Their values are
@@ -340,7 +342,7 @@ fn object_field(shared: &Arc<Shared>, plan: FieldPlan) -> Field {
                 let unsent_fields = if plan.tracks_missing_variables || plan.coerce_spread {
                     omit_undefined(ctx.ctx, &mut args, &plan, &shared)
                 } else {
-                    Vec::new()
+                    omitted::SpreadFields::new()
                 };
                 let sent = has_codec_args.then(|| {
                     crate::engine::schema_value(crate::engine::Value::Object(ctx.args.as_index_map().clone()))

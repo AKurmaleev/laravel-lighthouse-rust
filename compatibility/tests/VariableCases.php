@@ -381,6 +381,35 @@ final class VariableCases
                     ]],
                 ],
             ],
+            'A bulk create applies defaults inside supplied spread objects only' => [
+                'request' => [
+                    'query' => <<<'GRAPHQL'
+                        mutation {
+                            describeArticles(inputs: [
+                                {title: "T", details: {}}
+                                {title: "U", details: {summary: null}}
+                                {title: "V", details: {summary: "Supplied"}}
+                                {title: "W"}
+                            ]) { summary }
+                        }
+                        GRAPHQL,
+                    'variables' => [],
+                ],
+                'expected' => [
+                    'data' => ['describeArticles' => [
+                        ['summary' => 'Plain'],
+                        ['summary' => null],
+                        ['summary' => 'Supplied'],
+                        ['summary' => null],
+                    ]],
+                    'add' => ['articles' => [
+                        [104, null, 'T', 'Plain', 'draft'],
+                        [105, null, 'U', null, 'draft'],
+                        [106, null, 'V', 'Supplied', 'draft'],
+                        [107, null, 'W', null, 'draft'],
+                    ]],
+                ],
+            ],
             'An omitted variable for a nested operation with a default (PHP runs the default, Rust runs nothing)' => [
                 'request' => [
                     'query' => 'mutation ($t: CreateTopicsRelation) { createTaggedArticle(input: {title: "T", topics: $t}) { title } }',

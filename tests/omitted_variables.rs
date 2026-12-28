@@ -92,8 +92,10 @@ input Draft {
     alias: String = "renamed-default" @rename(attribute: "title")
     title: String
     fields: Fields = {body: "spread-default"} @spread
+    details: Details @spread
 }
 input Fields { body: String title: String }
+input Details { summary: String = "Plain" @rename(attribute: "body") }
 input LocationInput { x: Int! y: Int = 5 tags: [String!] = ["tag"] inner: LocationInput }
 
 type Mutation {
@@ -397,6 +399,67 @@ async fn create_many_preserves_values_with_rename_and_spread_defaults() {
             ("users", json!({"id": 9, "title": "renamed-default"})),
             ("users", json!({"id": 10, "title": "renamed-default"})),
             ("users", json!({"id": 11, "title": "renamed-default"})),
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn create_many_defaults_supplied_spread_objects_per_row() {
+    let expected = [
+        ("users", json!({"title": "T", "body": "Plain"})),
+        ("users", json!({"title": "U", "body": null})),
+        ("users", json!({"title": "V", "body": "given"})),
+        ("users", json!({"title": "W"})),
+    ];
+    assert_writes(
+        r#"mutation { makeDrafts(inputs: [
+            {title: "T", details: {}},
+            {title: "U", details: {summary: null}},
+            {title: "V", details: {summary: "given"}},
+            {title: "W"}
+        ]) { id } }"#,
+        json!({}),
+        &expected,
+    )
+    .await;
+    assert_writes(
+        "mutation ($rows: [Draft!]!) { makeDrafts(inputs: $rows) { id } }",
+        json!({"rows": [
+            {"title":"T", "details":{}},
+            {"title":"U", "body":null, "details":{}},
+            {"title":"V", "fields":{"body":"given"}, "details":{}},
+            {"title":"W", "details":null}
+        ]}),
+        &expected,
+    )
+    .await;
+    assert_writes(
+        r#"mutation ($text: String) { makeDrafts(inputs: [
+            {title:"T", body:$text, details:{}},
+            {title:"U", body:null, details:{summary:$text}},
+            {title:"V", fields:{body:"given"}, details:{summary:$text}},
+            {title:"W"}
+        ]) { id } }"#,
+        json!({}),
+        &expected,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn restored_spread_objects_do_not_overwrite_supplied_columns() {
+    assert_writes(
+        r#"mutation ($fields: Fields) { makeDrafts(inputs: [
+            {title:"T", body:null, fields:$fields},
+            {title:"U", body:"given", fields:$fields},
+            {title:"V", fields:$fields}
+        ]) { id } }"#,
+        json!({}),
+        &[
+            ("users", json!({"title":"T","body":null})),
+            ("users", json!({"title":"U","body":"given"})),
+            ("users", json!({"title":"V","body":"spread-default"})),
         ],
     )
     .await;

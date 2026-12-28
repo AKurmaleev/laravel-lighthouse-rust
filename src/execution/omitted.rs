@@ -3,7 +3,7 @@
 //! Variables omitted by the request arrive as `null`. Fields absent from an input value remain absent. In both cases,
 //! the argument or field's schema default applies when this resolver path allows it.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde_json::Value as Json;
 
@@ -15,8 +15,8 @@ use crate::datasource::Row;
 use crate::engine::{Name, QueryValue};
 use crate::schema::{HasDirectives, InputValueDef};
 
-/// A `@spread` input field whose default applies, with the names of its spread inputs.
-pub(super) type SpreadField<'a> = (Vec<&'a str>, &'a InputValueDef);
+/// Input fields to default, grouped by the path of their enclosing spread arguments.
+pub(super) type SpreadFields<'a> = HashMap<Vec<&'a str>, HashSet<&'a str>>;
 
 type Literal<'q> = dyn Fn(&str) -> Option<&'q QueryValue> + 'q;
 
@@ -39,6 +39,40 @@ enum FieldContext {
     BulkInput,
 }
 
+/// Root spreads compete with arguments. Within an ordinary object, only its own spread fields
+/// share output names. Each list item starts a new object.
+enum Output<'a, 'r> {
+    Arguments(Vec<&'a str>),
+    Object,
+    Shared(&'r mut HashSet<&'a str>),
+}
+
+impl<'a> Output<'a, '_> {
+    fn claim(&mut self, def: &'a InputValueDef) -> bool {
+        match self {
+            Self::Shared(names) if !def.has_directive("spread") && !def.has_directive("drop") => {
+                names.insert(final_name(def))
+            }
+            _ => true,
+        }
+    }
+
+    fn child(&mut self, def: &'a InputValueDef) -> Output<'a, '_> {
+        if !def.has_directive("spread") {
+            return Output::Object;
+        }
+        match self {
+            Self::Arguments(path) => {
+                let mut path = path.clone();
+                path.push(&def.name);
+                Output::Arguments(path)
+            }
+            Self::Shared(names) if !def.has_directive("drop") => Output::Shared(names),
+            _ => Output::Object,
+        }
+    }
+}
+
 /// Apply defaults for missing fields and omitted variables. Defaults inside `@spread` inputs are returned for argument
 /// merging because they compete with other arguments of the same name.
 pub(super) fn apply<'a>(
@@ -47,12 +81,12 @@ pub(super) fn apply<'a>(
     args: &mut Row,
     argument: &Literal<'_>,
     missing: &HashSet<Name>,
-) -> Vec<SpreadField<'a>> {
+) -> SpreadFields<'a> {
     let mut walk = Walk {
         shared,
         plan,
         missing,
-        spread_fields: Vec::new(),
+        spread_fields: SpreadFields::new(),
         expanding: Vec::new(),
         cyclic_default: None,
     };
@@ -72,7 +106,7 @@ pub(super) fn apply<'a>(
         args,
         argument,
         Scope::Fields { model, context },
-        Some(&[]),
+        Output::Arguments(Vec::new()),
         true,
     );
     walk.spread_fields
@@ -82,124 +116,100 @@ struct Walk<'a, 'm> {
     shared: &'a Shared,
     plan: &'a FieldPlan,
     missing: &'m HashSet<Name>,
-    spread_fields: Vec<SpreadField<'a>>,
+    spread_fields: SpreadFields<'a>,
     expanding: Vec<&'a InputValueDef>,
     cyclic_default: Option<&'a InputValueDef>,
 }
 
 impl<'a> Walk<'a, '_> {
-    /// `path` holds the `@spread` inputs around this row, or `None` below an ordinary input.
     fn row(
         &mut self,
         defs: &'a [InputValueDef],
         row: &mut Row,
         literal: &Literal<'_>,
         scope: Scope<'a>,
-        path: Option<&[&'a str]>,
+        output: Output<'a, '_>,
         literal_defaults: bool,
     ) {
-        let root = path.is_some_and(|path| path.is_empty());
+        let root = matches!(&output, Output::Arguments(path) if path.is_empty());
+        let fill = literal_defaults
+            && !root
+            && self.allows_literal_field_default(&output)
+            && !matches!(
+                scope,
+                Scope::Fields {
+                    context: FieldContext::NestedWrite,
+                    ..
+                }
+            );
+        let mut names = HashSet::new();
+        let mut output = if matches!(output, Output::Object)
+            && (fill || !self.missing.is_empty())
+            && defs
+                .iter()
+                .any(|def| def.has_directive("spread") || def.has_directive("rename"))
+        {
+            self.reserve_names(defs, row, literal, &mut names, false);
+            Output::Shared(&mut names)
+        } else {
+            output
+        };
+        let mut defaults = HashSet::new();
         for def in defs {
             let raw = literal(&def.name);
-            let spread_without_priority = def.has_directive("spread") && path.is_none();
             // These directives own nested defaults. Continue walking so omitted-variable defaults retain their rules.
-            let child_literal_defaults = literal_defaults
-                && !(root && self.plan.is_mutation() && raw.is_none())
-                && !owns_nested_defaults(def)
-                && !spread_without_priority;
+            let child_literal_defaults =
+                literal_defaults && !(root && self.plan.is_mutation() && raw.is_none()) && !owns_nested_defaults(def);
             let write = self.scope_write(scope, def);
             let inner = self.inner_scope(def, scope, write);
-            let nested_path = path.filter(|_| def.has_directive("spread")).map(|path| {
-                let mut path = path.to_vec();
-                path.push(&def.name);
-                path
-            });
-            let implicit_model_container = self.is_implicit_model_container(scope, def);
             if !self.expanding.is_empty() && (write || overrides_scopes(def)) {
                 row.remove(&def.name);
                 continue;
             }
-            if matches!(raw, Some(QueryValue::Variable(name)) if self.missing.contains(name)) {
-                // The default of an input field must not start a nested write, and no default may lift a scope
-                // from a write.
-                let applies = self.missing_default_applies(def, scope, root);
-                match (def.default.as_ref().filter(|_| applies), path) {
-                    (Some(_), Some(path)) if !path.is_empty() => {
-                        row.remove(&def.name);
-                        self.spread_fields.push((path.to_vec(), def));
-                    }
-                    (Some(default), _) => {
-                        if root && self.plan.is_mutation() {
-                            row.insert(def.name.clone(), default.to_json());
-                        } else {
-                            self.insert_default(
-                                def,
-                                row,
-                                default.to_json(),
-                                inner,
-                                nested_path.as_deref(),
-                                child_literal_defaults,
-                            );
-                        }
-                    }
-                    (None, _) => {
-                        row.remove(&def.name);
-                    }
-                }
-                continue;
+            let missing = matches!(raw, Some(QueryValue::Variable(name)) if self.missing.contains(name));
+            if missing {
+                row.remove(&def.name);
             }
-
-            // Fill omitted fields on existing input objects only when this resolver path allows new defaults.
-            if raw.is_none()
-                && !root
-                && !row.contains_key(&def.name)
-                && literal_defaults
-                && !spread_without_priority
-                && self.allows_literal_field_default(path)
-                && !matches!(
-                    scope,
-                    Scope::Fields {
-                        context: FieldContext::NestedWrite,
-                        ..
-                    }
-                )
-                && !implicit_model_container
-                && !write
-                && (!self.plan.is_mutation() || !overrides_scopes(def) || is_comparison_or_spread(def))
-                && let Some(default) = &def.default
-                && !self.supplied_output_name(defs, row, literal, scope, final_name(def))
-            {
-                match path {
-                    Some(path) if !path.is_empty() => {
-                        self.spread_fields.push((path.to_vec(), def));
-                        continue;
-                    }
-                    _ => {
-                        self.insert_default(
-                            def,
-                            row,
-                            default.to_json(),
-                            inner,
-                            nested_path.as_deref(),
-                            child_literal_defaults,
-                        );
-                        continue;
-                    }
+            if missing || (fill && raw.is_none() && !row.contains_key(&def.name)) {
+                let Some(default) = &def.default else { continue };
+                if !self.default_applies(def, scope, root) {
+                    continue;
                 }
+                if !root && matches!(output, Output::Arguments(_)) {
+                    if !self.plan.coerce_spread {
+                        defaults.insert(def.name.as_str());
+                    }
+                    continue;
+                }
+                if root && self.plan.is_mutation() {
+                    row.insert(def.name.clone(), default.to_json());
+                    continue;
+                }
+                // Fill fields inside a supplied spread object, but do not manufacture the object.
+                if (!missing && def.has_directive("spread")) || !output.claim(def) {
+                    continue;
+                }
+                self.insert_default(
+                    def,
+                    row,
+                    default.to_json(),
+                    inner,
+                    output.child(def),
+                    child_literal_defaults,
+                );
+                continue;
             }
 
             let Some(fields) = input_fields(&self.shared.document, &def.ty) else {
                 continue;
             };
             let Some(value) = row.get_mut(&def.name) else { continue };
-            self.value(
-                fields,
-                value,
-                raw,
-                inner,
-                nested_path.as_deref(),
-                child_literal_defaults,
-            );
+            self.value(fields, value, raw, inner, output.child(def), child_literal_defaults);
+        }
+        if let Output::Arguments(path) = output
+            && !defaults.is_empty()
+        {
+            self.spread_fields.insert(path, defaults);
         }
     }
 
@@ -210,78 +220,55 @@ impl<'a> Walk<'a, '_> {
         }
     }
 
-    fn missing_default_applies(&self, def: &InputValueDef, scope: Scope<'a>, root: bool) -> bool {
+    /// An input default must never start a nested write or lift a scope on a write.
+    fn default_applies(&self, def: &InputValueDef, scope: Scope<'a>, root: bool) -> bool {
         let write = self.scope_write(scope, def);
         let implicit_model_container = self.is_implicit_model_container(scope, def);
         (root || (!write && !implicit_model_container))
             && (!self.plan.is_mutation() || !overrides_scopes(def) || is_comparison_or_spread(def))
     }
 
-    fn supplied_output_name(
+    /// Reserve sent values (including null) once per object. When an omitted variable restores a
+    /// spread object, its contents can only occupy names that are still free.
+    fn reserve_names(
         &self,
         defs: &'a [InputValueDef],
-        row: &Row,
+        row: &mut Row,
         literal: &Literal<'_>,
-        scope: Scope<'a>,
-        name: &str,
-    ) -> bool {
+        names: &mut HashSet<&'a str>,
+        restored: bool,
+    ) {
         for sibling in defs {
-            if sibling.has_directive("drop") {
-                continue;
-            }
-            let spread = sibling.has_directive("spread");
-            if !spread && final_name(sibling) != name {
-                continue;
-            }
             let raw = literal(&sibling.name);
-            let write = self.scope_write(scope, sibling);
-            let inner = self.inner_scope(sibling, scope, write);
-            if matches!(raw, Some(QueryValue::Variable(variable)) if self.missing.contains(variable)) {
-                let Some(default) = sibling
-                    .default
-                    .as_ref()
-                    .filter(|_| self.missing_default_applies(sibling, scope, false))
-                else {
-                    continue;
-                };
-                if !spread {
-                    return true;
-                }
-                if let (Some(fields), Json::Object(default)) =
-                    (input_fields(&self.shared.document, &sibling.ty), default.to_json())
-                    && self.supplied_output_name(fields, &default, &|_| None, inner, name)
-                {
-                    return true;
-                }
+            if sibling.has_directive("drop")
+                || matches!(raw, Some(QueryValue::Variable(variable)) if self.missing.contains(variable))
+            {
                 continue;
             }
-            let Some(value) = row.get(&sibling.name) else { continue };
-            if !spread {
-                return true;
-            }
-            let Some(fields) = input_fields(&self.shared.document, &sibling.ty) else {
+            let Some(value) = row.get_mut(&sibling.name) else {
                 continue;
             };
-            match (raw, value) {
-                (Some(QueryValue::Object(input)), Json::Object(child)) => {
-                    if self.supplied_output_name(fields, child, &|name| input.get(name), inner, name) {
-                        return true;
-                    }
+            if !sibling.has_directive("spread") {
+                if !names.insert(final_name(sibling)) && restored {
+                    row.remove(&sibling.name);
                 }
-                (Some(QueryValue::Variable(_)) | None, Json::Object(child))
-                    if self.supplied_output_name(fields, child, &|_| None, inner, name) =>
-                {
-                    return true;
-                }
-                _ => {}
+                continue;
+            }
+            if let Json::Object(child) = value
+                && let Some(fields) = input_fields(&self.shared.document, &sibling.ty)
+            {
+                let field = |name: &str| match raw {
+                    Some(QueryValue::Object(input)) => input.get(name),
+                    _ => None,
+                };
+                self.reserve_names(fields, child, &field, names, restored);
             }
         }
-        false
     }
 
-    fn allows_literal_field_default(&self, path: Option<&[&str]>) -> bool {
+    fn allows_literal_field_default(&self, output: &Output<'_, '_>) -> bool {
         matches!(self.plan.resolver, Resolver::Create | Resolver::CreateMany)
-            || (!self.plan.is_mutation() && (path.is_none_or(|path| path.is_empty()) || self.plan.coerce_spread))
+            || (!self.plan.is_mutation() && (!matches!(output, Output::Arguments(_)) || self.plan.coerce_spread))
     }
 
     fn is_implicit_model_container(&self, scope: Scope<'a>, def: &InputValueDef) -> bool {
@@ -301,7 +288,7 @@ impl<'a> Walk<'a, '_> {
         row: &mut Row,
         value: Json,
         inner: Scope<'a>,
-        path: Option<&[&'a str]>,
+        mut output: Output<'a, '_>,
         literal_defaults: bool,
     ) {
         if self.expanding.iter().any(|expanded| std::ptr::eq(*expanded, def)) {
@@ -313,7 +300,12 @@ impl<'a> Walk<'a, '_> {
         if let Some(fields) = input_fields(&self.shared.document, &def.ty)
             && let Some(value) = row.get_mut(&def.name)
         {
-            self.value(fields, value, None, inner, path, literal_defaults);
+            if let Output::Shared(names) = &mut output
+                && let Json::Object(child) = value
+            {
+                self.reserve_names(fields, child, &|_| None, names, true);
+            }
+            self.value(fields, value, None, inner, output, literal_defaults);
         }
         self.expanding.pop();
         if self.cyclic_default.is_some_and(|cycle| std::ptr::eq(cycle, def)) {
@@ -328,27 +320,27 @@ impl<'a> Walk<'a, '_> {
         value: &mut Json,
         raw: Option<&QueryValue>,
         scope: Scope<'a>,
-        path: Option<&[&'a str]>,
+        output: Output<'a, '_>,
         literal_defaults: bool,
     ) {
         match (raw, value) {
             (Some(QueryValue::Object(input)), Json::Object(row)) => {
-                self.row(fields, row, &|name| input.get(name), scope, path, literal_defaults);
+                self.row(fields, row, &|name| input.get(name), scope, output, literal_defaults);
             }
             // An omitted variable as a list item stays null. Only fields inside items can be left out.
             (Some(QueryValue::List(items)), Json::Array(values)) => {
                 for (raw, value) in items.iter().zip(values) {
-                    self.value(fields, value, Some(raw), scope, None, literal_defaults);
+                    self.value(fields, value, Some(raw), scope, Output::Object, literal_defaults);
                 }
             }
             // Variables and schema defaults contain JSON values rather than query literals. Existing row keys,
             // including explicit nulls, stay supplied. Absent fields can take their schema defaults.
             (Some(QueryValue::Variable(_)) | None, Json::Object(row)) => {
-                self.row(fields, row, &|_| None, scope, path, literal_defaults);
+                self.row(fields, row, &|_| None, scope, output, literal_defaults);
             }
             (Some(QueryValue::Variable(_)) | None, Json::Array(values)) => {
                 for value in values {
-                    self.value(fields, value, None, scope, None, literal_defaults);
+                    self.value(fields, value, None, scope, Output::Object, literal_defaults);
                 }
             }
             _ => {}
