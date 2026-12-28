@@ -47,9 +47,6 @@ A reason that starts with `crate:` comes from code outside the engine. A new eng
 | --- | --- | --- | --- |
 | 3.5 | `query($v: Int) { args(int: $v) }` with `{"v": 1.0}` | `1` | the request is rejected |
 | 3.5.1 | `{ args(int: 2147483648) }`, also as a variable | request error | accepted |
-| 3.5.1 | `{ tooLarge }`, an `Int` that resolves to 2147483648 | field error | `2147483648` |
-| 3.5.1 | `{ fraction }`, an `Int` that resolves to 1.5 | field error | `1.5` |
-| 3.5.1 | `{ word }`, an `Int` that resolves to `"one"` | field error | `"one"` |
 | 3.5.2 | `{ notANumber }`, a `Float` that resolves to `"NaN"` | field error | crate: `null` without an error |
 | 3.5.3 | `{ objectAsString }`, a `String` that resolves to an object | field error | the object |
 | 3.9 | `{ args(color: "RED") }` | request error | accepted |
@@ -68,7 +65,6 @@ A reason that starts with `crate:` comes from code outside the engine. A new eng
 | 6.4.3 | `{ matrixWithNull }`, a `[[Int]]` with a null item | the item is null | null with an error |
 | 6.4.3 | `{ intsOfStrict }`, an `[Int!]` that resolves to `[1, null, 3]` | null and a field error | `[1, null, 3]` |
 | 6.4.3 | `{ matrixOfStrict }`, an `[[Int!]]` with a null in the last list | the last list is null, with a field error | the null stays in the list |
-| 6.4.3 | `{ listAsLeaf }`, an `Int` that resolves to `[1]` | field error | `[1]` |
 | 6.4.4 | `{ colors }`, a `[Color]` with one unknown value | that item is null | crate: the whole list is null |
 | 7.1 | `{ unknown }` | no `data` entry | crate: `data` is null |
 | 7.2.2 | `{ slow one }` where `slow` finishes last | `slow` comes first | `one` comes first |
