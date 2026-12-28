@@ -243,13 +243,12 @@ pub(crate) async fn run(shared: &Shared, plan: &FieldPlan, call: Call<'_>) -> Re
     let builder = prepared.builder();
     let final_args = prepared.args();
 
-    let mut root = call.root.cloned();
-    if !plan.withs.is_empty()
-        && let Some(row) = root.as_mut()
-    {
+    // Only @with and @withCount need a private row before the resolver gets its own copy.
+    let mut loaded_root = call.root.filter(|_| !plan.withs.is_empty()).cloned();
+    if let Some(row) = &mut loaded_root {
         super::eager::load_withs(shared, context, &plan.parent, &plan.withs, row).await?;
     }
-    let root = root.as_ref();
+    let root = loaded_root.as_ref().or(call.root);
 
     let mut authorized = Vec::new();
     for can in plan.cans.iter().filter(|can| !can.bool("resolved").unwrap_or(false)) {
