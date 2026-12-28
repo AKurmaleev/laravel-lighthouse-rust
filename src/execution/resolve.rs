@@ -372,7 +372,7 @@ async fn finish(
     let mut result = if plan.is_mutation() {
         let work = async {
             let target = if plan.is_delete_or_restore() {
-                let Some(query) = keyed_target(shared, plan, call, builder, !nested.is_empty()).await? else {
+                let Some(query) = keyed_target(shared, plan, &call, builder, !nested.is_empty()).await? else {
                     return Ok(empty_selection(plan));
                 };
                 Some(query)
@@ -401,7 +401,7 @@ async fn finish(
                 shared,
                 plan,
                 loader,
-                ResolvedCall {
+                &ResolvedCall {
                     args: &attributes,
                     ..call
                 },
@@ -421,7 +421,7 @@ async fn finish(
         };
         context.source().transaction(Box::pin(work)).await?
     } else {
-        resolve(shared, plan, loader, call, builder, None).await?
+        resolve(shared, plan, loader, &call, builder, None).await?
     };
 
     for can in plan.cans.iter().filter(|can| can.bool("resolved").unwrap_or(false)) {
@@ -762,7 +762,7 @@ fn restrict_to_keys(query: &mut QuerySpec, key: &str, ids: Vec<Json>) {
 async fn keyed_target(
     shared: &Shared,
     plan: &FieldPlan,
-    call: ResolvedCall<'_>,
+    call: &ResolvedCall<'_>,
     builder: &BuilderArgs,
     nested: bool,
 ) -> Result<Option<QuerySpec>> {
@@ -800,7 +800,7 @@ async fn resolve(
     shared: &Shared,
     plan: &FieldPlan,
     loader: Option<&DataLoader<BatchLoader>>,
-    call: ResolvedCall<'_>,
+    call: &ResolvedCall<'_>,
     builder: &BuilderArgs,
     target: Option<QuerySpec>,
 ) -> Result<Json> {
