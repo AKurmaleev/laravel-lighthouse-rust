@@ -647,3 +647,30 @@ async fn direct_and_prepared_resolvers_see_active_fields_in_nested_fragments() {
     let response = graphql.prepare(source, context).await.unwrap().execute().await;
     assert_eq!(serde_json::to_value(response).unwrap(), expected);
 }
+
+#[tokio::test]
+async fn a_merged_concrete_child_reports_every_aliased_location_once() {
+    let graphql = GraphQL::build(
+        Lighthouse::new()
+            .schema_sdl(
+                r#"
+                type Query { box: Box @field(resolver: "Box") }
+                type Box { value: Int @field(resolver: "Value") }
+            "#,
+            )
+            .resolver("Box", |_| async { Ok(json!({})) })
+            .resolver("Value", |_| async { Err(Error::client("value failed")) }),
+    )
+    .unwrap();
+    let source = "{ one: box { x: value }\n  one: box { x: value } }";
+    let response = graphql.execute_json(source, Context::new(Arc::new(NoData))).await;
+    assert_eq!(response["data"], json!({ "one": { "x": null } }));
+    let [error] = response["errors"].as_array().unwrap().as_slice() else {
+        panic!("{response}")
+    };
+    assert_eq!(error["path"], json!(["one", "x"]));
+    assert_eq!(
+        error["locations"],
+        json!([location_of(source, "x:", 0), location_of(source, "x:", 1)])
+    );
+}

@@ -248,6 +248,11 @@ impl<'a> Collector<'a> {
             }
         }
 
+        self.originals.insert(field.pos, field);
+        if !self.checked.shares_subtrees {
+            return Ok(Arc::new(occurrence(parent, field, 0, children)));
+        }
+
         let shape = Shape {
             parent,
             name: source.name.node.as_str(),
@@ -272,7 +277,6 @@ impl<'a> Collector<'a> {
         let next = self.shapes.len();
         let id = *self.shapes.entry(shape).or_insert(next);
         let node = Arc::new(occurrence(parent, field, id, children));
-        self.originals.insert(field.pos, field);
         self.sources.insert(key, Arc::clone(&node));
         Ok(node)
     }
@@ -326,7 +330,7 @@ impl<'a> Collector<'a> {
         }]
     }
 
-    /// The engine selects a single fragment for the runtime type. Each fragment contains just one field per key.
+    /// Only shared subtrees need generated fragments. A concrete tree can be emitted inline.
     fn project(&mut self, fields: &[SelectionField]) -> Checked<SelectionSet> {
         let mut items = Vec::with_capacity(fields.len());
         for selected in fields {
@@ -339,6 +343,10 @@ impl<'a> Collector<'a> {
                     let part = self.original(location);
                     children.extend(part.node.selection_set.node.items.iter().cloned());
                 }
+            } else if !self.checked.shares_subtrees {
+                let fields = selected.selection_set();
+                self.account(fields.iter().map(|field| field.occurrences().len()).sum(), pos)?;
+                children = self.project(fields)?.items;
             } else {
                 for branch in selected
                     .selection_set()
@@ -454,6 +462,19 @@ mod tests {
         assert!(needs_collection("{ box { ...B ...B } } fragment B on Box { a }"));
         assert!(needs_collection("{ box { ...B } } fragment B on Box { ...B }"));
         assert!(needs_collection("{ pet { ... on Dog { id } } }"));
+    }
+
+    #[test]
+    fn concrete_duplicates_keep_the_work_limit_without_generating_fragments() {
+        let schema = Document::parse("type Query { box: Box } type Box { a: Int b: Int }").unwrap();
+        let mut query = crate::engine::parser::parse_query("{ box { a } box { b } }").unwrap();
+        let variables = Variables::default();
+        // Two parent occurrences, two child occurrences and two references to the merged children.
+        assert!(Collected::with_budget(&schema, &mut query.clone(), None, &variables, 5).is_err());
+        let plan = Collected::with_budget(&schema, &mut query, None, &variables, 6).unwrap();
+        assert!(query.fragments.is_empty());
+        assert_eq!(plan.roots.len(), 1);
+        assert_eq!(plan.roots[0].selection_set().len(), 2);
     }
 
     #[test]

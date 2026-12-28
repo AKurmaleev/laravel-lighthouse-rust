@@ -27,6 +27,8 @@ struct Grouped<'a> {
 
 pub(super) struct CheckedFields<'a> {
     sets: HashMap<Pos, Grouped<'a>>,
+    /// Named fragments and abstract returns can reuse the same source selection along several paths.
+    pub(super) shares_subtrees: bool,
 }
 
 impl<'a> CheckedFields<'a> {
@@ -84,11 +86,18 @@ pub(super) fn check<'a>(
     };
     let root = &operation.selection_set;
     let mut pending = vec![(root, root_type(operation.ty))];
-    let mut checked = CheckedFields { sets: HashMap::new() };
+    let mut checked = CheckedFields {
+        sets: HashMap::new(),
+        shares_subtrees: !document.fragments.is_empty(),
+    };
     while let Some((set, parent)) = pending.pop() {
         if checked.sets.contains_key(&set.pos) {
             continue;
         }
+        checked.shares_subtrees |= matches!(
+            schema.get(parent).map(|ty| &ty.kind),
+            Some(Kind::Interface { .. } | Kind::Union { .. })
+        );
         let mut grouped = Grouped::default();
         fields(
             &set.node,
