@@ -635,6 +635,46 @@ async fn missing_required_variable_is_reported_once_before_either_alias_runs() {
 }
 
 #[tokio::test]
+async fn variable_position_errors_do_not_hide_other_document_errors() {
+    let graphql = GraphQL::build(
+        Lighthouse::new()
+            .schema_sdl(
+                r#"type Query { unused: Int } type Mutation { write(id: Int!): Int @field(resolver: "Write") }"#,
+            )
+            .resolver("Write", |_| async { panic!("an invalid document must not write") }),
+    )
+    .unwrap();
+    let context = Context::new(Arc::new(NoData));
+    for (fields, expected) in [
+        (
+            "write(id: $id) unknownOne unknownTwo",
+            &["unknownOne", "unknownTwo"][..],
+        ),
+        (
+            "a: write(id: $id) ... on Mutation { a: write(id: 1) }",
+            &["differing arguments"][..],
+        ),
+    ] {
+        let request = Request::new(format!("mutation Mixed($id: Int) {{ {fields} }}"))
+            .variables(laravel_lighthouse::Variables::from_json(json!({ "id": 7 })));
+        let errors = graphql.validate_request(request.clone()).await.unwrap_err();
+        assert_eq!(errors.len(), expected.len() + 1, "{errors:?}");
+        for message in expected
+            .iter()
+            .copied()
+            .chain([r#"Variable "$id" of type "Int" used in position expecting type "Int!"."#])
+        {
+            assert!(errors.iter().any(|error| error.message.contains(message)), "{errors:?}");
+        }
+        assert_eq!(
+            errors,
+            graphql.prepare(request.clone(), context.clone()).await.err().unwrap()
+        );
+        assert_eq!(errors, graphql.execute(request, context.clone()).await.errors);
+    }
+}
+
+#[tokio::test]
 async fn direct_and_prepared_resolvers_see_active_fields_in_nested_fragments() {
     let source = "query Read($hide: Boolean! = true) { box {
         hidden: a @skip(if: $hide)

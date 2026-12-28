@@ -57,7 +57,8 @@ pub struct GraphQL {
 #[derive(Default)]
 struct Preparation {
     collect: bool,
-    check_only: Vec<(crate::engine::Pos, crate::engine::Name)>,
+    check_only: Vec<(crate::engine::Pos, Option<crate::engine::Name>)>,
+    errors: Vec<crate::engine::ServerError>,
 }
 
 impl std::fmt::Debug for GraphQL {
@@ -667,7 +668,7 @@ impl GraphQL {
                 Ok(preparation) => preparation,
                 Err(errors) => return crate::engine::Response::from_errors(errors),
             };
-            if preparation.collect || !preparation.check_only.is_empty() {
+            if preparation.collect || !preparation.check_only.is_empty() || !preparation.errors.is_empty() {
                 request = match Box::pin(self.prepare_operation(request, preparation)).await {
                     Ok(prepared) => prepared,
                     Err(errors) => return crate::engine::Response::from_errors(errors),
@@ -696,23 +697,26 @@ impl GraphQL {
                 )]);
             }
         }
-        variable_positions::validate(self.schema.registry(), document)?;
-        let missing = analysis::prepare_variables(operation, &mut variables, self.tracks_missing_variables)
-            .map_err(|error| vec![error])?;
-
+        let positions = variable_positions::validate(self.schema.registry(), document);
         let mut preparation = Preparation::default();
         for (key, definition) in document.operations.iter() {
             if !collection::needed(&self.shared.document, &definition.node, &document.fragments) {
                 continue;
             }
-            if let Some(key) = key
-                && name.as_deref().is_some_and(|selected| selected != key.as_str())
-            {
-                preparation.check_only.push((definition.pos, key.clone()));
-            } else {
+            let selected = name.is_none() || name.as_deref() == key.map(|key| key.as_str());
+            if selected && positions.is_ok() {
                 preparation.collect = true;
+            } else {
+                preparation.check_only.push((definition.pos, key.cloned()));
             }
         }
+        if let Err(errors) = positions {
+            // Still run the engine's document rules, without substituting values into invalid positions.
+            preparation.errors = errors;
+            return Ok(preparation);
+        }
+        let missing = analysis::prepare_variables(operation, &mut variables, self.tracks_missing_variables)
+            .map_err(|error| vec![error])?;
         request.variables = variables;
         if let Some(missing) = missing {
             request.data.insert(missing);

@@ -134,8 +134,10 @@ impl GraphQL {
         execution.introspection_mode = request.introspection_mode;
         execution.data = std::mem::take(&mut request.data);
         execution.uploads = std::mem::take(&mut request.uploads);
-        let response = Box::pin(self.schema.execute(request.data(Capture(Arc::clone(&captured))))).await;
+        let mut response = Box::pin(self.schema.execute(request.data(Capture(Arc::clone(&captured))))).await;
         if !response.errors.is_empty() {
+            // Merging requires known fields and acyclic fragments. Variable positions are independent.
+            response.errors.extend(preparation.errors);
             return Err(response.errors);
         }
         let validation = captured.get().copied().ok_or_else(|| {
@@ -145,10 +147,15 @@ impl GraphQL {
             )]
         })?;
 
-        // Validate other operations in source order without applying the selected operation's variables.
+        // Check every operation that does not need an execution plan, in source order.
         preparation.check_only.sort_unstable_by_key(|(pos, _)| *pos);
         for (_, name) in preparation.check_only {
-            merging::check(&self.shared.document, &document, Some(&name), None).map_err(|error| vec![*error])?;
+            if let Err(error) = merging::check(&self.shared.document, &document, name.as_deref(), None) {
+                preparation.errors.push(*error);
+            }
+        }
+        if !preparation.errors.is_empty() {
+            return Err(preparation.errors);
         }
         if preparation.collect {
             let plan = super::collection::Collected::new(
