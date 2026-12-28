@@ -37,6 +37,9 @@ type Query {
         strictInts: [Int!]
         matrix: [[Int]]
         point: Point
+        line: Line
+        node: Node
+        points: [Point]
     ): JSON @field(resolver: "Args")
     echoId(id: ID): ID @field(resolver: "EchoId")
     required(n: Int!): JSON @field(resolver: "Args")
@@ -127,6 +130,8 @@ union Pet = Dog | Cat
 enum Color { RED GREEN BLUE @deprecated(reason: "Out of paint.") }
 
 input Point { x: Int! y: Int = 5 color: Color tags: [String!] inner: Point }
+input Line { start: Point = {x: 1, y: 7, inner: {x: 2}} }
+input Node { x: Int = 1 next: Node = null }
 
 "Any JSON value."
 scalar JSON

@@ -161,6 +161,9 @@ arrive as different `Value` variants. `@trim`, `@convertEmptyStringsToNull` and 
 
 **Defaults.** A codec does not change which defaults apply. A default that applies without a codec is parsed like a
 value the client sent. A default that does not apply, such as an omitted input field in an `@update`, stays absent.
+For ordinary resolver inputs and root `@create` and `@createMany` attributes, missing fields take their schema
+defaults. This applies to literals and variables. Explicit `null` stays `null`. A create can therefore store the
+schema default instead of the database default.
 
 A variable that the request omits leaves out the argument or input field that uses it, at every depth, in writes and
 in the arguments of a resolver. If the schema declares a default there, the default applies, also for an input field in

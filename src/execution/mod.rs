@@ -232,10 +232,13 @@ fn omit_undefined<'a>(
         }
     }
 
-    let Some(missing) = missing else { return Vec::new() };
     if plan.resolver.passes_args() {
-        return omitted::apply(shared, plan, args, &argument, &missing.0);
+        let none = HashSet::new();
+        let missing = missing.map_or(&none, |missing| &missing.0);
+        return omitted::apply(shared, plan, args, &argument, missing);
     }
+
+    let Some(missing) = missing else { return Vec::new() };
 
     let model_read = !plan.is_mutation();
     if plan.has_where_key {

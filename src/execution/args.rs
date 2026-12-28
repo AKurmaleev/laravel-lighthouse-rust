@@ -51,6 +51,13 @@ pub(super) fn overrides_scopes(def: &InputValueDef) -> bool {
     def.has_directive("withoutGlobalScopes") || def.has_directive("trashed")
 }
 
+pub(super) fn owns_nested_defaults(def: &InputValueDef) -> bool {
+    def.has_directive("whereConditions")
+        || def.has_directive("whereHasConditions")
+        || def.has_directive("whereBetween")
+        || def.has_directive("whereNotBetween")
+}
+
 fn is_trashed_filter(def: &InputValueDef) -> bool {
     def.has_directive("trashed") && !def.has_directive("withoutGlobalScopes") && !def.has_directive("spread")
 }
@@ -284,6 +291,24 @@ fn coerce_filters<'a>(
     mut defaults: Option<&mut SpreadDefaults<'a>>,
 ) -> Result<()> {
     for def in defs {
+        let nested_default = defaults.is_some() && !expanding.is_empty();
+        let nested_default_write = defaults.as_deref().is_some_and(|defaults| {
+            !expanding.is_empty()
+                && defaults
+                    .model_type
+                    .is_some_and(|model| overrides_scopes(def) || super::nested::is_write(document, model, def))
+        });
+        let implicit_bulk_input = defaults.as_deref().is_some_and(|defaults| {
+            defaults.bulk
+                && defaults.model_type.is_some()
+                && def.ty.is_list()
+                && document.is_input(def.ty.base())
+                && (!args.contains_key(&def.name) || nested_default)
+        });
+        if nested_default_write || implicit_bulk_input {
+            args.remove(&def.name);
+            continue;
+        }
         let spread = def.has_directive("spread");
         if let Some(defaults) = defaults.as_deref_mut()
             && !spread
@@ -318,7 +343,7 @@ fn coerce_filters<'a>(
             let Some(default) = def.default.as_ref().filter(|_| fill) else {
                 continue;
             };
-            if expanding.contains(&def) {
+            if expanding.iter().any(|expanded| std::ptr::eq(*expanded, def)) {
                 return Err(Error::internal("Cyclic input field default."));
             }
             expanding.push(def);
@@ -330,6 +355,9 @@ fn coerce_filters<'a>(
             if spread {
                 defaults.expand(document, def, value, expanding)?;
             } else if !expanding.is_empty() {
+                if defaults.fill_nested_defaults && !owns_nested_defaults(def) {
+                    coerce_filter_value(document, &def.ty, value, None, expanding)?;
+                }
                 defaults.added.push((Origin::InputField, defaults.path.clone(), def));
             }
         } else {
@@ -393,12 +421,18 @@ pub(super) struct SpreadDefaults<'a> {
     /// The names of the direct arguments that the client sent, and of those left on their default.
     direct: std::collections::HashSet<&'a str>,
     direct_defaults: std::collections::HashSet<&'a str>,
-    /// Whether to add input field defaults. Writes keep omitted fields absent.
+    /// Whether to add input field defaults inside spread arguments.
     fill: bool,
-    /// The fields that take their default even without `fill`, because their variable was omitted.
+    /// Spread fields selected for defaults by omitted variables or missing input fields.
     unsent_fields: Vec<super::omitted::SpreadField<'a>>,
     /// Whether the spread argument being expanded holds its own default.
     unsent: bool,
+    /// Whether inserted object/list defaults fill ordinary child fields for resolver inputs and root creates.
+    fill_nested_defaults: bool,
+    /// Model context used to discard relation and scope operations introduced by an input default.
+    model_type: Option<&'a str>,
+    /// Bulk resolvers cannot acquire a complete model row list from an input field default.
+    bulk: bool,
 }
 
 impl<'a> SpreadDefaults<'a> {
@@ -445,6 +479,13 @@ impl<'a> SpreadDefaults<'a> {
         let mut defaults = Self {
             fill: plan.coerce_spread,
             unsent_fields,
+            fill_nested_defaults: matches!(plan.resolver, Resolver::Create | Resolver::CreateMany)
+                || (!plan.is_mutation() && plan.resolver.passes_args() && plan.coerce_spread),
+            model_type: plan.is_mutation().then_some(plan.model_type.as_str()),
+            bulk: matches!(
+                plan.resolver,
+                Resolver::CreateMany | Resolver::UpdateMany | Resolver::UpsertMany(_)
+            ),
             ..Self::default()
         };
         for def in &plan.field.args {

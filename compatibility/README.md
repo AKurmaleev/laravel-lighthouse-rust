@@ -155,7 +155,8 @@ all notes must stay unchanged.
 - [Inputs](tests/InputCases.php): `@trim`, `@convertEmptyStringsToNull`,
   `@drop`, `@inject`, `@rules` and `@rulesForArray`.
 - [Variables](tests/VariableCases.php): `@skip`, `@include` and variable
-  defaults or omissions in filters and writes.
+  defaults or omissions in filters and writes. The `@create` cases distinguish
+  a missing input field from explicit `null` and a supplied value.
 - [Access](tests/AccessCases.php): `@auth`, `@guard`, `@can`, `@canFind`,
   `@canModel`, `@canQuery`, `@canResolved` and `@whereAuth`. A request names a
   seeded user. Both sides define the same
@@ -173,15 +174,10 @@ These cases count as the same result.
 Each of these cases has a `rust` expectation beside the PHP one. The case names
 state the difference.
 
-Input defaults:
-
-- An input field that the client leaves out of a write takes its schema default in
-  PHP. Rust leaves it absent, unless an omitted variable supplies the field.
-- The default of an input field starts a nested write in PHP. Rust never runs one
-  that the client did not ask for.
-
 Nested writes:
 
+- The default of an input field starts a nested write in PHP. Rust never runs one
+  that the client did not ask for.
 - A `connect` of an attached row is ignored in Rust and fails on the unique pivot
   index in PHP. With a pivot value on only one of two connected rows, PHP fails.
 - A nested `update` of an unattached `belongsToMany` row edits it in both. PHP

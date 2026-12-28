@@ -169,12 +169,18 @@ async fn input_objects_are_coerced_field_by_field() {
         )
     };
     run([
+        data("absent optional object", "{ args }", json!({ "args": {} })),
+        literal("null object", "point: null", json!({ "point": null })),
         literal(
             "default of an absent field",
             "point: {x: 1}",
             json!({ "point": { "x": 1, "y": 5 } }),
-        )
-        .known_failure("defaults of input fields are not applied"),
+        ),
+        literal(
+            "an object default keeps its supplied nested value",
+            "line: {}",
+            json!({ "line": { "start": { "inner": { "x": 2, "y": 5 }, "x": 1, "y": 7 } } }),
+        ),
         literal(
             "null is not absent",
             "point: {x: 1, y: null}",
@@ -184,6 +190,15 @@ async fn input_objects_are_coerced_field_by_field() {
             "nested objects, lists and enums",
             r#"point: {x: 1, y: 2, inner: {x: 3, y: 4, color: BLUE, tags: "t"}}"#,
             json!({ "point": { "inner": { "color": "BLUE", "tags": ["t"], "x": 3, "y": 4 }, "x": 1, "y": 2 } }),
+        ),
+        literal(
+            "defaults in a list of input objects",
+            "points: [{x: 1}, {x: 2, y: null}, {x: 3, y: 9, inner: {x: 4}}]",
+            json!({ "points": [
+                { "x": 1, "y": 5 },
+                { "x": 2, "y": null },
+                { "inner": { "x": 4, "y": 5 }, "x": 3, "y": 9 }
+            ] }),
         ),
         rejected("missing required field", "{y: 1}"),
         rejected("null for a required field", "{x: null}"),

@@ -343,7 +343,7 @@ final class VariableCases
                     'add' => ['articles' => [[104, null, 'Fallback', 'Given', 'draft']]],
                 ],
             ],
-            'An input field left out of a write (PHP stores its default, Rust leaves it absent)' => [
+            'An input field left out of a create takes its schema default' => [
                 'request' => [
                     'query' => 'mutation { describeArticle(input: {title: "T"}) { summary } }',
                     'variables' => [],
@@ -352,9 +352,33 @@ final class VariableCases
                     'data' => ['describeArticle' => ['summary' => 'Plain']],
                     'add' => ['articles' => [[104, null, 'T', 'Plain', 'draft']]],
                 ],
-                'rust' => [
-                    'data' => ['describeArticle' => ['summary' => null]],
-                    'add' => ['articles' => [[104, null, 'T', null, 'draft']]],
+            ],
+            'A full input variable applies defaults but preserves null and supplied values' => [
+                'request' => [
+                    'query' => <<<'GRAPHQL'
+                        mutation ($defaulted: DescribedArticleInput!, $explicitNull: DescribedArticleInput!, $provided: DescribedArticleInput!) {
+                            defaulted: describeArticle(input: $defaulted) { summary }
+                            explicitNull: describeArticle(input: $explicitNull) { summary }
+                            provided: describeArticle(input: $provided) { summary }
+                        }
+                        GRAPHQL,
+                    'variables' => [
+                        'defaulted' => ['title' => 'T'],
+                        'explicitNull' => ['title' => 'U', 'summary' => null],
+                        'provided' => ['title' => 'V', 'summary' => 'Supplied'],
+                    ],
+                ],
+                'expected' => [
+                    'data' => [
+                        'defaulted' => ['summary' => 'Plain'],
+                        'explicitNull' => ['summary' => null],
+                        'provided' => ['summary' => 'Supplied'],
+                    ],
+                    'add' => ['articles' => [
+                        [104, null, 'T', 'Plain', 'draft'],
+                        [105, null, 'U', null, 'draft'],
+                        [106, null, 'V', 'Supplied', 'draft'],
+                    ]],
                 ],
             ],
             'An omitted variable for a nested operation with a default (PHP runs the default, Rust runs nothing)' => [
