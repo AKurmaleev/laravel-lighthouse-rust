@@ -1156,6 +1156,14 @@ pub(super) fn inject(
     }
     for (name, value) in values {
         set_path(args, name, value);
+        if plan.resolver.passes_args()
+            && let Some((argument, path)) = name.split_once('.')
+            && let Some(def) = plan.field.args.iter().find(|def| def.name == argument)
+            && let Some(fields) = input_fields(document, &def.ty)
+            && let Some(Json::Object(row)) = args.get_mut(argument)
+        {
+            protect_injection(document, fields, row, path);
+        }
     }
 }
 
@@ -1180,6 +1188,59 @@ fn set_path(args: &mut Row, path: &str, value: Json) {
     }
 
     current.insert(last.to_owned(), value);
+}
+
+/// After validation, discard defaults that would replace the injection during @rename or @spread.
+/// A spread passes the injected field's output name up to the surrounding object.
+fn protect_injection<'a>(
+    document: &'a Document,
+    defs: &'a [InputValueDef],
+    row: &mut Row,
+    path: &'a str,
+) -> Option<&'a str> {
+    let (name, nested) = path
+        .split_once('.')
+        .map_or((path, None), |(key, rest)| (key, Some(rest)));
+    let def = defs.iter().find(|def| def.name == name);
+    if def.is_some_and(|def| def.has_directive("drop")) {
+        return None;
+    }
+    let mut target = def.map_or(name, final_name);
+    if let Some(path) = nested
+        && let Some(def) = def
+        && let Some(fields) = input_fields(document, &def.ty)
+        && let Some(Json::Object(child)) = row.get_mut(name)
+    {
+        let inner = protect_injection(document, fields, child, path)?;
+        if def.has_directive("spread") {
+            target = inner;
+        }
+    }
+    remove_default_aliases(document, defs, row, target, Some(name));
+    Some(target)
+}
+
+fn remove_default_aliases(
+    document: &Document,
+    defs: &[InputValueDef],
+    row: &mut Row,
+    target: &str,
+    keep: Option<&str>,
+) {
+    for def in defs {
+        if keep == Some(&def.name) || def.has_directive("drop") {
+            continue;
+        }
+        if def.has_directive("spread") {
+            if let Some(Json::Object(child)) = row.get_mut(&def.name)
+                && let Some(fields) = input_fields(document, &def.ty)
+            {
+                remove_default_aliases(document, fields, child, target, None);
+            }
+        } else if def.default.is_some() && final_name(def) == target {
+            row.remove(&def.name);
+        }
+    }
 }
 
 pub(super) fn final_name(def: &InputValueDef) -> &str {
