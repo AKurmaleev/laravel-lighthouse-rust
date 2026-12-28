@@ -84,20 +84,26 @@ fn missing_variables_for_operation(
 ) -> Result<Option<MissingVariables>, ServerError> {
     let mut missing = track_missing.then(HashSet::new);
     for def in &operation.variable_definitions {
-        if variables.contains_key(&def.node.name.node) || def.node.default_value.is_some() {
+        let name = &def.node.name.node;
+        let ty = &def.node.var_type.node;
+        let value = variables.get(name);
+        if !ty.nullable && matches!(value, Some(Value::Null)) {
+            return Err(ServerError::new(
+                format!("Variable \"${name}\" of non-null type \"{ty}\" must not be null."),
+                Some(def.pos),
+            ));
+        }
+        if value.is_some() || def.node.default_value.is_some() {
             continue;
         }
-        if !def.node.var_type.node.nullable {
+        if !ty.nullable {
             return Err(ServerError::new(
-                format!(
-                    "Variable \"${}\" of required type \"{}\" was not provided.",
-                    def.node.name.node, def.node.var_type.node
-                ),
+                format!("Variable \"${name}\" of required type \"{ty}\" was not provided."),
                 Some(def.pos),
             ));
         }
         if let Some(missing) = &mut missing {
-            missing.insert(def.node.name.node.clone());
+            missing.insert(name.clone());
         }
     }
 

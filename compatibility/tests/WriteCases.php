@@ -76,7 +76,7 @@ final class WriteCases
                     ],
                 ],
             ],
-            '@create with a null variable for a required argument is rejected before writing (error wording differs)' => [
+            '@create with a null variable for a required argument is rejected before writing' => [
                 'request' => [
                     'query' => 'mutation ($t: String!) { createTopic(name: $t) { id } }',
                     'variables' => ['t' => null],
@@ -86,15 +86,6 @@ final class WriteCases
                     'errors' => [
                         [
                             'message' => 'Variable "$t" of non-null type "String!" must not be null.',
-                            'path' => null,
-                        ],
-                    ],
-                ],
-                'rust' => [
-                    'data' => null,
-                    'errors' => [
-                        [
-                            'message' => 'Invalid value for argument "name", expected type "String"',
                             'path' => null,
                         ],
                     ],
