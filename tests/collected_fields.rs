@@ -550,6 +550,16 @@ async fn prepared_mutation_keeps_each_alias_arguments_and_rejects_conflicts_befo
     )
     .unwrap();
     let context = Context::new(Arc::new(NoData));
+    for missing in [
+        "mutation M($must: Int!) { write(id: 1) later: write(id: $must) @skip(if: true) }",
+        "mutation M($must: Int!) { write(id: 1) write(id: 1) ... on Mutation { later: write(id: $must) @skip(if: true) } }",
+    ] {
+        let errors = graphql.prepare(missing, context.clone()).await.err().unwrap();
+        assert_eq!(errors, graphql.validate_request(missing).await.unwrap_err());
+        assert_eq!(errors, graphql.execute(missing, context.clone()).await.errors);
+        assert!(errors[0].message.contains("$must"));
+        assert!(calls.lock().unwrap().is_empty());
+    }
     let invalid = "mutation { a: write(id: 1) ... on Mutation @skip(if: true) { a: write(id: 2) } }";
     let errors = graphql.prepare(invalid, context.clone()).await.err().unwrap();
     assert_eq!(errors, graphql.validate_request(invalid).await.unwrap_err());
@@ -569,4 +579,29 @@ async fn prepared_mutation_keeps_each_alias_arguments_and_rejects_conflicts_befo
         *calls.lock().unwrap(),
         vec![("a".to_owned(), json!(1), 2), ("b".to_owned(), json!(2), 1)]
     );
+}
+
+#[tokio::test]
+async fn missing_required_variable_is_reported_once_before_either_alias_runs() {
+    let graphql = GraphQL::build(
+        Lighthouse::new()
+            .schema_sdl(
+                r#"
+                type Query { box: Box @field(resolver: "Box") }
+                type Box { value(n: Int!): Int }
+            "#,
+            )
+            .resolver("Box", |_| async {
+                panic!("no resolver may run before variable coercion")
+            }),
+    )
+    .unwrap();
+    let query = "query M($n: Int!) { ... on Query { a: box { value(n: $n) }\n b: box { value(n: $n) } } }";
+    let context = Context::new(Arc::new(NoData));
+    let errors = graphql.validate_request(query).await.unwrap_err();
+    assert_eq!(errors.len(), 1);
+    assert!(errors[0].message.contains("$n"));
+    assert_eq!(errors[0].locations, [location_of(query, "$n:", 0)]);
+    assert_eq!(graphql.prepare(query, context.clone()).await.err().unwrap(), errors);
+    assert_eq!(graphql.execute(query, context).await.errors, errors);
 }
