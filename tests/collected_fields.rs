@@ -560,13 +560,41 @@ async fn prepared_mutation_keeps_each_alias_arguments_and_rejects_conflicts_befo
         assert!(errors[0].message.contains("$must"));
         assert!(calls.lock().unwrap().is_empty());
     }
-    let invalid = "mutation { a: write(id: 1) ... on Mutation @skip(if: true) { a: write(id: 2) } }";
-    let errors = graphql.prepare(invalid, context.clone()).await.err().unwrap();
-    assert_eq!(errors, graphql.validate_request(invalid).await.unwrap_err());
+    for invalid in [
+        Request::new("mutation { a: write(id: 1) ... on Mutation @skip(if: true) { a: write(id: 2) } }"),
+        Request::new(
+            "mutation Save { write(id: 1) }
+             mutation Other($hide: Boolean!) { a: write(id: 2) ...Another @skip(if: $hide) }
+             fragment Another on Mutation { a: write(id: 1) }",
+        )
+        .operation_name("Save"),
+    ] {
+        let errors = graphql.prepare(invalid.clone(), context.clone()).await.err().unwrap();
+        assert_eq!(errors, graphql.validate_request(invalid.clone()).await.unwrap_err());
+        assert_eq!(errors, graphql.execute(invalid.clone(), context.clone()).await.errors);
+        assert_eq!(
+            errors[0].locations,
+            [
+                location_of(&invalid.query, "a:", 0),
+                location_of(&invalid.query, "a:", 1)
+            ]
+        );
+        assert!(calls.lock().unwrap().is_empty());
+    }
+
+    let query = "mutation Save($id: Int) { write(id: 1)\n later: write(id: $id) }";
+    let invalid = Request::new(query).variables(laravel_lighthouse::Variables::from_json(json!({ "id": 2 })));
+    let errors = graphql.validate_request(invalid.clone()).await.unwrap_err();
+    assert_eq!(errors.len(), 1);
     assert_eq!(
         errors[0].locations,
-        [location_of(invalid, "a:", 0), location_of(invalid, "a:", 1)]
+        [location_of(query, "$id", 0), location_of(query, "$id", 1)]
     );
+    assert_eq!(
+        errors,
+        graphql.prepare(invalid.clone(), context.clone()).await.err().unwrap()
+    );
+    assert_eq!(errors, graphql.execute(invalid, context.clone()).await.errors);
     assert!(calls.lock().unwrap().is_empty());
 
     let request = graphql

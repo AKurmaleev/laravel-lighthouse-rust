@@ -152,25 +152,31 @@ async fn the_named_operation_supplies_the_default() {
     }
 }
 
-/// Defaults that are not Boolean stay out of the request, so these arguments are accepted as before.
+#[tokio::test]
+async fn a_null_variable_default_does_not_satisfy_a_required_position() {
+    for (query, ty) in [
+        ("query($v: String = null) { echo(s: $v) }", "String"),
+        ("query($v: Int = null) { input(i: {m: $v}) }", "Int"),
+        ("query($v: Int = null) { list(l: [1, $v]) }", "Int"),
+    ] {
+        let (response, calls) = execute(Request::new(query)).await;
+        assert_eq!(
+            response["errors"][0]["message"],
+            format!(r#"Variable "$v" of type "{ty}" used in position expecting type "{ty}!"."#),
+            "{query}"
+        );
+        assert_eq!(calls, 0, "{query}");
+    }
+}
+
+/// A default on the argument or a non-null default on the variable makes the position valid.
 #[tokio::test]
 async fn other_defaults_leave_argument_validation_unchanged() {
     for (query, field, received) in [
-        ("query($v: String = null) { echo(s: $v) }", "echo", r#"{"s":null}"#),
         (
             "query($v: String = null) { fallback(s: $v) }",
             "fallback",
             r#"{"s":null}"#,
-        ),
-        (
-            "query($v: Int = null) { input(i: {m: $v}) }",
-            "input",
-            r#"{"i":{"m":null}}"#,
-        ),
-        (
-            "query($v: Int = null) { list(l: [1, $v]) }",
-            "list",
-            r#"{"l":[1,null]}"#,
         ),
         (
             r#"query($v: Int = 1) { input(i: {n: $v, m: "text"}) }"#,
@@ -183,6 +189,45 @@ async fn other_defaults_leave_argument_validation_unchanged() {
         assert_eq!(response, json!({ "data": { field: received } }), "{query}");
         assert_eq!(calls, 1, "{query}");
     }
+}
+
+#[tokio::test]
+async fn an_input_field_default_only_relaxes_that_fields_outer_type() {
+    let graphql = GraphQL::build(
+        Lighthouse::new()
+            .schema_sdl("input Window { sizes: [Int!]! = [1] } type Query { search(window: Window): Int }"),
+    )
+    .unwrap();
+    graphql
+        .validate_request("query($v: [Int!]) { search(window: {sizes: $v}) }")
+        .await
+        .unwrap();
+    let errors = graphql
+        .validate_request("query($v: [Int]) { search(window: {sizes: $v}) }")
+        .await
+        .unwrap_err();
+    assert_eq!(
+        errors[0].message,
+        r#"Variable "$v" of type "[Int]" used in position expecting type "[Int!]!"."#
+    );
+}
+
+#[tokio::test]
+async fn variables_inside_a_scalar_list_literal_keep_the_scalar_type() {
+    let graphql =
+        GraphQL::build(Lighthouse::new().schema_sdl("scalar JSON type Query { echo(payload: JSON!): Int }")).unwrap();
+    graphql
+        .validate_request("query($v: JSON) { echo(payload: [[$v]]) }")
+        .await
+        .unwrap();
+    let errors = graphql
+        .validate_request("query($v: Int) { echo(payload: [[$v]]) }")
+        .await
+        .unwrap_err();
+    assert_eq!(
+        errors[0].message,
+        r#"Variable "$v" of type "Int" used in position expecting type "JSON"."#
+    );
 }
 
 /// A Boolean default is now part of the request, so the engine checks the whole argument that uses it.

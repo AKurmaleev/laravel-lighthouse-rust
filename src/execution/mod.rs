@@ -20,6 +20,7 @@ mod prepared;
 mod resolve;
 mod uploads;
 mod value;
+mod variable_positions;
 
 use std::sync::Arc;
 
@@ -50,6 +51,13 @@ pub struct GraphQL {
     schema: Schema,
     shared: Arc<Shared>,
     tracks_missing_variables: bool,
+}
+
+/// Only the selected operation needs an execution plan. Other operations can still have conflicts.
+#[derive(Default)]
+struct Preparation {
+    collect: bool,
+    check_only: Vec<(crate::engine::Pos, crate::engine::Name)>,
 }
 
 impl std::fmt::Debug for GraphQL {
@@ -655,12 +663,12 @@ impl GraphQL {
         context: Context,
     ) -> crate::engine::Response {
         if !prepared::is_prepared(&request) {
-            let collect = match self.preflight(&mut request) {
-                Ok(collect) => collect,
-                Err(error) => return crate::engine::Response::from_errors(vec![error]),
+            let preparation = match self.preflight(&mut request) {
+                Ok(preparation) => preparation,
+                Err(errors) => return crate::engine::Response::from_errors(errors),
             };
-            if collect {
-                request = match Box::pin(self.prepare_operation(request, collect)).await {
+            if preparation.collect || !preparation.check_only.is_empty() {
+                request = match Box::pin(self.prepare_operation(request, preparation)).await {
                     Ok(prepared) => prepared,
                     Err(errors) => return crate::engine::Response::from_errors(errors),
                 };
@@ -670,31 +678,46 @@ impl GraphQL {
     }
 
     /// Check the original document before any fields are combined or skipped.
-    fn preflight(&self, request: &mut crate::engine::Request) -> Result<bool, crate::engine::ServerError> {
+    fn preflight(&self, request: &mut crate::engine::Request) -> Result<Preparation, Vec<crate::engine::ServerError>> {
         let name = request.operation_name.clone();
         let mut variables = std::mem::take(&mut request.variables);
-        let document = request.parsed_query()?;
+        let document = request.parsed_query().map_err(|error| vec![error])?;
         let Some(operation) = analysis::operation(document, name.as_deref()) else {
             // Let the engine report unknown or ambiguous operation names.
             request.variables = variables;
-            return Ok(false);
+            return Ok(Preparation::default());
         };
         if let Some(max) = self.shared.lighthouse.settings.max_query_complexity {
             let complexity = analysis::complexity(&self.shared, operation, &document.fragments, &variables);
             if complexity > max {
-                return Err(crate::engine::ServerError::new(
+                return Err(vec![crate::engine::ServerError::new(
                     format!("Max query complexity should be {max} but got {complexity}."),
                     None,
-                ));
+                )]);
             }
         }
-        let missing = analysis::prepare_variables(operation, &mut variables, self.tracks_missing_variables)?;
-        let collect = collection::needed(&self.shared.document, operation, &document.fragments);
+        variable_positions::validate(self.schema.registry(), document)?;
+        let missing = analysis::prepare_variables(operation, &mut variables, self.tracks_missing_variables)
+            .map_err(|error| vec![error])?;
+
+        let mut preparation = Preparation::default();
+        for (key, definition) in document.operations.iter() {
+            if !collection::needed(&self.shared.document, &definition.node, &document.fragments) {
+                continue;
+            }
+            if let Some(key) = key
+                && name.as_deref().is_some_and(|selected| selected != key.as_str())
+            {
+                preparation.check_only.push((definition.pos, key.clone()));
+            } else {
+                preparation.collect = true;
+            }
+        }
         request.variables = variables;
         if let Some(missing) = missing {
             request.data.insert(missing);
         }
-        Ok(collect)
+        Ok(preparation)
     }
 
     async fn run_request(&self, mut request: crate::engine::Request, context: Context) -> crate::engine::Response {

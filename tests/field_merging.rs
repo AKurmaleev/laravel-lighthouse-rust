@@ -332,15 +332,21 @@ async fn introspection_fields_follow_the_rule() {
 }
 
 #[tokio::test]
-async fn only_the_selected_operation_is_checked() {
+async fn each_operation_must_merge_even_when_another_is_selected() {
     let query = "query A { obj { v: a } obj { v: b } } query B { ping ... on Query { ping } }";
-    assert!(
-        rejection(Request::new(query).operation_name("A"))
-            .await
-            .contains(FIELDS)
-    );
-    let (response, _) = execute(Request::new(query).operation_name("B")).await;
-    assert_eq!(response, json!({ "data": { "ping": 1 } }));
+    for selected in ["A", "B"] {
+        assert!(
+            rejection(Request::new(query).operation_name(selected))
+                .await
+                .contains(FIELDS)
+        );
+    }
+
+    // The same key belongs to a different group in each operation. Only the selected operation needs variable values.
+    let valid = "mutation A { v: save } query B($x: Int!) { v: ping(x: $x) v: ping(x: $x) }";
+    let (response, fields) = execute(Request::new(valid).operation_name("A")).await;
+    assert_eq!(response, json!({ "data": { "v": 1 } }));
+    assert_eq!(fields, ["save"]);
 }
 
 /// The engine's own errors come first. The check never sees a fragment that spreads itself or an unknown name.

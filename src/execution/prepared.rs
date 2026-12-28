@@ -2,6 +2,7 @@
 
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
+use super::{Preparation, merging};
 use crate::engine::extensions::{ExtensionContext, NextValidation};
 use crate::engine::parser::types::ExecutableDocument;
 use crate::engine::{ServerError, ServerResult, ValidationResult};
@@ -112,19 +113,18 @@ impl GraphQL {
         &self,
         mut request: crate::engine::Request,
     ) -> Result<crate::engine::Request, Vec<ResponseError>> {
-        let collect = self
-            .preflight(&mut request)
-            .map_err(|error| vec![crate::engine::response_error(error)])?;
-        self.prepare_operation(request, collect)
-            .await
-            .map_err(|errors| errors.into_iter().map(crate::engine::response_error).collect())
+        let result = match self.preflight(&mut request) {
+            Ok(preparation) => self.prepare_operation(request, preparation).await,
+            Err(errors) => Err(errors),
+        };
+        result.map_err(|errors| errors.into_iter().map(crate::engine::response_error).collect())
     }
 
     /// Validate the request without running resolvers, then collect its active field selection.
     pub(super) async fn prepare_operation(
         &self,
         mut request: crate::engine::Request,
-        collect: bool,
+        mut preparation: Preparation,
     ) -> Result<crate::engine::Request, Vec<ServerError>> {
         let captured = Arc::new(OnceLock::new());
         let mut document = request.parsed_query().map_err(|error| vec![error])?.clone();
@@ -145,7 +145,12 @@ impl GraphQL {
             )]
         })?;
 
-        if collect {
+        // Validate other operations in source order without applying the selected operation's variables.
+        preparation.check_only.sort_unstable_by_key(|(pos, _)| *pos);
+        for (_, name) in preparation.check_only {
+            merging::check(&self.shared.document, &document, Some(&name), None).map_err(|error| vec![*error])?;
+        }
+        if preparation.collect {
             let plan = super::collection::Collected::new(
                 &self.shared.document,
                 &mut document,
