@@ -259,6 +259,20 @@ async fn variables_are_checked_before_any_field_runs() {
             request_error(),
         ),
         case(
+            "null for a non-null variable at a nullable argument after an earlier mutation field",
+            "mutation($v: Int!) { slowSave save(x: $v) }",
+            json!({ "v": null }),
+            None,
+            request_error(),
+        ),
+        case(
+            "null for a non-null variable with a default on a skipped field",
+            "mutation($v: Int! = 3) { slowSave save(x: $v) @skip(if: true) }",
+            json!({ "v": null }),
+            None,
+            request_error(),
+        ),
+        case(
             "missing variable in the selected operation",
             "query Needs($v: Int!) { required(n: $v) } query Other { one }",
             json!({}),
