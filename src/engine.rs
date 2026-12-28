@@ -126,6 +126,31 @@ pub(crate) fn response(response: Response) -> request::Response {
     }
 }
 
+fn response_segment(segment: PathSegment) -> request::PathSegment {
+    match segment {
+        PathSegment::Field(name) => request::PathSegment::Field(name),
+        PathSegment::Index(index) => request::PathSegment::Index(index),
+    }
+}
+
+// The engine links each response position to its parent, starting at the current field.
+pub(crate) fn collect_path<T>(node: &QueryPathNode<'_>, convert: impl FnMut(PathSegment) -> T) -> Vec<T> {
+    let mut path: Vec<_> = std::iter::once(node)
+        .chain(node.parents())
+        .map(|node| match node.segment {
+            QueryPathSegment::Name(name) => PathSegment::Field(name.to_owned()),
+            QueryPathSegment::Index(index) => PathSegment::Index(index),
+        })
+        .map(convert)
+        .collect();
+    path.reverse();
+    path
+}
+
+pub(crate) fn resolver_path(node: &QueryPathNode<'_>) -> std::sync::Arc<[request::PathSegment]> {
+    collect_path(node, response_segment).into()
+}
+
 /// An engine error with its position and path.
 pub(crate) fn response_error(error: ServerError) -> request::ResponseError {
     let mut converted = request::ResponseError::new(error.message);
@@ -137,14 +162,7 @@ pub(crate) fn response_error(error: ServerError) -> request::ResponseError {
             column: position.column,
         })
         .collect();
-    converted.path = error
-        .path
-        .into_iter()
-        .map(|segment| match segment {
-            PathSegment::Field(name) => request::PathSegment::Field(name),
-            PathSegment::Index(index) => request::PathSegment::Index(index),
-        })
-        .collect();
+    converted.path = error.path.into_iter().map(response_segment).collect();
     converted.extensions = error_extensions(error.extensions);
     converted
 }
