@@ -97,18 +97,29 @@ async fn null_moves_up_through_lists() {
         // 6.4.3: the path of a null item ends with its index.
         failing(
             "null item in [Int!]",
-            "{ intsOfStrict }",
-            json!({ "intsOfStrict": null }),
-            &[json!(["intsOfStrict", 1])],
-        )
-        .known_failure("null is accepted as an item of a list of non-null leaves"),
+            "{ result: intsOfStrict one }",
+            json!({ "result": null, "one": 1 }),
+            &[json!(["result", 1])],
+        ),
         failing(
             "null item in [[Int!]]",
             "{ matrixOfStrict }",
             json!({ "matrixOfStrict": [[1, 2], [], null] }),
             &[json!(["matrixOfStrict", 2, 1])],
+        ),
+        failing(
+            "invalid custom scalar before a null item",
+            "{ strictShouts one }",
+            json!({ "strictShouts": null, "one": 1 }),
+            &[json!(["strictShouts", 1])],
+        ),
+        failing(
+            "null item in a required mutation list stops later mutations",
+            "mutation { result: strictIntsWithNull save }",
+            Value::Null,
+            &[json!(["result", 1])],
         )
-        .known_failure("null is accepted as an item of a list of non-null leaves"),
+        .resolves(&["strictIntsWithNull"]),
     ])
     .await;
 }

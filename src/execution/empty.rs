@@ -1,67 +1,137 @@
-//! Objects without a selected field.
+//! Paths that need special GraphQL value completion.
+//!
+//! `FieldValue::list` has no `None` item representation, and the resolve hook only sees a path and type. Therefore
+//! explicit null list items are recorded here before `FieldValue::NULL` is handed to the engine.
 //!
 //! The engine completes an object to `null` when its selection set adds no field, because every field is skipped or
 //! belongs to a fragment on another type. The GraphQL specification asks for `{}`. The engine returns the same `null`
 //! when it drops the only field of an object for a missing variable, or for a `null` list item. So the resolver of a
 //! field notes the objects that are really empty, and `NullPropagation` completes those.
 
-use std::collections::HashSet;
-use std::sync::{Mutex, PoisonError};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use super::analysis::Fragments;
+use crate::engine::QueryPathSegment;
 use crate::engine::parser::types::{Selection, SelectionSet};
 use crate::engine::{Context, QueryPathNode};
 use crate::schema::{Document, Kind};
 
-/// The response paths of the empty objects of one request.
+/// A response-path trie with completion markers at object and list positions.
 #[derive(Default)]
-pub(super) struct EmptyObjects(Mutex<HashSet<Vec<String>>>);
+struct PathNode {
+    fields: HashMap<String, PathNode>,
+    items: HashMap<usize, PathNode>,
+    null_indexes: HashSet<usize>,
+    empty_object: bool,
+}
 
-impl EmptyObjects {
-    pub(super) fn contains(&self, path: &QueryPathNode<'_>) -> bool {
-        let paths = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        !paths.is_empty() && paths.contains(&path.to_string_vec())
+impl PathNode {
+    fn at_mut(&mut self, path: &QueryPathNode<'_>) -> &mut PathNode {
+        let node = if let Some(parent) = path.parent {
+            self.at_mut(parent)
+        } else {
+            self
+        };
+        match path.segment {
+            QueryPathSegment::Name(name) => node.fields.entry(name.to_owned()).or_default(),
+            QueryPathSegment::Index(index) => node.items.entry(index).or_default(),
+        }
+    }
+
+    fn at(&self, path: &QueryPathNode<'_>) -> Option<&PathNode> {
+        let node = if let Some(parent) = path.parent {
+            self.at(parent)?
+        } else {
+            self
+        };
+        match path.segment {
+            QueryPathSegment::Name(name) => node.fields.get(name),
+            QueryPathSegment::Index(index) => node.items.get(&index),
+        }
     }
 }
 
-/// Finds the empty objects in the result of one field.
+/// Completion markers for one request.
+#[derive(Default)]
+pub(super) struct Completion(OnceLock<Mutex<PathNode>>);
+
+impl Completion {
+    fn markers(&self) -> MutexGuard<'_, PathNode> {
+        self.0
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn contains(&self, path: &QueryPathNode<'_>, matches: impl FnOnce(&PathNode) -> bool) -> bool {
+        self.0.get().is_some_and(|markers| {
+            markers
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .at(path)
+                .is_some_and(matches)
+        })
+    }
+
+    pub(super) fn contains_empty_object(&self, path: &QueryPathNode<'_>) -> bool {
+        self.contains(path, |node| node.empty_object)
+    }
+
+    pub(super) fn contains_null_item(&self, path: &QueryPathNode<'_>) -> bool {
+        let QueryPathSegment::Index(index) = path.segment else {
+            return false;
+        };
+        let Some(parent) = path.parent else { return false };
+        self.contains(parent, |node| node.null_indexes.contains(&index))
+    }
+}
+
+/// A stack-local path cursor shared by list and object completion.
+#[derive(Clone, Copy)]
 pub(super) struct Finder<'a> {
     schema: &'a Document,
     fragments: &'a Fragments,
     set: &'a SelectionSet,
-    found: &'a EmptyObjects,
-    path: Vec<String>,
+    can_be_empty: bool,
+    found: &'a Completion,
+    path: QueryPathNode<'a>,
 }
 
 impl<'a> Finder<'a> {
-    /// `None` if the selection set has a field for every type, as nearly all have.
+    /// Create a cursor for output that may contain list items or objects with empty selections.
     pub(super) fn new(schema: &'a Document, ctx: &Context<'a>) -> Option<Self> {
         let set = &ctx.item.node.selection_set.node;
-        if set.items.iter().any(|item| matches!(item.node, Selection::Field(_))) {
-            return None;
-        }
+        let found = ctx.data_opt()?;
+        let path = ctx.path_node?;
         Some(Self {
             schema,
             fragments: &ctx.query_env.fragments,
             set,
-            found: ctx.data_opt()?,
-            path: ctx.path_node.as_ref()?.to_string_vec(),
+            can_be_empty: !set.items.iter().any(|item| matches!(item.node, Selection::Field(_))),
+            found,
+            path,
         })
     }
 
-    pub(super) fn enter(&mut self, index: usize) {
-        self.path.push(index.to_string());
+    pub(super) fn item(&self, index: usize) -> Finder<'_> {
+        Finder {
+            path: QueryPathNode {
+                parent: Some(&self.path),
+                segment: QueryPathSegment::Index(index),
+            },
+            ..*self
+        }
     }
 
-    pub(super) fn leave(&mut self) {
-        self.path.pop();
+    pub(super) fn null_item(&self, index: usize) {
+        self.found.markers().at_mut(&self.path).null_indexes.insert(index);
     }
 
     /// Note the object at the current path if nothing is selected for its type.
     pub(super) fn object(&self, name: &str) {
-        if !self.selects_a_field(self.set, name) {
-            let mut paths = self.found.0.lock().unwrap_or_else(PoisonError::into_inner);
-            paths.insert(self.path.clone());
+        if self.can_be_empty && !self.selects_a_field(self.set, name) {
+            self.found.markers().at_mut(&self.path).empty_object = true;
         }
     }
 

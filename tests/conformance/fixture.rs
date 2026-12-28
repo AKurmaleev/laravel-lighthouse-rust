@@ -87,6 +87,7 @@ type Query {
     unknownColor: Color @field(resolver: "Fixed")
     colors: [Color] @field(resolver: "Fixed")
     shout: Shout @field(resolver: "Fixed")
+    strictShouts: [Shout!] @field(resolver: "Fixed")
     brokenShout: Shout @field(resolver: "Fixed")
     leafAsList: [Int] @field(resolver: "Fixed")
     listAsLeaf: Int @field(resolver: "Fixed")
@@ -98,6 +99,7 @@ type Query {
 type Mutation {
     save(x: Int): Int @field(resolver: "Count")
     slowSave: Int @field(resolver: "SlowCount")
+    strictIntsWithNull: [Int!]! @field(resolver: "Fixed")
     touch: Box @field(resolver: "Fixed")
     fail: Int @field(resolver: "Fail")
     failStrict: Int! @field(resolver: "Fail")
@@ -145,7 +147,7 @@ fn fixed(info: &ResolveInfo) -> Value {
         "box" | "strictBox" | "touch" => json!({ "id": 1, "a": 1, "b": 2 }),
         "boxesWithNull" => json!([{ "id": 1, "a": 1, "b": 2 }, null]),
         "boxGrid" => json!([[{ "id": 1, "a": 1, "b": 2 }], [], [{ "id": 3, "a": 3, "b": 4 }]]),
-        "ints" | "intsOfStrict" => json!([1, null, 3]),
+        "ints" | "intsOfStrict" | "strictIntsWithNull" => json!([1, null, 3]),
         "matrix" | "matrixOfStrict" => json!([[1, 2], [], [3, null]]),
         "matrixWithNull" => json!([[1], null]),
         "empty" => json!([]),
@@ -173,6 +175,7 @@ fn fixed(info: &ResolveInfo) -> Value {
         "unknownColor" => json!("PINK"),
         "colors" => json!(["RED", "PINK", "BLUE"]),
         "shout" => json!("hi"),
+        "strictShouts" => json!(["ok", 5, null]),
         "brokenShout" | "leafAsList" | "leafAsObject" => json!(5),
         "listAsLeaf" => json!([1]),
         other => panic!("no fixed result for {}.{other}", info.parent_type()),
