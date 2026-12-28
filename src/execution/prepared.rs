@@ -147,14 +147,22 @@ impl GraphQL {
             )]
         })?;
 
-        // Check every operation that does not need an execution plan, in source order.
-        preparation.check_only.sort_unstable_by_key(|(pos, _)| *pos);
-        for (_, name) in preparation.check_only {
-            if let Err(error) = merging::check(&self.shared.document, &document, name.as_deref(), None) {
+        let check = |name: Option<&str>| merging::check(&self.shared.document, &document, name, None);
+        for name in preparation.check_only {
+            if let Err(error) = check(name.as_deref()) {
                 preparation.errors.push(*error);
             }
         }
         if !preparation.errors.is_empty() {
+            // Collection normally checks the selected operation. We won't build a plan on this path.
+            if preparation.collect
+                && let Err(error) = check(execution.operation_name.as_deref())
+            {
+                preparation.errors.push(*error);
+            }
+            // A conflict in a shared fragment can be reached from several operations.
+            preparation.errors.sort_by(|a, b| a.locations.cmp(&b.locations));
+            preparation.errors.dedup();
             return Err(preparation.errors);
         }
         if preparation.collect {

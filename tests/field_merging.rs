@@ -349,6 +349,28 @@ async fn each_operation_must_merge_even_when_another_is_selected() {
     assert_eq!(fields, ["save"]);
 }
 
+#[tokio::test]
+async fn conflicts_in_both_operations_are_reported_in_source_order() {
+    let query = "mutation Change { make { x: a } make { x: b } } query Other { obj { y: a } obj { y: b } }";
+    for selected in ["Change", "Other"] {
+        let (response, fields) = execute(Request::new(query).operation_name(selected)).await;
+        assert!(fields.is_empty(), "{fields:?}");
+        let errors = response["errors"].as_array().unwrap();
+        assert_eq!(errors.len(), 2, "{response}");
+        for (error, key) in errors.iter().zip(["x", "y"]) {
+            let message = error["message"].as_str().unwrap();
+            assert!(message.starts_with(&format!(r#"Fields "{key}" conflict"#)), "{message}");
+        }
+    }
+
+    let shared = "query A { ...F } query B { ...F } fragment F on Query { obj { x: a } obj { x: b } }";
+    assert!(
+        rejection(Request::new(shared).operation_name("A"))
+            .await
+            .contains(FIELDS)
+    );
+}
+
 /// The engine's own errors come first. The check never sees a fragment that spreads itself or an unknown name.
 #[tokio::test]
 async fn invalid_documents_are_reported_by_the_engine() {

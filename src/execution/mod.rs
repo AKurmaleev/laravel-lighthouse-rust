@@ -57,7 +57,7 @@ pub struct GraphQL {
 #[derive(Default)]
 struct Preparation {
     collect: bool,
-    check_only: Vec<(crate::engine::Pos, Option<crate::engine::Name>)>,
+    check_only: Vec<Option<crate::engine::Name>>,
     errors: Vec<crate::engine::ServerError>,
 }
 
@@ -707,7 +707,7 @@ impl GraphQL {
             if selected && invalid.is_empty() {
                 preparation.collect = true;
             } else {
-                preparation.check_only.push((definition.pos, key.cloned()));
+                preparation.check_only.push(key.cloned());
             }
         }
         if !invalid.is_empty() {
