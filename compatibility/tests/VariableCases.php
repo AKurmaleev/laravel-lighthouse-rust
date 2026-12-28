@@ -22,6 +22,16 @@ final class VariableCases
                     'errors' => [['message' => 'Variable "$name" of required type "String!" was not provided.', 'path' => null]],
                 ],
             ],
+            'An explicit null for a non-null variable prevents earlier mutation fields from writing' => [
+                'request' => [
+                    'query' => 'mutation ($summary: String!) { createTopic(name: "New") { id } renameArticle(id: 100, summary: $summary) { id } }',
+                    'variables' => ['summary' => null],
+                ],
+                'expected' => [
+                    'data' => null,
+                    'errors' => [['message' => 'Variable "$summary" of non-null type "String!" must not be null.', 'path' => null]],
+                ],
+            ],
             '@skip takes a true variable default' => [
                 'request' => [
                     'query' => 'query ($s: Boolean = true) { articles { id title @skip(if: $s) } }',
