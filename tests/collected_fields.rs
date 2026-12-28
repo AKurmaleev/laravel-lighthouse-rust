@@ -324,10 +324,32 @@ async fn prepared_execution_reuses_strict_validation_for_plain_and_repeated_fiel
     assert_eq!(validations.load(Ordering::SeqCst), 4);
     assert_eq!(resolvers.load(Ordering::SeqCst), 2);
 
-    let response = graphql.execute(Request::new("{ ping(value: \"bad\") }"), context).await;
+    let response = graphql
+        .execute(Request::new("{ ping(value: \"bad\") }"), context.clone())
+        .await;
     assert!(!response.errors.is_empty());
     assert_eq!(validations.load(Ordering::SeqCst), 5);
     assert_eq!(resolvers.load(Ordering::SeqCst), 2);
+
+    let prepared = graphql
+        .prepare(
+            Request::new(
+                r#"query A($v: Boolean!) { ...Shared @include(if: $v) }
+                   query B($v: Counted!) { ...F ...Shared }
+                   fragment Shared on Query { extra: ping(value: "ok") }
+                   fragment F on Query { ping(value: $v) }"#,
+            )
+            .operation_name("A")
+            .variables(laravel_lighthouse::Variables::from_json(json!({ "v": true }))),
+            context,
+        )
+        .await
+        .unwrap();
+    assert_eq!(validations.load(Ordering::SeqCst), 6);
+    assert_eq!(resolvers.load(Ordering::SeqCst), 2);
+    assert_eq!(prepared.execute().await.data, json!({ "extra": 42 }));
+    assert_eq!(validations.load(Ordering::SeqCst), 6);
+    assert_eq!(resolvers.load(Ordering::SeqCst), 3);
 }
 
 #[tokio::test]

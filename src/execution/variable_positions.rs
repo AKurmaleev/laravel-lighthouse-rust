@@ -1,6 +1,6 @@
 //! Check variable declarations against input positions before substituting runtime values (§5.8.5).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use indexmap::IndexMap;
 
@@ -9,7 +9,7 @@ use crate::engine::parser::types::{
     BaseType, Directive, ExecutableDocument, OperationDefinition, Selection, Type, VariableDefinition,
 };
 use crate::engine::registry::{MetaInputValue, MetaType, MetaTypeName, Registry};
-use crate::engine::{Name, Pos, Positioned, QueryValue, ServerError, Value};
+use crate::engine::{Name, Pos, Positioned, QueryValue, ServerError, Value, Variables};
 
 /// The parser keeps positions only on argument roots. For a nested value, remember which
 /// variable token within the argument caused the error.
@@ -40,10 +40,26 @@ pub(super) fn locate(invalid: Vec<InvalidUsage>, query: &str) -> Vec<ServerError
     errors
 }
 
-/// The executable schema also describes the arguments of built-in directives and introspection fields.
-pub(super) fn invalid_usages(schema: &Registry, document: &ExecutableDocument) -> Vec<InvalidUsage> {
+struct Argument<'a> {
+    input: &'a MetaInputValue,
+    value: &'a QueryValue,
+    selected: bool,
+    fragment: bool,
+    supplied: bool,
+}
+
+/// Check variable positions in every operation. In a document with multiple operations,
+/// remember each argument containing variables once, even in a shared fragment.
+pub(super) fn check(
+    schema: &Registry,
+    document: &ExecutableDocument,
+    selected: Option<&str>,
+    values: Option<&Variables>,
+) -> (Vec<InvalidUsage>, bool) {
     let mut errors = Vec::new();
-    for (_, operation) in document.operations.iter() {
+    let mut arguments = BTreeMap::new();
+    let values = values.filter(|_| document.operations.iter().len() > 1);
+    for (name, operation) in document.operations.iter() {
         let definitions = &operation.node.variable_definitions;
         if definitions.is_empty() {
             continue;
@@ -52,28 +68,60 @@ pub(super) fn invalid_usages(schema: &Registry, document: &ExecutableDocument) -
             schema,
             variables: definitions.iter().map(|def| (&def.node.name.node, def)).collect(),
             errors: &mut errors,
+            arguments: &mut arguments,
+            values,
+            selected: name.map(Name::as_str) == selected,
         };
         checker.operation(&operation.node, &document.fragments);
     }
-    errors
+    // The engine visits named fragments before it enters any operation. If it can
+    // substitute a value in an unrelated fragment, handle variable arguments here.
+    let scoped = arguments
+        .values()
+        .any(|arg| arg.fragment && !arg.selected && arg.supplied);
+    if errors.is_empty() {
+        for (pos, arg) in arguments {
+            if arg.selected && !scoped {
+                continue; // The engine can check this argument itself.
+            }
+            if !valid_input(schema, &arg.input.ty, arg.value, values.filter(|_| arg.selected)) {
+                errors.push(InvalidUsage {
+                    error: ServerError::new(
+                        format!(
+                            r#"Invalid value for argument "{}", expected type "{}""#,
+                            arg.input.name,
+                            MetaTypeName::create(&arg.input.ty).unwrap_non_null()
+                        ),
+                        None,
+                    ),
+                    argument: pos,
+                    occurrence: None,
+                });
+            }
+        }
+    }
+    (errors, scoped)
 }
 
 struct Checker<'a, 'e> {
     schema: &'a Registry,
     variables: HashMap<&'a Name, &'a Positioned<VariableDefinition>>,
     errors: &'e mut Vec<InvalidUsage>,
+    arguments: &'e mut BTreeMap<Pos, Argument<'a>>,
+    values: Option<&'e Variables>,
+    selected: bool,
 }
 
 impl<'a> Checker<'a, '_> {
     fn operation(&mut self, operation: &'a OperationDefinition, fragments: &'a Fragments) {
-        self.directives(&operation.directives);
+        self.directives(&operation.directives, false);
         // A shared fragment is checked once in each operation's variable scope, even when skipped.
         let mut visited = HashSet::new();
-        let mut pending = vec![(&operation.selection_set.node, root_type(operation.ty))];
-        while let Some((set, parent)) = pending.pop() {
+        let mut pending = vec![(&operation.selection_set.node, root_type(operation.ty), false)];
+        while let Some((set, parent, named)) = pending.pop() {
             let parent_type = self.schema.types.get(parent);
             for selection in &set.items {
-                self.directives(selection.node.directives());
+                self.directives(selection.node.directives(), named);
                 match &selection.node {
                     Selection::Field(field) => {
                         let field = &field.node;
@@ -83,9 +131,13 @@ impl<'a> Checker<'a, '_> {
                         let Some(def) = parent_type.and_then(|ty| ty.field_by_name(&field.name.node)) else {
                             continue;
                         };
-                        self.arguments(&field.arguments, &def.args);
+                        self.arguments(&field.arguments, &def.args, named);
                         if !field.selection_set.node.items.is_empty() {
-                            pending.push((&field.selection_set.node, MetaTypeName::concrete_typename(&def.ty)));
+                            pending.push((
+                                &field.selection_set.node,
+                                MetaTypeName::concrete_typename(&def.ty),
+                                named,
+                            ));
                         }
                     }
                     Selection::FragmentSpread(spread) => {
@@ -93,10 +145,11 @@ impl<'a> Checker<'a, '_> {
                         if visited.insert(name)
                             && let Some(fragment) = fragments.get(name)
                         {
-                            self.directives(&fragment.node.directives);
+                            self.directives(&fragment.node.directives, true);
                             pending.push((
                                 &fragment.node.selection_set.node,
                                 fragment.node.type_condition.node.on.node.as_str(),
+                                true,
                             ));
                         }
                     }
@@ -106,36 +159,51 @@ impl<'a> Checker<'a, '_> {
                             .type_condition
                             .as_ref()
                             .map_or(parent, |condition| condition.node.on.node.as_str());
-                        pending.push((&fragment.node.selection_set.node, on));
+                        pending.push((&fragment.node.selection_set.node, on, named));
                     }
                 }
             }
         }
     }
 
-    fn directives(&mut self, directives: &[Positioned<Directive>]) {
+    fn directives(&mut self, directives: &'a [Positioned<Directive>], named: bool) {
         for directive in directives {
             if let Some(def) = self.schema.directives.get(directive.node.name.node.as_str()) {
-                self.arguments(&directive.node.arguments, &def.args);
+                self.arguments(&directive.node.arguments, &def.args, named);
             }
         }
     }
 
     fn arguments(
         &mut self,
-        arguments: &[(Positioned<Name>, Positioned<QueryValue>)],
-        inputs: &IndexMap<String, MetaInputValue>,
+        arguments: &'a [(Positioned<Name>, Positioned<QueryValue>)],
+        inputs: &'a IndexMap<String, MetaInputValue>,
+        named: bool,
     ) {
         for (name, value) in arguments {
-            if let Some(input) = inputs.get(name.node.as_str()) {
-                self.value(value, input);
+            if let Some(input) = inputs.get(name.node.as_str())
+                && let Some(supplied) = self.value(value, input)
+            {
+                self.arguments
+                    .entry(name.pos)
+                    .or_insert(Argument {
+                        input,
+                        value: &value.node,
+                        selected: false,
+                        fragment: named,
+                        supplied,
+                    })
+                    .selected |= self.selected;
             }
         }
     }
 
-    fn value(&mut self, value: &Positioned<QueryValue>, input: &MetaInputValue) {
+    /// For an argument with variables in a multi-operation document, return whether
+    /// the engine would be able to substitute every variable in it.
+    fn value(&mut self, value: &Positioned<QueryValue>, input: &MetaInputValue) -> Option<bool> {
         // Count all variable tokens in source order, even in untyped parts of a custom scalar.
         let mut occurrence = 0;
+        let mut supplied = true;
         let mut pending = Vec::new();
         let mut next = Some((&value.node, Some(input.ty.as_str()), input.default_value.is_some()));
         while let Some((literal, ty, has_default)) = next {
@@ -146,6 +214,9 @@ impl<'a> Checker<'a, '_> {
                         self.usage(name, ty, has_default, value.pos, nested);
                     }
                     occurrence += 1;
+                    if let Some(values) = self.values {
+                        supplied &= values.contains_key(name);
+                    }
                 }
                 QueryValue::List(items) => {
                     // A custom scalar can itself accept a list literal. Its elements keep the scalar type.
@@ -173,6 +244,7 @@ impl<'a> Checker<'a, '_> {
             }
             next = pending.pop();
         }
+        (self.values.is_some() && occurrence > 0).then_some(supplied)
     }
 
     fn usage(&mut self, name: &Name, ty: &str, location_default: bool, argument: Pos, occurrence: Option<usize>) {
@@ -192,6 +264,59 @@ impl<'a> Checker<'a, '_> {
                 occurrence,
             });
         }
+    }
+}
+
+/// The engine skips an argument if any variable cannot be substituted. Check literal
+/// siblings as well, so an invalid list item cannot be hidden behind a missing variable.
+fn valid_input(schema: &Registry, ty: &str, value: &QueryValue, values: Option<&Variables>) -> bool {
+    if let QueryValue::Variable(name) = value {
+        return values
+            .and_then(|vars| vars.get(name))
+            .is_none_or(|value| valid_input(schema, ty, &value.clone().into_value(), None));
+    }
+    let ty = MetaTypeName::create(ty);
+    if matches!(value, QueryValue::Null) {
+        return !ty.is_non_null();
+    }
+    if let MetaTypeName::List(item) = ty.unwrap_non_null() {
+        return match value {
+            QueryValue::List(items) => items.iter().all(|v| valid_input(schema, item, v, values)),
+            _ => valid_input(schema, item, value, values),
+        };
+    }
+    let MetaTypeName::Named(name) = ty.unwrap_non_null() else {
+        return false;
+    };
+    match schema.types.get(name) {
+        Some(MetaType::InputObject { input_fields, .. }) => {
+            let QueryValue::Object(fields) = value else {
+                return false;
+            };
+            fields.keys().all(|key| input_fields.contains_key(key.as_str()))
+                && input_fields
+                    .values()
+                    .all(|field| match fields.get(field.name.as_str()) {
+                        Some(value) => valid_input(schema, &field.ty, value, values),
+                        None => field.default_value.is_some() || !MetaTypeName::create(&field.ty).is_non_null(),
+                    })
+        }
+        Some(MetaType::Enum { enum_values, .. }) => match value {
+            QueryValue::Enum(key) => enum_values.contains_key(key.as_str()),
+            QueryValue::String(key) => enum_values.contains_key(key),
+            _ => false,
+        },
+        Some(MetaType::Scalar {
+            is_valid: Some(check), ..
+        }) => {
+            // A scalar can accept a whole list or object. As in PHP's valueFromASTUntyped,
+            // variables inside that literal have no value outside their own operation.
+            value
+                .clone()
+                .into_const_with(|key| Ok::<_, ()>(values.and_then(|vars| vars.get(&key)).cloned().unwrap_or_default()))
+                .is_ok_and(|value| check(&value))
+        }
+        _ => true,
     }
 }
 

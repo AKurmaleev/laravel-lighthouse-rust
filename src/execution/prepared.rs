@@ -128,7 +128,14 @@ impl GraphQL {
     ) -> Result<crate::engine::Request, Vec<ServerError>> {
         let captured = Arc::new(OnceLock::new());
         let mut document = request.parsed_query().map_err(|error| vec![error])?.clone();
-        let mut execution = crate::engine::Request::new(request.query.clone()).variables(request.variables.clone());
+        let variables = if preparation.scoped_variables {
+            // Variable arguments were checked in their operation's scope. Keep their values
+            // for execution only, so document validation cannot leak them into other fragments.
+            std::mem::take(&mut request.variables)
+        } else {
+            request.variables.clone()
+        };
+        let mut execution = crate::engine::Request::new(request.query.clone()).variables(variables);
         execution.operation_name = request.operation_name.clone();
         execution.extensions = request.extensions.clone();
         execution.introspection_mode = request.introspection_mode;

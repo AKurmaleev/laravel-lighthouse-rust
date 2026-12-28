@@ -23,6 +23,38 @@ final class DocumentValidationCases
                     'add' => ['topics' => [[4, 'selected']]],
                 ],
             ],
+            'A fragment in another operation does not receive the selected variable value' => [
+                'request' => [
+                    'query' => 'mutation Change($v: String!) { createTopic(name: $v) { id } } query Inspect($v: Int!) { ...F } fragment F on Query { notes(afterId: $v) { id } }',
+                    'operationName' => 'Change',
+                    'variables' => ['v' => 'selected'],
+                ],
+                'expected' => [
+                    'data' => ['createTopic' => ['id' => '4']],
+                    'add' => ['topics' => [[4, 'selected']]],
+                ],
+            ],
+            'An invalid list item beside an unselected variable prevents the mutation from writing' => [
+                'request' => [
+                    'query' => 'mutation Change($v: String!) { createTopic(name: $v) { id } } query Inspect($v: String!) { ...F } fragment F on Query { notes(labels: [$v, 3]) { id } }',
+                    'operationName' => 'Change',
+                    'variables' => ['v' => 'selected'],
+                ],
+                'expected' => [
+                    'data' => null,
+                    'errors' => [[
+                        'message' => 'String cannot represent a non string value: 3',
+                        'path' => null,
+                    ]],
+                ],
+                'rust' => [
+                    'data' => null,
+                    'errors' => [[
+                        'message' => 'Invalid value for argument "labels", expected type "[String!]"',
+                        'path' => null,
+                    ]],
+                ],
+            ],
             'A nested field conflict in an unselected operation prevents the selected mutation from writing' => [
                 'request' => [
                     'query' => 'mutation Change { createTopic(name: "guarded") { id } } query Inspect { articles { writer { collision: id } writer { collision: name } } }',

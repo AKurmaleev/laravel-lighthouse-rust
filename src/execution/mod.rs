@@ -57,6 +57,7 @@ pub struct GraphQL {
 #[derive(Default)]
 struct Preparation {
     collect: bool,
+    scoped_variables: bool,
     check_only: Vec<Option<crate::engine::Name>>,
     errors: Vec<crate::engine::ServerError>,
 }
@@ -668,7 +669,11 @@ impl GraphQL {
                 Ok(preparation) => preparation,
                 Err(errors) => return crate::engine::Response::from_errors(errors),
             };
-            if preparation.collect || !preparation.check_only.is_empty() || !preparation.errors.is_empty() {
+            if preparation.collect
+                || preparation.scoped_variables
+                || !preparation.check_only.is_empty()
+                || !preparation.errors.is_empty()
+            {
                 request = match Box::pin(self.prepare_operation(request, preparation)).await {
                     Ok(prepared) => prepared,
                     Err(errors) => return crate::engine::Response::from_errors(errors),
@@ -697,8 +702,18 @@ impl GraphQL {
                 )]);
             }
         }
-        let invalid = variable_positions::invalid_usages(self.schema.registry(), document);
-        let mut preparation = Preparation::default();
+        // Include Boolean defaults in the values, but keep declaration errors ahead of value errors.
+        let missing = analysis::prepare_variables(operation, &mut variables, self.tracks_missing_variables);
+        let (invalid, scoped_variables) = variable_positions::check(
+            self.schema.registry(),
+            document,
+            name.as_deref(),
+            missing.is_ok().then_some(&variables),
+        );
+        let mut preparation = Preparation {
+            scoped_variables,
+            ..Preparation::default()
+        };
         for (key, definition) in document.operations.iter() {
             if !collection::needed(&self.shared.document, &definition.node, &document.fragments) {
                 continue;
@@ -715,8 +730,7 @@ impl GraphQL {
             preparation.errors = variable_positions::locate(invalid, &request.query);
             return Ok(preparation);
         }
-        let missing = analysis::prepare_variables(operation, &mut variables, self.tracks_missing_variables)
-            .map_err(|error| vec![error])?;
+        let missing = missing.map_err(|error| vec![error])?;
         request.variables = variables;
         if let Some(missing) = missing {
             request.data.insert(missing);
