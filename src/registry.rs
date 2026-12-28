@@ -99,6 +99,11 @@ impl ResolveInfo {
         }
     }
 
+    pub(crate) fn with_planned_field(mut self, field: ResolverField) -> Self {
+        self.field = field;
+        self
+    }
+
     /// The parent type name.
     #[must_use]
     pub fn parent_type(&self) -> &str {

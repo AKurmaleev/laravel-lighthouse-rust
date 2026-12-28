@@ -246,6 +246,15 @@ async fn middleware_cannot_replace_the_planned_selection_by_forwarding_other_inf
                     first.get_or_insert_with(|| info.clone()).clone()
                 };
                 Box::pin(async move { next.run(forwarded).await })
+            })
+            .field_middleware(|info, next| {
+                assert_eq!(json!(info.path()), json!([info.response_key()]));
+                let key = info.response_key().to_owned();
+                Box::pin(async move {
+                    let result = next.run(info).await?;
+                    assert_eq!(result, key);
+                    Ok(result)
+                })
             }),
     )
     .unwrap();

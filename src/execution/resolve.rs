@@ -260,7 +260,7 @@ pub(crate) async fn run(shared: &Shared, plan: &FieldPlan, call: Call<'_>) -> Re
         }
     }
 
-    if plan.middleware.is_empty() {
+    let Some((first, rest)) = plan.middleware.split_first() else {
         return finish(
             shared,
             plan,
@@ -279,7 +279,7 @@ pub(crate) async fn run(shared: &Shared, plan: &FieldPlan, call: Call<'_>) -> Re
             nested,
         )
         .await;
-    }
+    };
 
     let Some(field) = call.field else {
         return Err(Error::internal("Field middleware requires a collected selection."));
@@ -313,10 +313,12 @@ pub(crate) async fn run(shared: &Shared, plan: &FieldPlan, call: Call<'_>) -> Re
             finish(shared, plan, loader, resolved, prepared.builder(), nested).await
         })
     });
-    for middleware in plan.middleware.iter().rev() {
-        next = crate::schema::extensions::Next::new(move |info| middleware(info, next));
+    // A previous middleware may forward another call's info. Keep this field's selection and path.
+    for middleware in rest.iter().rev() {
+        next =
+            crate::schema::extensions::Next::new(move |info| middleware(info.with_planned_field(field.clone()), next));
     }
-    next.run(info).await
+    first(info, next).await
 }
 
 /// The rows checked by a same-model @canFind or @canQuery before a keyed write.
