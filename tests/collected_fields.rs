@@ -610,7 +610,7 @@ async fn prepared_mutation_keeps_each_alias_arguments_and_rejects_conflicts_befo
 }
 
 #[tokio::test]
-async fn missing_required_variable_is_reported_once_before_either_alias_runs() {
+async fn missing_or_null_required_variable_is_reported_once_before_either_alias_runs() {
     let graphql = GraphQL::build(
         Lighthouse::new()
             .schema_sdl(
@@ -625,13 +625,17 @@ async fn missing_required_variable_is_reported_once_before_either_alias_runs() {
     )
     .unwrap();
     let query = "query M($n: Int!) { ... on Query { a: box { value(n: $n) }\n b: box { value(n: $n) } } }";
-    let context = Context::new(Arc::new(NoData));
-    let errors = graphql.validate_request(query).await.unwrap_err();
-    assert_eq!(errors.len(), 1);
-    assert!(errors[0].message.contains("$n"));
-    assert_eq!(errors[0].locations, [location_of(query, "$n:", 0)]);
-    assert_eq!(graphql.prepare(query, context.clone()).await.err().unwrap(), errors);
-    assert_eq!(graphql.execute(query, context).await.errors, errors);
+    for variables in [json!({}), json!({ "n": null })] {
+        let context = Context::new(Arc::new(NoData));
+        let request = Request::new(query).variables(laravel_lighthouse::Variables::from_json(variables));
+        let errors = graphql.validate_request(request.clone()).await.unwrap_err();
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].message.contains("$n"));
+        assert_eq!(errors[0].locations, [location_of(query, "$n:", 0)]);
+        let prepared = graphql.prepare(request.clone(), context.clone()).await;
+        assert_eq!(prepared.err().unwrap(), errors);
+        assert_eq!(graphql.execute(request, context).await.errors, errors);
+    }
 }
 
 #[tokio::test]

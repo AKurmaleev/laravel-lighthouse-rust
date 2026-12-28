@@ -32,7 +32,7 @@ pub(super) fn operation<'a>(document: &'a ExecutableDocument, name: Option<&str>
 /// Variables with neither an explicit value nor a default in the selected operation.
 pub(super) struct MissingVariables(pub(super) HashSet<Name>);
 
-/// Reject missing required variables and remember nullable omissions for input handling.
+/// Check non-null variables, apply Boolean defaults and remember nullable omissions for input handling.
 pub(super) fn prepare_variables(
     operation: &OperationDefinition,
     variables: &mut Variables,
@@ -41,7 +41,15 @@ pub(super) fn prepare_variables(
     let mut missing = track_missing.then(HashSet::new);
     for def in &operation.variable_definitions {
         let name = &def.node.name.node;
-        if variables.contains_key(name) {
+        let ty = &def.node.var_type.node;
+        let value = variables.get(name);
+        if !ty.nullable && matches!(value, Some(Value::Null)) {
+            return Err(ServerError::new(
+                format!("Variable \"${name}\" of non-null type \"{ty}\" must not be null."),
+                Some(def.pos),
+            ));
+        }
+        if value.is_some() {
             continue;
         }
         if let Some(default) = &def.node.default_value {
@@ -52,12 +60,9 @@ pub(super) fn prepare_variables(
             }
             continue;
         }
-        if !def.node.var_type.node.nullable {
+        if !ty.nullable {
             return Err(ServerError::new(
-                format!(
-                    "Variable \"${name}\" of required type \"{}\" was not provided.",
-                    def.node.var_type.node
-                ),
+                format!("Variable \"${name}\" of required type \"{ty}\" was not provided."),
                 Some(def.pos),
             ));
         }
