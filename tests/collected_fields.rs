@@ -605,3 +605,45 @@ async fn missing_required_variable_is_reported_once_before_either_alias_runs() {
     assert_eq!(graphql.prepare(query, context.clone()).await.err().unwrap(), errors);
     assert_eq!(graphql.execute(query, context).await.errors, errors);
 }
+
+#[tokio::test]
+async fn direct_and_prepared_resolvers_see_active_fields_in_nested_fragments() {
+    let source = "query Read($hide: Boolean! = true) { box {
+        hidden: a @skip(if: $hide)
+        first: b
+        ...More
+    } }
+    fragment More on Box { ... on Box { nested: child { ...Inner } } }
+    fragment Inner on Box { last: a }";
+    let graphql = GraphQL::build(
+        Lighthouse::new()
+            .schema_sdl(
+                r#"
+                type Query { box: Box @field(resolver: "Box") }
+                type Box { a: Int b: Int child: Box }
+            "#,
+            )
+            .resolver("Box", move |info| {
+                let [first, nested] = info.selection().selection_set() else {
+                    panic!("expected exactly two active fields");
+                };
+                assert_eq!(first.response_key(), "first");
+                assert_eq!(nested.name(), "child");
+                assert_eq!(nested.response_key(), "nested");
+                assert_eq!(nested.parent_type(), "Box");
+                assert_eq!(nested.locations(), [location_of(source, "nested:", 0)]);
+                let [last] = nested.selection_set() else {
+                    panic!("missing nested field")
+                };
+                assert_eq!(last.response_key(), "last");
+                assert_eq!(last.locations(), [location_of(source, "last:", 0)]);
+                async { Ok(json!({ "a": 0, "b": 1, "child": { "a": 2 } })) }
+            }),
+    )
+    .unwrap();
+    let context = Context::new(Arc::new(NoData));
+    let expected = json!({ "data": { "box": { "first": 1, "nested": { "last": 2 } } } });
+    assert_eq!(graphql.execute_json(source, context.clone()).await, expected);
+    let response = graphql.prepare(source, context).await.unwrap().execute().await;
+    assert_eq!(serde_json::to_value(response).unwrap(), expected);
+}

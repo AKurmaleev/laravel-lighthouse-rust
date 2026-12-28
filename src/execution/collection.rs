@@ -28,25 +28,52 @@ pub(super) fn needed(schema: &Document, document: &ExecutableDocument, name: Opt
     let Some(operation) = analysis::operation(document, name) else {
         return false;
     };
-    let mut pending = vec![(analysis::root_type(operation.ty), &operation.selection_set.node)];
-    while let Some((parent, set)) = pending.pop() {
-        let mut keys = HashSet::new();
-        for item in &set.items {
-            let Selection::Field(field) = &item.node else {
-                return true;
-            };
-            if !keys.insert(&field.node.response_key().node) {
-                return true;
-            }
-            if !field.node.selection_set.node.items.is_empty() {
-                let child = return_type(schema, parent, &field.node);
-                if matches!(
-                    schema.get(child).map(|ty| &ty.kind),
-                    Some(Kind::Interface { .. } | Kind::Union { .. })
-                ) {
-                    return true;
+    // A fragment shares its enclosing object's response keys, even when it is skipped.
+    // Before validation, follow each named fragment at most once to bound cycles and repeated spreads.
+    let root = &operation.selection_set;
+    let mut pending = vec![(analysis::root_type(operation.ty), root, root.pos)];
+    let mut opened = HashSet::new();
+    let mut keys = HashSet::new();
+    while let Some((parent, set, scope)) = pending.pop() {
+        for item in &set.node.items {
+            match &item.node {
+                Selection::Field(field) => {
+                    if !keys.insert((scope, &field.node.response_key().node)) {
+                        return true;
+                    }
+                    let children = &field.node.selection_set;
+                    if !children.node.items.is_empty() {
+                        let child = return_type(schema, parent, &field.node);
+                        if matches!(
+                            schema.get(child).map(|ty| &ty.kind),
+                            Some(Kind::Interface { .. } | Kind::Union { .. })
+                        ) {
+                            return true;
+                        }
+                        pending.push((child, children, children.pos));
+                    }
                 }
-                pending.push((child, &field.node.selection_set.node));
+                Selection::InlineFragment(fragment) => {
+                    if fragment
+                        .node
+                        .type_condition
+                        .as_ref()
+                        .is_some_and(|on| on.node.on.node != parent)
+                    {
+                        return true;
+                    }
+                    pending.push((parent, &fragment.node.selection_set, scope));
+                }
+                Selection::FragmentSpread(spread) => {
+                    let name = &spread.node.fragment_name.node;
+                    let Some(fragment) = document.fragments.get(name) else {
+                        return true;
+                    };
+                    if !opened.insert(name) || fragment.node.type_condition.node.on.node != parent {
+                        return true;
+                    }
+                    pending.push((parent, &fragment.node.selection_set, scope));
+                }
             }
         }
     }
@@ -78,20 +105,16 @@ fn occurrence(parent: &str, field: &Positioned<Field>, shape: usize, children: V
     }
 }
 
-// Without fragments, abstract returns or repeated keys, the engine already filtered the entire selection.
-fn direct(schema: &Document, parent: &str, field: &Positioned<Field>) -> Occurrence {
-    let child = return_type(schema, parent, &field.node);
-    let children = field
-        .node
-        .selection_set
-        .node
-        .items
-        .iter()
-        .filter_map(|item| match &item.node {
-            Selection::Field(field) => Some(SelectionField::single(direct(schema, child, field))),
-            _ => None,
-        })
-        .collect();
+// The engine already removed skipped selections. Only concrete, unambiguous fields take this path.
+fn direct(schema: &Document, parent: &str, field: &Positioned<Field>, fragments: &Fragments) -> Occurrence {
+    let set = &field.node.selection_set.node;
+    let mut children = Vec::with_capacity(set.items.len());
+    if !set.items.is_empty() {
+        let child = return_type(schema, parent, &field.node);
+        analysis::fields(set, child, fragments, None, |item, _| {
+            children.push(SelectionField::single(direct(schema, child, item.field, fragments)));
+        });
+    }
     occurrence(parent, field, 0, children)
 }
 
@@ -107,7 +130,7 @@ pub(super) fn selection(schema: &Document, parent: &str, ctx: &Context<'_>) -> S
     {
         return field;
     }
-    SelectionField::single(direct(schema, parent, ctx.item))
+    SelectionField::single(direct(schema, parent, ctx.item, &ctx.query_env.fragments))
 }
 
 pub(super) struct Collected {
@@ -410,6 +433,27 @@ impl Collected {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_unambiguous_concrete_selections_can_run_directly() {
+        let schema = Document::parse(
+            "type Query { box: Box pet: Pet } type Box { a: Int b: Int } union Pet = Dog type Dog { id: ID }",
+        )
+        .unwrap();
+        let needs_collection = |text| {
+            let document = crate::engine::parser::parse_query(text).unwrap();
+            needed(&schema, &document, None)
+        };
+        assert!(!needs_collection(
+            "{ box { a ...B } } fragment B on Box { ... on Box { b } }"
+        ));
+        assert!(needs_collection(
+            "{ box { a ...B @skip(if: true) } } fragment B on Box { a: b }"
+        ));
+        assert!(needs_collection("{ box { ...B ...B } } fragment B on Box { a }"));
+        assert!(needs_collection("{ box { ...B } } fragment B on Box { ...B }"));
+        assert!(needs_collection("{ pet { ... on Dog { id } } }"));
+    }
 
     #[test]
     fn concrete_branches_share_one_work_budget() {
