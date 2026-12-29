@@ -37,14 +37,15 @@ pub(super) fn prepare_variables(
     operation: &OperationDefinition,
     variables: &mut Variables,
     track_missing: bool,
-) -> Result<Option<MissingVariables>, ServerError> {
+) -> Result<Option<MissingVariables>, Vec<ServerError>> {
+    let mut errors = Vec::new();
     let mut missing = track_missing.then(HashSet::new);
     for def in &operation.variable_definitions {
         let name = &def.node.name.node;
         let ty = &def.node.var_type.node;
         let value = variables.get(name);
         if !ty.nullable && matches!(value, Some(Value::Null)) {
-            return Err(ServerError::new(
+            errors.push(ServerError::new(
                 format!("Variable \"${name}\" of non-null type \"{ty}\" must not be null."),
                 Some(def.pos),
             ));
@@ -61,14 +62,18 @@ pub(super) fn prepare_variables(
             continue;
         }
         if !ty.nullable {
-            return Err(ServerError::new(
+            errors.push(ServerError::new(
                 format!("Variable \"${name}\" of required type \"{ty}\" was not provided."),
                 Some(def.pos),
             ));
+            continue;
         }
         if let Some(missing) = &mut missing {
             missing.insert(name.clone());
         }
+    }
+    if !errors.is_empty() {
+        return Err(errors);
     }
 
     Ok(missing.filter(|missing| !missing.is_empty()).map(MissingVariables))

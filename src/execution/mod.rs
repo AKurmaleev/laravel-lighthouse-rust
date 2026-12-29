@@ -748,9 +748,9 @@ impl GraphQL {
         }
         let missing = match missing {
             Ok(missing) => missing,
-            Err(error) => {
+            Err(errors) => {
                 // The engine must not see the values. It would report a null in its own words.
-                preparation.variable_errors = vec![error];
+                preparation.variable_errors = errors;
                 return Ok(preparation);
             }
         };
