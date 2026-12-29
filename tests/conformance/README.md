@@ -50,7 +50,6 @@ A reason that starts with `crate:` comes from code outside the engine. A new eng
 | 3.5.2 | `{ notANumber }`, a `Float` that resolves to `"NaN"` | field error | crate: `null` without an error |
 | 3.5.3 | `{ objectAsString }`, a `String` that resolves to an object | field error | the object |
 | 3.9 | `{ args(color: "RED") }` | request error | accepted |
-| 3.10 | `{ args(point: {x: 1}) }` where `y` defaults to 5, also as a variable | `y` is 5 | `y` is absent |
 | 3.10 | `{ args(point: 1) }` | request error | the resolver receives `1` |
 | 6.4.1 | `query($v: Int = 3) { required(n: $v) one }` with `{"v": null}` | field error on `required` | the request is rejected |
 | 6.4.4 | `{ colors }`, a `[Color]` with one unknown value | that item is null | crate: the whole list is null |

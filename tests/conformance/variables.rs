@@ -67,8 +67,14 @@ async fn values_are_coerced_to_the_variable_type() {
             "point: $v",
             json!({ "v": { "x": 1, "inner": { "x": 2, "y": null } } }),
             json!({ "point": { "inner": { "x": 2, "y": null }, "x": 1, "y": 5 } }),
-        )
-        .known_failure("defaults of input fields are not applied"),
+        ),
+        sent(
+            "finite recursive input variable",
+            "Node",
+            "node: $v",
+            json!({ "v": { "x": 9, "next": { "next": null } } }),
+            json!({ "node": { "next": { "next": null, "x": 1 }, "x": 9 } }),
+        ),
     ])
     .await;
 }

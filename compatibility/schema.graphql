@@ -560,6 +560,15 @@ input DescribedArticleInput {
     summary: String = "Plain"
 }
 
+input ArticleDetails {
+    summary: String = "Plain"
+}
+
+input DetailedArticleInput {
+    title: String!
+    details: ArticleDetails @spread
+}
+
 input TaggedArticleInput {
     title: String!
     topics: CreateTopicsRelation = { create: [{ name: "auto" }] }
@@ -595,6 +604,7 @@ extend type Mutation {
     upsertTopic(id: ID, name: String!): Topic! @upsert(identifyingColumns: ["name"])
     describeArticle(input: DescribedArticleInput = { title: "Fallback", summary: "Given" } @spread): Article!
         @create(model: "Article")
+    describeArticles(inputs: [DetailedArticleInput!]!): [Article!]! @createMany(model: "Article")
     createTaggedArticle(input: TaggedArticleInput! @spread): Article! @create(model: "Article")
 
     createImage(input: CreateAttachedImageInput! @spread): Image! @create(model: "Image")
