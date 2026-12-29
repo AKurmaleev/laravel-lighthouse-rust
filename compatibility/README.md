@@ -175,10 +175,17 @@ These cases count as the same result.
 Each of these cases has a `rust` expectation beside the PHP one. The case names
 state the difference.
 
-Nested writes:
+Input defaults:
 
+- An input field that the client leaves out of an `@update`, `@updateMany`, `@upsert`,
+  `@upsertMany` or nested write takes its schema default in PHP. Rust leaves it absent,
+  unless an omitted variable supplies the field, so that a partial update keeps the
+  other columns.
 - The default of an input field starts a nested write in PHP. Rust never runs one
   that the client did not ask for.
+
+Nested writes:
+
 - A `connect` of an attached row is ignored in Rust and fails on the unique pivot
   index in PHP. With a pivot value on only one of two connected rows, PHP fails.
 - A nested `update` of an unattached `belongsToMany` row edits it in both. PHP
