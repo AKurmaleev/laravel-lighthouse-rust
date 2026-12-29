@@ -11,7 +11,7 @@ use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use super::empty::EmptyObjects;
+use super::empty::Completion;
 use super::resolve::Shared;
 use crate::engine::extensions::{Extension, ExtensionContext, ExtensionFactory, NextExecute, NextResolve, ResolveInfo};
 use crate::engine::parser::types::ExecutableDocument;
@@ -55,6 +55,10 @@ struct State {
 impl NullPropagation {
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn is_null(&self, node: &QueryPathNode<'_>) -> bool {
+        self.failed.load(Ordering::Acquire) && self.state().nulls.contains(&node.to_string_vec())
     }
 }
 
@@ -150,6 +154,28 @@ impl Extension for NullPropagation {
         next: NextResolve<'_>,
     ) -> ServerResult<Option<Value>> {
         let node = info.path_node;
+
+        // Only list items can have a marker. Stop before completion: it could report a spurious scalar error or run
+        // child resolvers for a null object.
+        if matches!(node.segment, QueryPathSegment::Index(_))
+            && ctx
+                .data_opt::<Completion>()
+                .is_some_and(|completion| completion.contains_null_item(node))
+        {
+            if !info.return_type.ends_with('!') || node.parent.is_some_and(|parent| self.is_null(parent)) {
+                return Ok(None);
+            }
+            let position = info.field.alias.as_ref().map_or(info.field.name.pos, |alias| alias.pos);
+            let mut error = super::graphql_error(
+                &self.shared,
+                crate::Error::internal("non-null types require a return value"),
+                Some(*node),
+            )
+            .into_server_error(position);
+            error.path = error_path(node);
+            return Err(error);
+        }
+
         let non_null = info.return_type.ends_with('!');
         // The engine runs these one after another, in the order of the operation.
         let root_mutation = node.parent.is_none() && info.parent_type == "Mutation";
@@ -178,7 +204,9 @@ impl Extension for NullPropagation {
         let mut outcome = next.run(ctx, info).await;
         if let Ok(Some(value)) = &mut outcome
             && *value == Value::Null
-            && ctx.data_opt::<EmptyObjects>().is_some_and(|empty| empty.contains(node))
+            && ctx
+                .data_opt::<Completion>()
+                .is_some_and(|completion| completion.contains_empty_object(node))
         {
             *value = Value::Object(Default::default());
         }
@@ -198,7 +226,7 @@ impl Extension for NullPropagation {
 
         let value = match outcome {
             Ok(value) => {
-                if !self.failed.load(Ordering::Acquire) || !self.state().nulls.contains(&node.to_string_vec()) {
+                if !self.is_null(node) {
                     return Ok(value);
                 }
                 value

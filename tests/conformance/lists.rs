@@ -7,7 +7,7 @@ use crate::harness::{case, data, run};
 #[tokio::test]
 async fn lists_keep_their_shape() {
     run([
-        data("null leaves", "{ ints }", json!({ "ints": [1, null, 3] })),
+        data("coerced Int and null", "{ ints }", json!({ "ints": [1, null, 3] })),
         data("empty list", "{ empty }", json!({ "empty": [] })),
         data("null list", "{ noList }", json!({ "noList": null })),
         data(
@@ -30,18 +30,20 @@ async fn a_null_item_is_not_completed_further() {
     run([
         data(
             "object",
-            "{ boxesWithNull { a } }",
-            json!({ "boxesWithNull": [{ "a": 1 }, null] }),
+            "{ boxesWithNull { a slow } }",
+            json!({ "boxesWithNull": [{ "a": 1, "slow": 10 }, null] }),
         )
-        .known_failure("null items of a list are completed as values"),
+        .resolves(&["boxesWithNull", "slow"]),
         data(
             "union",
             "{ petsWithNull { __typename } }",
             json!({ "petsWithNull": [{ "__typename": "Dog" }, null] }),
-        )
-        .known_failure("null items of a list are completed as values"),
-        data("list", "{ matrixWithNull }", json!({ "matrixWithNull": [[1], null] }))
-            .known_failure("null items of a list are completed as values"),
+        ),
+        data(
+            "list",
+            "{ matrixWithNull one }",
+            json!({ "matrixWithNull": [[1], null], "one": 1 }),
+        ),
     ])
     .await;
 }

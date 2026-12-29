@@ -63,11 +63,6 @@ A reason that starts with `crate:` comes from code outside the engine. A new eng
 | 6.3.2 | `{ animal { ... on Pet { ... on Dog { barks } } } }` | `barks` is true | `animal` is null |
 | 6.4.1 | `query($v: Int = 3) { required(n: $v) one }` with `{"v": null}` | field error on `required` | the request is rejected |
 | 6.4.3 | `{ boxGrid { a } boxGrid { b } }`, a list of lists | items have `a` and `b` | items have `a` |
-| 6.4.3 | `{ boxesWithNull { a } }`, a `[Box]` with a null item | the item is null | the item is `{"a": null}` |
-| 6.4.3 | `{ petsWithNull { __typename } }`, a `[Pet]` with a null item | the item is null | null with an error |
-| 6.4.3 | `{ matrixWithNull }`, a `[[Int]]` with a null item | the item is null | null with an error |
-| 6.4.3 | `{ intsOfStrict }`, an `[Int!]` that resolves to `[1, null, 3]` | null and a field error | `[1, null, 3]` |
-| 6.4.3 | `{ matrixOfStrict }`, an `[[Int!]]` with a null in the last list | the last list is null, with a field error | the null stays in the list |
 | 6.4.3 | `{ listAsLeaf }`, an `Int` that resolves to `[1]` | field error | `[1]` |
 | 6.4.4 | `{ colors }`, a `[Color]` with one unknown value | that item is null | crate: the whole list is null |
 | 7.1 | `{ unknown }` | no `data` entry | crate: `data` is null |

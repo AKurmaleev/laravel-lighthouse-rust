@@ -29,7 +29,7 @@ use crate::engine::dynamic::{
 };
 use crate::engine::{QueryPathNode, SDLExportOptions};
 
-use self::empty::{EmptyObjects, Finder};
+use self::empty::{Completion, Finder};
 use self::loader::BatchLoader;
 use self::plan::{FieldPlan, Resolver, plan_field};
 use self::repeats::Resolutions;
@@ -300,8 +300,8 @@ fn graphql_error(shared: &Shared, error: Error, path: Option<QueryPathNode<'_>>)
 
 fn object_field(shared: &Arc<Shared>, plan: FieldPlan) -> Field {
     let field_def = plan.field.clone();
-    let composite = shared.document.is_composite(field_def.ty.base());
-    let simple_leaf = plan.simple && !field_def.ty.is_list() && !composite;
+    let needs_finder = shared.document.is_composite(field_def.ty.base()) || field_def.ty.is_list();
+    let simple_leaf = plan.simple && !needs_finder;
     let has_codec_args = input::needed(&shared.document, &shared.lighthouse, &field_def.args);
     let plan = Arc::new(plan);
     let resolver_shared = Arc::clone(shared);
@@ -360,8 +360,8 @@ fn object_field(shared: &Arc<Shared>, plan: FieldPlan) -> Field {
                 _ => resolution.await,
             };
             let result = result.and_then(|json| {
-                let mut empty = composite.then(|| Finder::new(&shared.document, ctx.ctx)).flatten();
-                to_field_value(&shared, &plan.field.ty, json, Some(&plan.model.name), empty.as_mut())
+                let finder = needs_finder.then(|| Finder::new(&shared.document, ctx.ctx)).flatten();
+                to_field_value(&shared, &plan.field.ty, json, Some(&plan.model.name), finder.as_ref())
             });
 
             // `NullPropagation` adds the path and decides which position becomes null.
@@ -661,7 +661,7 @@ impl GraphQL {
             request = request.data(Resolutions::default()).data(document);
         }
         self.schema
-            .execute(request.data(context).data(EmptyObjects::default()))
+            .execute(request.data(context).data(Completion::default()))
             .await
     }
 
