@@ -618,6 +618,8 @@ type User {
 
 extend type Article {
     owner: User @belongsTo(foreignKey: "writer_id")
+    idNumber: Int @rename(attribute: "id")
+    summaryNumber: Int @rename(attribute: "summary")
 }
 
 extend type Query {

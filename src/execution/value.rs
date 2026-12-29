@@ -148,6 +148,11 @@ pub(crate) fn date_scalar(document: &Document, name: &str) -> Option<&'static st
     }
 }
 
+/// A whole number within the range of `Int`.
+fn whole_int(number: f64) -> Option<i64> {
+    (number.fract() == 0.0 && number >= f64::from(i32::MIN) && number <= f64::from(i32::MAX)).then_some(number as i64)
+}
+
 fn coerce_scalar(document: &Document, scalar: &str, json: Json) -> Value {
     match (scalar, json) {
         ("Boolean", Json::Number(number)) => Value::Boolean(number.as_f64().is_some_and(|n| n != 0.0)),
@@ -156,11 +161,17 @@ fn coerce_scalar(document: &Document, scalar: &str, json: Json) -> Value {
         ("String", Json::Number(number)) => Value::String(number.to_string()),
         ("String", Json::Bool(flag)) => Value::String(if flag { "1" } else { "" }.to_owned()),
         ("Int", Json::Bool(flag)) => Value::from(i64::from(flag)),
-        ("Int", Json::String(text)) => text.trim().parse::<i64>().map_or(Value::String(text), Value::from),
+        // A DECIMAL column arrives as text such as "12.00".
+        ("Int", Json::String(text)) => text
+            .trim()
+            .parse()
+            .ok()
+            .and_then(whole_int)
+            .map_or(Value::String(text), Value::from),
         ("Int", Json::Number(number)) if number.as_i64().is_none() => number
             .as_f64()
-            .filter(|n| n.fract() == 0.0 && *n >= i32::MIN as f64 && *n <= i32::MAX as f64)
-            .map_or_else(|| to_value(Json::Number(number.clone())), |n| Value::from(n as i64)),
+            .and_then(whole_int)
+            .map_or_else(|| to_value(Json::Number(number.clone())), Value::from),
         ("Float", Json::String(text)) => text.trim().parse::<f64>().map_or(Value::String(text), Value::from),
         (other, Json::String(text)) => match date_scalar(document, other) {
             Some(kind) => Value::String(format_datetime(&text, kind).unwrap_or(text)),
