@@ -15,8 +15,9 @@ use crate::datasource::Row;
 use crate::engine::{Name, QueryValue};
 use crate::schema::{HasDirectives, InputValueDef};
 
-/// Input fields to default, grouped by the path of their enclosing spread arguments.
-pub(super) type SpreadFields<'a> = HashMap<Vec<&'a str>, HashSet<&'a str>>;
+/// Input fields to default, grouped by the path of their enclosing spread arguments. The flag tells whether an omitted
+/// variable supplies the field.
+pub(super) type SpreadFields<'a> = HashMap<Vec<&'a str>, HashMap<&'a str, bool>>;
 
 type Literal<'q> = dyn Fn(&str) -> Option<&'q QueryValue> + 'q;
 
@@ -134,7 +135,7 @@ impl<'a> Walk<'a, '_> {
         let root = matches!(&output, Output::Arguments(path) if path.is_empty());
         let fill = literal_defaults
             && !root
-            && self.allows_literal_field_default(&output)
+            && self.allows_literal_field_default()
             && !matches!(
                 scope,
                 Scope::Fields {
@@ -154,7 +155,7 @@ impl<'a> Walk<'a, '_> {
         } else {
             output
         };
-        let mut defaults = HashSet::new();
+        let mut defaults = HashMap::new();
         for def in defs {
             let raw = literal(&def.name);
             // These directives own nested defaults. Continue walking so omitted-variable defaults retain their rules.
@@ -172,12 +173,12 @@ impl<'a> Walk<'a, '_> {
             }
             if missing || (fill && raw.is_none() && !row.contains_key(&def.name)) {
                 let Some(default) = &def.default else { continue };
-                if !self.default_applies(def, scope, root) {
+                if !self.default_applies(def, scope, root, missing) {
                     continue;
                 }
                 if !root && matches!(output, Output::Arguments(_)) {
-                    if !self.plan.coerce_spread {
-                        defaults.insert(def.name.as_str());
+                    if !self.plan.fills_spread_defaults() {
+                        defaults.insert(def.name.as_str(), missing);
                     }
                     continue;
                 }
@@ -220,10 +221,11 @@ impl<'a> Walk<'a, '_> {
         }
     }
 
-    /// An input default must never start a nested write or lift a scope on a write.
-    fn default_applies(&self, def: &InputValueDef, scope: Scope<'a>, root: bool) -> bool {
+    /// An input default must never start a nested write or lift a scope on a write. The rows of a bulk write take
+    /// their default only from an omitted variable.
+    fn default_applies(&self, def: &InputValueDef, scope: Scope<'a>, root: bool, missing: bool) -> bool {
         let write = self.scope_write(scope, def);
-        let implicit_model_container = self.is_implicit_model_container(scope, def);
+        let implicit_model_container = !missing && self.is_implicit_model_container(scope, def);
         (root || (!write && !implicit_model_container))
             && (!self.plan.is_mutation() || !overrides_scopes(def) || is_comparison_or_spread(def))
     }
@@ -266,9 +268,8 @@ impl<'a> Walk<'a, '_> {
         }
     }
 
-    fn allows_literal_field_default(&self, output: &Output<'_, '_>) -> bool {
-        matches!(self.plan.resolver, Resolver::Create | Resolver::CreateMany)
-            || (!self.plan.is_mutation() && (!matches!(output, Output::Arguments(_)) || self.plan.coerce_spread))
+    fn allows_literal_field_default(&self) -> bool {
+        matches!(self.plan.resolver, Resolver::Create | Resolver::CreateMany) || self.plan.passes_args_to_function()
     }
 
     fn is_implicit_model_container(&self, scope: Scope<'a>, def: &InputValueDef) -> bool {

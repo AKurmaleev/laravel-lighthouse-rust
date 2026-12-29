@@ -81,6 +81,15 @@ type Query {
     word: Int @field(resolver: "Fixed")
     numericText: Int @field(resolver: "Fixed")
     numericTextTooLarge: Int @field(resolver: "Fixed")
+    decimalText: Int @field(resolver: "Fixed")
+    negativeDecimalText: Int @field(resolver: "Fixed")
+    largestDecimalText: Int @field(resolver: "Fixed")
+    decimalTexts: [Int!] @field(resolver: "Fixed")
+    fractionText: Int @field(resolver: "Fixed")
+    decimalTextTooLarge: Int @field(resolver: "Fixed")
+    decimalTextTooSmall: Int @field(resolver: "Fixed")
+    infiniteText: Int @field(resolver: "Fixed")
+    emptyText: Int @field(resolver: "Fixed")
     boolTrueAsInt: Int @field(resolver: "Fixed")
     boolFalseAsInt: Int @field(resolver: "Fixed")
     largest: Int @field(resolver: "Fixed")
@@ -183,6 +192,15 @@ fn fixed(info: &ResolveInfo) -> Value {
         "word" => json!("one"),
         "numericText" => json!(" 42 "),
         "numericTextTooLarge" => json!("2147483648"),
+        "decimalText" => json!("12.00"),
+        "negativeDecimalText" => json!("-3.0"),
+        "largestDecimalText" => json!("2147483647.00"),
+        "decimalTexts" => json!(["12.00", "4.0"]),
+        "fractionText" => json!("12.50"),
+        "decimalTextTooLarge" => json!("2147483648.00"),
+        "decimalTextTooSmall" => json!("-2147483649.00"),
+        "infiniteText" => json!("inf"),
+        "emptyText" => json!(""),
         "boolTrueAsInt" => json!(true),
         "boolFalseAsInt" => json!(false),
         "largest" => json!(i32::MAX),

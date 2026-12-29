@@ -14,6 +14,16 @@ async fn results_are_coerced_to_the_field_type() {
             "{ numericText boolTrueAsInt boolFalseAsInt }",
             json!({ "numericText": 42, "boolTrueAsInt": 1, "boolFalseAsInt": 0 }),
         ),
+        data(
+            "whole decimal text for an int",
+            "{ decimalText negativeDecimalText largestDecimalText decimalTexts }",
+            json!({
+                "decimalText": 12,
+                "negativeDecimalText": -3,
+                "largestDecimalText": 2_147_483_647,
+                "decimalTexts": [12, 4]
+            }),
+        ),
         data("whole float for an int", "{ wholeNumber }", json!({ "wholeNumber": 2 })), // 3.5.1
         data("int for a float", "{ intAsFloat }", json!({ "intAsFloat": 3 })),          // 3.5.2
         // 3.5.5: always a string.
@@ -43,6 +53,11 @@ async fn results_that_do_not_fit_are_field_errors() {
         failing("fraction for an int", "fraction", ""), // 3.5.1
         failing("text for an int", "word", ""),
         failing("numeric text above int range", "numericTextTooLarge", ""),
+        failing("fractional decimal text", "fractionText", ""),
+        failing("decimal text above int range", "decimalTextTooLarge", ""),
+        failing("decimal text below int range", "decimalTextTooSmall", ""),
+        failing("infinite text for an int", "infiniteText", ""),
+        failing("empty text for an int", "emptyText", ""),
         failing("int beyond 32 bits", "tooLarge", ""),
         failing("unsigned int beyond 32 bits", "unsignedTooLarge", ""),
         failing("int below 32-bit range", "tooSmall", ""),

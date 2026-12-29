@@ -161,13 +161,18 @@ arrive as different `Value` variants. `@trim`, `@convertEmptyStringsToNull` and 
 
 **Defaults.** A codec does not change which defaults apply. A default that applies without a codec is parsed like a
 value the client sent. A default that does not apply, such as an omitted input field in an `@update`, stays absent.
-For ordinary resolver inputs and root `@create` and `@createMany` attributes, missing fields take their schema
-defaults. This applies to literals and variables. Explicit `null` stays `null`. A create can therefore store the
-schema default instead of the database default.
+In the inputs of custom resolvers and the root attributes of `@create` and `@createMany`, missing fields take their
+schema defaults. This applies to literals and variables. Explicit `null` stays `null`. A create can therefore store the
+schema default instead of the database default. In `@update`, `@updateMany`, `@upsert`, `@upsertMany` and every nested
+write, including a nested `create`, missing input fields stay absent, so a partial update keeps the other columns.
+
+A missing `@spread` object field with an object default is filled in by `@create`, which writes that object's values.
+`@createMany` leaves the object absent in each item.
 
 A variable that the request omits leaves out the argument or input field that uses it, at every depth, in writes and
 in the arguments of a resolver. If the schema declares a default there, the default applies, also for an input field in
-an `@update`. The default of an input field never starts a nested write.
+an `@update`. It also applies to the list of rows of a bulk write inside a `@spread` input, but leaving that list out
+is an error. The default of an input field never starts a nested write.
 
 A direct argument and a `@spread` field with the same name follow one order, whichever is declared first: a sent
 direct value, the direct argument's default, a sent spread value, the spread argument's default, then an input field
