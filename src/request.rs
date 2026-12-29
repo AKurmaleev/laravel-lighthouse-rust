@@ -247,7 +247,7 @@ pub struct Location {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum PathSegment {
-    /// A field, by its response key.
+    /// A field, by its response key (so aliases appear here instead of the schema field name).
     Field(String),
     /// An item of a list.
     Index(usize),

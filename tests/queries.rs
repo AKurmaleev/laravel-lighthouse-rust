@@ -1158,7 +1158,10 @@ async fn omitted_variables_keep_defaults_of_negated_and_range_filters() {
             notNull(flag: Boolean = true @whereNotNull(key: "body")): [Post!]! @all @orderBy(column: "id")
             between(range: [Int!] = [2, 3] @whereBetween(key: "id")): [Post!]! @all @orderBy(column: "id")
             notBetween(range: [Int!] = [2, 3] @whereNotBetween(key: "id")): [Post!]! @all @orderBy(column: "id")
+            rangedPosts(filter: RangeFilter @spread): [Post!]! @all @orderBy(column: "id")
         }
+        input Range { from: Int = 2 to: Int = 3 }
+        input RangeFilter { range: Range = {} @whereBetween(key: "id") }
         type Post { id: ID! }
         "#,
     );
@@ -1169,9 +1172,12 @@ async fn omitted_variables_keep_defaults_of_negated_and_range_filters() {
         notNull(flag: $flag) { id }
         between(range: $in) { id }
         notBetween(range: $out) { id }
+        rangedOmitted: rangedPosts(filter: {}) { id }
+        rangedEmpty: rangedPosts(filter: {range: {}}) { id }
     }";
     let paths = ["data.notIn", "data.notNull", "data.between", "data.notBetween"];
     let defaults: [&[&str]; 4] = [&["2", "4"], &["1", "3", "4"], &["2", "3"], &["1", "4"]];
+    let range_defaults = ["1", "2", "3", "4"];
 
     let absent = app
         .graphql("{ notIn { id } notNull { id } between { id } notBetween { id } }")
@@ -1183,6 +1189,8 @@ async fn omitted_variables_keep_defaults_of_negated_and_range_filters() {
         assert_eq!(ids(&absent, path), expected, "{path} without the argument");
         assert_eq!(ids(&omitted, path), expected, "{path} with an omitted variable");
     }
+    assert_eq!(ids(&omitted, "data.rangedOmitted"), range_defaults);
+    assert_eq!(ids(&omitted, "data.rangedEmpty"), range_defaults);
 
     let explicit_null = app
         .graphql_with(query, json!({ "exclude": null, "flag": null, "in": null, "out": null }))

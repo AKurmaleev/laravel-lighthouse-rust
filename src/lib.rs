@@ -26,15 +26,17 @@ mod registry;
 pub mod request;
 pub mod rules;
 pub mod schema;
+mod selection;
 
 #[cfg(feature = "laravel")]
 pub mod integration;
 
 pub use datasource::{AuthUser, Context, DataSource, InjectionValues, Mutation, MutationOutput, Row, Spawner};
 pub use error::{Error, Result, SchemaError, ValidationMessages};
-pub use execution::{GraphQL, Record};
+pub use execution::{GraphQL, PreparedRequest, Record};
 pub use registry::{GateCheck, Lighthouse, ModelInfo, ResolveInfo, ScalarCodec, SchemaSource, Settings};
 pub use schema::extensions::{ArgumentBuilderInfo, DirectiveExtension, Next};
+pub use selection::SelectionField;
 
 pub use request::{Location, PathSegment, Request, Response, ResponseError, Variables};
 

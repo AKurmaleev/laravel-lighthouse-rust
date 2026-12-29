@@ -71,6 +71,98 @@ async fn the_operation_type_chooses_the_root_type() {
 }
 
 #[tokio::test]
+async fn variable_values_only_reach_fragments_of_the_chosen_operation() {
+    let document = "query Read($v: String!) { ...Text }
+        mutation Write($v: Int!) { slowSave ...Save }
+        fragment Text on Query { args(string: $v) }
+        fragment Save on Mutation { ...Inner }
+        fragment Inner on Mutation { save(x: $v) }";
+    run([
+        case(
+            "a string does not reach the other operation's integer argument",
+            document,
+            json!({ "v": "selected" }),
+            Some("Read"),
+            json!({ "data": { "args": { "string": "selected" } } }),
+        ),
+        case(
+            "an integer reaches a nested fragment of the selected mutation",
+            document,
+            json!({ "v": 3 }),
+            Some("Write"),
+            json!({ "data": { "slowSave": 1, "save": 2 } }),
+        ),
+        case(
+            "an invalid value in a nested fragment stops the earlier mutation field",
+            document,
+            json!({ "v": "wrong" }),
+            Some("Write"),
+            request_error(),
+        ),
+        case(
+            "an unselected fragment still needs valid fields",
+            "query A($v: Int!) { args(int: $v) } query B($v: Int!) { ...F } fragment F on Query { missing args(int: $v) }",
+            json!({ "v": 3 }),
+            Some("A"),
+            request_error(),
+        ),
+    ])
+    .await;
+}
+
+#[tokio::test]
+async fn literals_next_to_unselected_variables_are_still_checked_before_writes() {
+    let write = "mutation Write($v: Int!) { save(x: $v) } query Read($v: Int!)";
+    let invalid = |name, selection| {
+        case(
+            name,
+            &format!("{write} {selection}"),
+            json!({ "v": 3 }),
+            Some("Write"),
+            request_error(),
+        )
+    };
+    run([
+        case(
+            "valid mixed input",
+            &format!("{write} {{ ...F }} fragment F on Query {{ args(ints: [$v, 3], point: {{x: $v}}) }}"),
+            json!({ "v": 3 }),
+            Some("Write"),
+            json!({ "data": { "save": 1 } }),
+        ),
+        invalid("inline list", r#"{ args(ints: [$v, "bad"]) }"#),
+        invalid(
+            "list instead of an integer",
+            "{ ...F } fragment F on Query { args(int: [$v]) }",
+        ),
+        invalid("object instead of an integer", "{ args(int: { x: $v }) }"),
+        invalid(
+            "fragment list",
+            r#"{ ...F } fragment F on Query { args(ints: [$v, "bad"]) }"#,
+        ),
+        invalid(
+            "non-null item",
+            "{ ...F } fragment F on Query { args(strictInts: [$v, null]) }",
+        ),
+        invalid(
+            "input object",
+            r#"{ ...F } fragment F on Query { args(point: { x: $v, y: "bad" }) }"#,
+        ),
+        invalid("missing required input", "{ args(point: { y: $v }) }"),
+        invalid("unknown enum value", "{ args(point: { x: $v, color: PINK }) }"),
+        case(
+            "a scalar validator sees the whole literal",
+            "mutation Write($v: Int!) { save(x: $v) } query Read($v: Even!) { ...F }
+             fragment F on Query { args(even: [$v]) }",
+            json!({ "v": 2 }),
+            Some("Write"),
+            request_error(),
+        ),
+    ])
+    .await;
+}
+
+#[tokio::test]
 async fn mutation_root_fields_run_one_after_another() {
     run([
         // 6.2.2: the first field yields while it runs, and the second still waits for it.
@@ -100,7 +192,6 @@ async fn mutation_root_fields_run_one_after_another() {
             "mutation { touch { a } save touch { slow } }",
             json!({ "touch": { "a": 1, "slow": 10 }, "save": 3 }),
         )
-        .known_failure("the selections of a repeated field run at its later place")
         .runs(&[
             "start touch",
             "end touch",

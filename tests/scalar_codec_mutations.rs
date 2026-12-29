@@ -195,12 +195,12 @@ async fn resolvers_receive_the_same_arguments_with_and_without_a_codec() {
     for codec in [false, true] {
         let app = app(codec).await;
         for (arguments, expected) in [
-            ("(opt: {})", json!({"opt":{}})),
-            ("(opt: {nested: {}})", json!({"opt":{"nested":{}}})),
+            ("(opt: {})", json!({"opt":{"size":5}})),
+            ("(opt: {nested: {}})", json!({"opt":{"nested":{"flag":true},"size":5}})),
             ("", json!({})),
             (
                 r#"(opt: {}, tag: "a")"#,
-                json!({"opt":{},"tag": if codec { "in:\"a\"" } else { "a" }}),
+                json!({"opt":{"size":5},"tag": if codec { "in:\"a\"" } else { "a" }}),
             ),
         ] {
             for field in ["{ r: echo", "mutation { r: echoWrite"] {

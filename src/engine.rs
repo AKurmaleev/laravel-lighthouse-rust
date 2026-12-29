@@ -11,17 +11,17 @@
 //!   [`crate::schema::Value`] and [`crate::schema::DirectiveLocation`], converted here;
 //! - [`parser`]: SDL and query parsing, and the syntax tree types read from it;
 //! - [`dynamic`]: building the executable schema at runtime;
+//! - [`registry`]: input positions in the executable schema, including directives and introspection;
 //! - [`dataloader`]: batching relation loads within one request;
 //! - [`extensions`]: the hook used for null propagation.
 
-#[cfg(test)]
 pub(crate) use async_graphql::Pos;
 pub(crate) use async_graphql::async_trait::async_trait;
 pub(crate) use async_graphql::{
     Context, Error, ErrorExtensions, Name, PathSegment, Positioned, QueryPathNode, QueryPathSegment, SDLExportOptions,
     ServerError, ServerResult, Value,
 };
-pub(crate) use async_graphql::{Request, Response, Variables};
+pub(crate) use async_graphql::{Request, Response, ValidationResult, Variables};
 /// A value as written in a query, before variables are substituted.
 pub(crate) use async_graphql_value::Value as QueryValue;
 
@@ -127,6 +127,31 @@ pub(crate) fn response(response: Response) -> request::Response {
     }
 }
 
+fn response_segment(segment: PathSegment) -> request::PathSegment {
+    match segment {
+        PathSegment::Field(name) => request::PathSegment::Field(name),
+        PathSegment::Index(index) => request::PathSegment::Index(index),
+    }
+}
+
+// The engine links each response position to its parent, starting at the current field.
+pub(crate) fn collect_path<T>(node: &QueryPathNode<'_>, convert: impl FnMut(PathSegment) -> T) -> Vec<T> {
+    let mut path: Vec<_> = std::iter::once(node)
+        .chain(node.parents())
+        .map(|node| match node.segment {
+            QueryPathSegment::Name(name) => PathSegment::Field(name.to_owned()),
+            QueryPathSegment::Index(index) => PathSegment::Index(index),
+        })
+        .map(convert)
+        .collect();
+    path.reverse();
+    path
+}
+
+pub(crate) fn resolver_path(node: &QueryPathNode<'_>) -> std::sync::Arc<[request::PathSegment]> {
+    collect_path(node, response_segment).into()
+}
+
 /// An engine error with its position and path.
 pub(crate) fn response_error(error: ServerError) -> request::ResponseError {
     let mut converted = request::ResponseError::new(error.message);
@@ -138,14 +163,7 @@ pub(crate) fn response_error(error: ServerError) -> request::ResponseError {
             column: position.column,
         })
         .collect();
-    converted.path = error
-        .path
-        .into_iter()
-        .map(|segment| match segment {
-            PathSegment::Field(name) => request::PathSegment::Field(name),
-            PathSegment::Index(index) => request::PathSegment::Index(index),
-        })
-        .collect();
+    converted.path = error.path.into_iter().map(response_segment).collect();
     converted.extensions = error_extensions(error.extensions);
     converted
 }
@@ -172,9 +190,10 @@ pub(crate) mod parser {
 
     pub(crate) mod types {
         pub(crate) use async_graphql::parser::types::{
-            BaseType, ConstDirective, DirectiveLocation, DocumentOperations, ExecutableDocument, Field,
-            FieldDefinition, FragmentDefinition, InputValueDefinition, OperationDefinition, OperationType, Selection,
-            SelectionSet, ServiceDocument, Type, TypeKind, TypeSystemDefinition,
+            BaseType, ConstDirective, Directive, DirectiveLocation, DocumentOperations, ExecutableDocument, Field,
+            FieldDefinition, FragmentDefinition, FragmentSpread, InputValueDefinition, OperationDefinition,
+            OperationType, Selection, SelectionSet, ServiceDocument, Type, TypeCondition, TypeKind,
+            TypeSystemDefinition, VariableDefinition,
         };
     }
 }
@@ -186,13 +205,18 @@ pub(crate) mod dynamic {
     };
 }
 
+pub(crate) mod registry {
+    pub(crate) use async_graphql::registry::{MetaInputValue, MetaType, MetaTypeName, Registry};
+}
+
 pub(crate) mod dataloader {
     pub(crate) use async_graphql::dataloader::{DataLoader, Loader};
 }
 
 pub(crate) mod extensions {
     pub(crate) use async_graphql::extensions::{
-        Extension, ExtensionContext, ExtensionFactory, NextExecute, NextResolve, ResolveInfo,
+        Extension, ExtensionContext, ExtensionFactory, NextExecute, NextParseQuery, NextResolve, NextValidation,
+        ResolveInfo,
     };
 }
 

@@ -486,7 +486,12 @@ async fn parsing_keeps_enum_values_single_items_omissions_and_opaque_values() {
             1,
         ),
         ("query($v: Token) { values(optional: $v) }", json!({}), json!({}), 0),
-        ("{ values(items: {}) }", json!({}), json!({"items":[[{}]]}), 0),
+        (
+            "{ values(items: {}) }",
+            json!({}),
+            json!({"items":[[{"token":{"kind":"enum","text":"DEFAULT"}}]]}),
+            1,
+        ),
         ("{ values(optional: null) }", json!({}), json!({"optional":null}), 0),
     ] {
         let before = calls.load(Ordering::SeqCst);

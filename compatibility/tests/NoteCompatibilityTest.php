@@ -50,6 +50,7 @@ final class NoteCompatibilityTest extends TestCase
             RelationReadCases::all(),
             InputCases::all(),
             VariableCases::all(),
+            DocumentValidationCases::all(),
             AccessCases::all(),
         ];
 
@@ -141,7 +142,7 @@ final class NoteCompatibilityTest extends TestCase
     }
 
     /**
-     * @param  array{query: string, variables: array, user?: int}  $request
+     * @param  array{query: string, variables: array, operationName?: string, user?: int}  $request
      * @param  array<string, mixed>  $expected
      * @param  array<string, mixed>|null  $rust
      */
@@ -150,6 +151,7 @@ final class NoteCompatibilityTest extends TestCase
     #[DataProviderExternal(RelationReadCases::class, 'all')]
     #[DataProviderExternal(InputCases::class, 'all')]
     #[DataProviderExternal(VariableCases::class, 'all')]
+    #[DataProviderExternal(DocumentValidationCases::class, 'all')]
     #[DataProviderExternal(AccessCases::class, 'all')]
     #[TestDox('$_dataName')]
     public function test_library(array $request, array $expected, ?array $rust = null): void
@@ -228,7 +230,7 @@ final class NoteCompatibilityTest extends TestCase
     }
 
     /**
-     * @param  array{query: string, variables: array}  $request
+     * @param  array{query: string, variables: array, operationName?: string, user?: int}  $request
      * @return array{0: stdClass, 1: stdClass}
      */
     private function runCase(array $request): array
@@ -239,7 +241,7 @@ final class NoteCompatibilityTest extends TestCase
             $this->actingAs(User::query()->findOrFail($request['user']));
         }
 
-        $php = $this->runPhp($request['query'], $request['variables']);
+        $php = $this->runPhp($request['query'], $request['variables'], $request['operationName'] ?? null);
         $rust = self::$rustResults[$this->dataName()];
 
         NoteAssertions::assertSameRows($php->before, $rust->before, 'PHP and Rust started with different rows.');
@@ -247,13 +249,17 @@ final class NoteCompatibilityTest extends TestCase
         return [$php, $rust];
     }
 
-    private function runPhp(string $query, array $variables): stdClass
+    private function runPhp(string $query, array $variables, ?string $operationName = null): stdClass
     {
         // Query the table directly so soft-deleted notes stay visible.
         $notes = DB::table('notes')->orderBy('id');
         $before = $notes->get()->all();
         $tablesBefore = $this->tables();
-        $response = $this->postGraphQL(['query' => $query, 'variables' => (object) $variables]);
+        $request = ['query' => $query, 'variables' => (object) $variables];
+        if ($operationName !== null) {
+            $request['operationName'] = $operationName;
+        }
+        $response = $this->postGraphQL($request);
 
         return (object) [
             'status' => $response->getStatusCode(),
