@@ -160,7 +160,7 @@ impl GraphQL {
                 preparation.errors.push(*error);
             }
         }
-        if !preparation.errors.is_empty() {
+        if !preparation.errors.is_empty() || !preparation.variable_errors.is_empty() {
             // Collection normally checks the selected operation. We won't build a plan on this path.
             if preparation.collect
                 && let Err(error) = check(execution.operation_name.as_deref())
@@ -170,7 +170,11 @@ impl GraphQL {
             // A conflict in a shared fragment can be reached from several operations.
             preparation.errors.sort_by(|a, b| a.locations.cmp(&b.locations));
             preparation.errors.dedup();
-            return Err(preparation.errors);
+            return Err(if preparation.errors.is_empty() {
+                preparation.variable_errors
+            } else {
+                preparation.errors
+            });
         }
         if preparation.collect {
             let plan = super::collection::Collected::new(

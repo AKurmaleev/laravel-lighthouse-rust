@@ -60,6 +60,8 @@ struct Preparation {
     scoped_variables: bool,
     check_only: Vec<Option<crate::engine::Name>>,
     errors: Vec<crate::engine::ServerError>,
+    /// Reported only for a valid document. Variables are coerced after validation.
+    variable_errors: Vec<crate::engine::ServerError>,
 }
 
 impl std::fmt::Debug for GraphQL {
@@ -686,6 +688,7 @@ impl GraphQL {
                 || preparation.scoped_variables
                 || !preparation.check_only.is_empty()
                 || !preparation.errors.is_empty()
+                || !preparation.variable_errors.is_empty()
             {
                 request = match Box::pin(self.prepare_operation(request, preparation)).await {
                     Ok(prepared) => prepared,
@@ -743,7 +746,14 @@ impl GraphQL {
             preparation.errors = variable_positions::locate(invalid, &request.query);
             return Ok(preparation);
         }
-        let missing = missing.map_err(|error| vec![error])?;
+        let missing = match missing {
+            Ok(missing) => missing,
+            Err(error) => {
+                // The engine must not see the values. It would report a null in its own words.
+                preparation.variable_errors = vec![error];
+                return Ok(preparation);
+            }
+        };
         request.variables = variables;
         if let Some(missing) = missing {
             request.data.insert(missing);
