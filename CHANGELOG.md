@@ -12,6 +12,25 @@ All notable changes to this project are documented here. The format follows
   the response key, source locations and active child fields through `ResolveInfo::selection`.
 - `Context::with_resolver_paths` lets resolvers and field middleware read aliases and zero-based list
   indices through `ResolveInfo::path`. Path capture is off by default.
+- `GraphQL::validate_request` checks a request and returns every error without running resolvers or hooks.
+
+### Changed
+
+These follow the GraphQL specification and PHP Lighthouse and can change what an existing request returns or writes.
+
+- A required variable that is missing or `null` rejects the whole request before a resolver runs, with one error
+  per variable. Earlier fields of a mutation no longer write first. Errors in the document itself are still
+  reported first.
+- An `Int` field whose value is not a whole number between -2147483648 and 2147483647 is a field error, and
+  the field is `null`. This includes a 64-bit id typed `Int`; type such a column `ID`. Whole decimal text such as
+  `"12.00"` is returned as `12`.
+- A `null` item stays `null` in a list of nullable items and child resolvers do not run for it. In a list of
+  required items it is a field error and the list is `null`.
+- An input field that the request leaves out takes its schema default in `@create`, `@createMany` and in
+  resolvers registered with `@field`, `@method` or `@paginate(resolver:)`, at every depth. Validation sees the
+  default. `@update`, `@upsert`, their `Many` forms and nested writes still leave the field absent.
+- A document that needs more than 1,000,000 field visits to check for conflicts is rejected, counting every
+  operation in it. At most 100 variable position errors are reported.
 
 ### Fixed
 
