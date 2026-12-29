@@ -312,3 +312,109 @@ async fn native_sql_null_rename_root_failure_and_skipped_leaf_recover_on_same_sc
             }),
         );
 }
+
+#[laravel::test]
+async fn registered_json_key_and_negation_keep_scoped_page_totals() {
+    let lighthouse = common::lighthouse()
+        .schema_sdl(
+            r#"type Query {
+                rows(where: _ @whereConditions): [Post!]! @all
+                    @where(key: "user_id", value: 1) @orderBy(column: "id", direction: ASC)
+                total(where: _ @whereConditions): Int! @count(model: "Post")
+                    @where(key: "user_id", value: 1)
+                posts(where: _ @whereConditions): [Post!]! @paginate(defaultCount: 1)
+                    @where(key: "user_id", value: 1) @orderBy(column: "id", direction: ASC)
+            }
+            type Post { id: ID! }"#,
+        )
+        .where_operator("COV_KEY", |column, value| {
+            if column != "tags->flag" {
+                return Err(laravel_lighthouse::Error::client("COV_KEY requires tags->flag."));
+            }
+            let negate = value
+                .and_then(Value::as_bool)
+                .ok_or_else(|| laravel_lighthouse::Error::client("COV_KEY requires a Boolean value."))?;
+            let condition = Condition::JsonHasKey { column: column.into() };
+            Ok(if negate {
+                Condition::Not(Box::new(condition))
+            } else {
+                condition
+            })
+        })
+        .global_scope("Post", "visible", |query| {
+            query.filter(Condition::compare("status", Operator::Ne, "hidden"));
+        });
+    let app = common::app_from(common::configure_with(
+        LighthouseServiceProvider::new(lighthouse).model::<common::Post>(),
+    ))
+    .await;
+    app.scope(async || {
+        db::table("posts").filter(db::col("id").eq(1)).update(values! { tags: r#"{"flag":null}"# }).await?;
+        db::table("posts").filter(db::col("id").eq(2)).update(values! { tags: "{}" }).await?;
+        for row in [
+            values! { id: 5, user_id: 1, title: "SQL NULL", tags: None::<String> },
+            values! { id: 6, user_id: 1, title: "Present value", tags: r#"{"flag":"set"}"# },
+            values! { id: 9, user_id: 1, title: "Hidden positive", status: "hidden", tags: r#"{"flag":null}"# },
+            values! { id: 10, user_id: 1, title: "Deleted positive", deleted_at: "2026-01-01 00:00:00", tags: r#"{"flag":null}"# },
+            values! { id: 11, user_id: 2, title: "Other parent positive", tags: r#"{"flag":null}"# },
+            values! { id: 12, user_id: 1, title: "Hidden negative", status: "hidden", tags: "{}" },
+            values! { id: 13, user_id: 1, title: "Deleted negative", deleted_at: "2026-01-01 00:00:00", tags: "{}" },
+            values! { id: 14, user_id: 2, title: "Other parent negative", tags: "{}" },
+        ] {
+            db::table("posts").insert(row).await?;
+        }
+        Ok::<_, laravel::Error>(())
+    }).await.unwrap();
+
+    // Key existence is two-valued: JSON-null is present; missing and SQL-NULL documents are not.
+    for (negate, expected_rows, first, second) in [
+        (
+            false,
+            json!([{"id":"1"},{"id":"6"}]),
+            json!([{"id":"1"}]),
+            json!([{"id":"6"}]),
+        ),
+        (
+            true,
+            json!([{"id":"2"},{"id":"5"}]),
+            json!([{"id":"2"}]),
+            json!([{"id":"5"}]),
+        ),
+    ] {
+        for (page, expected_page, count) in [(1, first, 1), (2, second, 1), (4, json!([]), 0)] {
+            for variable in [false, true] {
+                let response = if variable {
+                    app.graphql_with(
+                        r#"query($where: WhereConditions, $page: Int!) {
+                            rows(where: $where) { id }
+                            total(where: $where)
+                            posts(where: $where, first: 1, page: $page) {
+                                data { id } paginatorInfo { total count currentPage }
+                            }
+                        }"#,
+                        json!({"where":{"column":"tags->flag","operator":"COV_KEY","value":negate},"page":page}),
+                    )
+                    .await
+                } else {
+                    let filter = format!("{{column: \"tags->flag\", operator: COV_KEY, value: {negate}}}");
+                    app.graphql(&format!(
+                        "{{ rows(where: {filter}) {{ id }} total(where: {filter}) \
+                         posts(where: {filter}, first: 1, page: {page}) \
+                         {{ data {{ id }} paginatorInfo {{ total count currentPage }} }} }}"
+                    ))
+                    .await
+                };
+                response.assert_ok().assert_graphql_ok();
+                assert_eq!(
+                    response.json(),
+                    json!({"data":{
+                        "rows":expected_rows,
+                        "total":2,
+                        "posts":{"data":expected_page,"paginatorInfo":{"total":2,"count":count,"currentPage":page}}
+                    }}),
+                    "negate={negate}, variable={variable}, page={page}"
+                );
+            }
+        }
+    }
+}
