@@ -135,7 +135,7 @@ impl<'a> Walk<'a, '_> {
         let root = matches!(&output, Output::Arguments(path) if path.is_empty());
         let fill = literal_defaults
             && !root
-            && self.allows_literal_field_default(&output)
+            && self.allows_literal_field_default()
             && !matches!(
                 scope,
                 Scope::Fields {
@@ -177,7 +177,7 @@ impl<'a> Walk<'a, '_> {
                     continue;
                 }
                 if !root && matches!(output, Output::Arguments(_)) {
-                    if !self.plan.coerce_spread {
+                    if !self.plan.fills_spread_defaults() {
                         defaults.insert(def.name.as_str(), missing);
                     }
                     continue;
@@ -268,9 +268,8 @@ impl<'a> Walk<'a, '_> {
         }
     }
 
-    fn allows_literal_field_default(&self, output: &Output<'_, '_>) -> bool {
-        matches!(self.plan.resolver, Resolver::Create | Resolver::CreateMany)
-            || (!self.plan.is_mutation() && (!matches!(output, Output::Arguments(_)) || self.plan.coerce_spread))
+    fn allows_literal_field_default(&self) -> bool {
+        matches!(self.plan.resolver, Resolver::Create | Resolver::CreateMany) || self.plan.passes_args_to_function()
     }
 
     fn is_implicit_model_container(&self, scope: Scope<'a>, def: &InputValueDef) -> bool {

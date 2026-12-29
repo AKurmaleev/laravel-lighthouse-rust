@@ -515,10 +515,10 @@ impl<'a> SpreadDefaults<'a> {
     ) -> Result<Self> {
         let is_unsent = |def: &InputValueDef| unsent.iter().any(|other| other.name == def.name);
         let mut defaults = Self {
-            fill: plan.coerce_spread,
+            fill: plan.fills_spread_defaults(),
             unsent_fields,
             fill_nested_defaults: matches!(plan.resolver, Resolver::Create | Resolver::CreateMany)
-                || (!plan.is_mutation() && plan.resolver.passes_args() && plan.coerce_spread),
+                || plan.passes_args_to_function(),
             model_type: plan.is_mutation().then_some(plan.model_type.as_str()),
             bulk: matches!(
                 plan.resolver,

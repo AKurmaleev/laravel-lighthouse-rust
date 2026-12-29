@@ -327,6 +327,16 @@ impl FieldPlan {
         )
     }
 
+    /// Whether fields missing from a `@spread` argument take their schema defaults, as in filters and resolver inputs.
+    pub(crate) fn fills_spread_defaults(&self) -> bool {
+        self.coerce_spread || self.passes_args_to_function()
+    }
+
+    /// Whether a registered function receives the arguments.
+    pub(crate) fn passes_args_to_function(&self) -> bool {
+        self.resolver.passes_args() && !self.is_mutation()
+    }
+
     pub(crate) fn reference(&self) -> String {
         format!("{}.{}", self.parent, self.field.name)
     }

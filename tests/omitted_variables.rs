@@ -55,10 +55,12 @@ type Query {
         @field(resolver: "Echo")
     inspect(filter: Pack @spread): Mixed @field(resolver: "Echo")
     check(filter: Filter @spread): Mixed @field(resolver: "Echo")
+    post: Post @field(resolver: "Post")
+    paged(a: Low @spread, b: High @spread): [Comment!]! @paginate(resolver: "Page")
     merged(a: Low @spread, b: High @spread): Mixed @field(resolver: "Echo")
 }
 type User { id: ID! posts: [Post!]! @hasMany }
-type Post { id: ID! user: User @belongsTo comments: [Comment!]! @hasMany }
+type Post { echo(a: Low @spread): Mixed @method id: ID! user: User @belongsTo comments: [Comment!]! @hasMany }
 type Comment { id: ID! }
 type Location { id: ID! x: Int y: Int inner: Location }
 
@@ -101,6 +103,7 @@ input LocationInput { x: Int! y: Int = 5 tags: [String!] = ["tag"] inner: Locati
 
 type Mutation {
     echoWrite(plain: Int, text: String = "fallback", input: Outer): Mixed @field(resolver: "Echo")
+    inspectWrite(filter: Pack @spread): Mixed @field(resolver: "Echo")
     mergedWrite(a: Low @spread, b: High @spread): Mixed @field(resolver: "Echo")
     createUser(id: ID, name: String = "nobody", bio: String, input: UserFields @spread): User @create
     updateUser(id: ID, name: String = "nobody", bio: String, input: UserFields @spread): User @update
@@ -130,7 +133,12 @@ async fn execute(query: &str, variables: Json) -> (Json, Vec<(String, Json)>) {
     let graphql = GraphQL::build(
         Lighthouse::new()
             .schema_sdl(SDL)
-            .resolver("Echo", |info| async move { Ok(Json::Object(info.args)) }),
+            .resolver("Echo", |info| async move { Ok(Json::Object(info.args)) })
+            .resolver("Page", |info| async move {
+                Ok(json!({"data": [{"id": info.args.get("token")}], "paginatorInfo": {}}))
+            })
+            .method("Post", "echo", |_, args| Ok(Json::Object(args.clone())))
+            .resolver("Post", |_| async { Ok(json!({"id": 1})) }),
     )
     .unwrap();
     let probe = Arc::new(Probe::default());
@@ -273,6 +281,40 @@ async fn a_restored_spread_default_loses_against_a_sent_value() {
             let query = format!("{head} {{ r: {field}({arguments}) }}");
             assert_echo(&query, json!({}), json!({"token": expected})).await;
         }
+    }
+}
+
+#[tokio::test]
+async fn resolvers_outside_query_receive_defaults_of_absent_spread_fields() {
+    for (kind, field) in [("query", "merged"), ("mutation", "mergedWrite")] {
+        for (arguments, expected) in [
+            ("a: {}", json!({"token": 1})),
+            ("a: {}, b: {token: 9}", json!({"token": 9})),
+            ("a: {token: null}", json!({"token": null})),
+            ("b: {}", json!({})),
+        ] {
+            assert_echo(&format!("{kind} {{ r: {field}({arguments}) }}"), json!({}), expected).await;
+        }
+        let query = format!("{kind} ($a: Low) {{ r: {field}(a: $a) }}");
+        assert_echo(&query, json!({"a": {}}), json!({"token": 1})).await;
+    }
+    let expected = json!({
+        "leaf": {"number": 7, "text": "leaf"},
+        "leaves": [{"number": 11, "text": "leaf"}, null]
+    });
+    assert_echo("mutation { r: inspectWrite(filter: {}) }", json!({}), expected).await;
+    let (response, _) = execute("{ post { echo(a: {}) } }", json!({})).await;
+    assert_eq!(response, json!({"data": {"post": {"echo": {"token": 1}}}}));
+    for (arguments, expected) in [("a: {}", 1), ("a: {}, b: {token: 9}", 9)] {
+        let (response, _) = execute(
+            &format!("{{ paged({arguments}, first: 5) {{ data {{ id }} }} }}"),
+            json!({}),
+        )
+        .await;
+        assert_eq!(
+            response,
+            json!({"data": {"paged": {"data": [{"id": expected.to_string()}]}}})
+        );
     }
 }
 
