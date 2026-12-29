@@ -4,6 +4,7 @@
 //! type, nor the sub-selections of two fields that are merged. This check covers the whole rule. It runs after the
 //! engine's validation, so every name in the document is known and no fragment spreads itself.
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 
 use indexmap::IndexMap;
@@ -14,6 +15,31 @@ use crate::engine::{Pos, ServerError, Variables};
 use crate::schema::{Document, Kind, Ty};
 
 type Checked<T> = Result<T, Box<ServerError>>;
+
+/// The field visits left for one document, shared by the checks of all its operations. Nested fragments can expand
+/// a small document exponentially, and the complexity limit only measures the selected operation.
+pub(super) struct Budget(Cell<Option<usize>>);
+
+impl Budget {
+    pub(super) fn new(visits: usize) -> Self {
+        Self(Cell::new(Some(visits)))
+    }
+
+    fn spend(&self, visits: usize) -> Checked<()> {
+        self.0.set(self.0.get().and_then(|left| left.checked_sub(visits)));
+        if self.exceeded() {
+            return Err(Box::new(ServerError::new(
+                "Field merging validation limit exceeded.",
+                None,
+            )));
+        }
+        Ok(())
+    }
+
+    pub(super) fn exceeded(&self) -> bool {
+        self.0.get().is_none()
+    }
+}
 
 type Groups<'a> = IndexMap<&'a str, Vec<Selected<'a>>>;
 
@@ -71,6 +97,7 @@ struct Node<'a> {
 struct Rule<'a, 'b> {
     schema: &'a Document,
     checked: &'b CheckedFields<'a>,
+    budget: &'b Budget,
     typename: Ty,
 }
 
@@ -80,6 +107,7 @@ pub(super) fn check<'a>(
     document: &'a ExecutableDocument,
     operation_name: Option<&str>,
     variables: Option<&Variables>,
+    budget: &Budget,
 ) -> Checked<CheckedFields<'a>> {
     let Some(operation) = operation(document, operation_name) else {
         return Err(Box::new(ServerError::new("Operation not found.", None)));
@@ -99,7 +127,14 @@ pub(super) fn check<'a>(
             Some(Kind::Interface { .. } | Kind::Union { .. })
         );
         let mut grouped = Grouped::default();
+        let mut within = Ok(());
         fields(&set.node, parent, &document.fragments, variables, |item, conditions| {
+            if within.is_ok() {
+                within = budget.spend(1);
+            }
+            if within.is_err() {
+                return;
+            }
             let field = &item.field.node;
             grouped
                 .groups
@@ -117,11 +152,13 @@ pub(super) fn check<'a>(
                 pending.push((&field.selection_set, ty));
             }
         });
+        within?;
         checked.sets.insert(set.pos, grouped);
     }
     let rule = Rule {
         schema,
         checked: &checked,
+        budget,
         typename: Ty::named_nn("String"),
     };
     let groups = &checked.sets[&root.pos].groups;
@@ -141,17 +178,18 @@ impl<'a> Rule<'a, '_> {
     }
 
     /// The merged selection sets of fields.
-    fn children(&self, parents: &[Selected<'a>]) -> Groups<'a> {
+    fn children(&self, parents: &[Selected<'a>]) -> Checked<Groups<'a>> {
         let mut groups = Groups::new();
         for parent in parents {
             let set = &parent.field.node.selection_set;
             if !set.node.items.is_empty() {
                 for (key, fields) in &self.checked.sets[&set.pos].groups {
+                    self.budget.spend(fields.len())?;
                     groups.entry(*key).or_default().extend_from_slice(fields);
                 }
             }
         }
-        groups
+        Ok(groups)
     }
 
     /// Fields that can apply to the same object must be the same field with the same arguments.
@@ -176,12 +214,12 @@ impl<'a> Rule<'a, '_> {
                 for other in &selected[1..] {
                     same_field(&first, other)?;
                 }
-                let children = self.merge(&self.children(&selected))?;
+                let children = self.merge(&self.children(&selected)?)?;
                 nodes.insert(parent, Node { field: first, children });
             }
             if let Some(any) = nodes.get(&None) {
                 for (_, node) in nodes.iter().filter(|(parent, _)| parent.is_some()) {
-                    overlap(node, any)?;
+                    self.overlap(node, any)?;
                 }
             }
             merged.insert(*key, nodes);
@@ -204,7 +242,26 @@ impl<'a> Rule<'a, '_> {
                     ));
                 }
             }
-            self.check_shapes(&self.children(selected))?;
+            self.check_shapes(&self.children(selected)?)?;
+        }
+        Ok(())
+    }
+
+    /// Compare two merged fields and everything below them.
+    fn overlap(&self, left: &Node<'_>, right: &Node<'_>) -> Checked<()> {
+        self.budget.spend(1)?;
+        same_field(&left.field, &right.field)?;
+        for (key, nodes) in &left.children {
+            let Some(others) = right.children.get(key) else {
+                continue;
+            };
+            for (parent, node) in nodes {
+                for (other_parent, other) in others {
+                    if parent.is_none() || other_parent.is_none() || parent == other_parent {
+                        self.overlap(node, other)?;
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -218,24 +275,6 @@ impl<'a> Rule<'a, '_> {
             _ => false,
         }
     }
-}
-
-/// Compare two merged fields and everything below them.
-fn overlap(left: &Node<'_>, right: &Node<'_>) -> Checked<()> {
-    same_field(&left.field, &right.field)?;
-    for (key, nodes) in &left.children {
-        let Some(others) = right.children.get(key) else {
-            continue;
-        };
-        for (parent, node) in nodes {
-            for (other_parent, other) in others {
-                if parent.is_none() || other_parent.is_none() || parent == other_parent {
-                    overlap(node, other)?;
-                }
-            }
-        }
-    }
-    Ok(())
 }
 
 fn same_field(left: &Selected<'_>, right: &Selected<'_>) -> Checked<()> {

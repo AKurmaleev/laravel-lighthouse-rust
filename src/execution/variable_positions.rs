@@ -11,6 +11,9 @@ use crate::engine::parser::types::{
 use crate::engine::registry::{MetaInputValue, MetaType, MetaTypeName, Registry};
 use crate::engine::{Name, Pos, Positioned, QueryValue, ServerError, Value, Variables};
 
+/// Every operation can repeat the errors of a shared fragment. Stop collecting at a readable number.
+const MAX_ERRORS: usize = 100;
+
 /// The parser keeps positions only on argument roots. For a nested value, remember which
 /// variable token within the argument caused the error.
 pub(super) struct InvalidUsage {
@@ -35,7 +38,7 @@ pub(super) fn locate(invalid: Vec<InvalidUsage>, query: &str) -> Vec<ServerError
         usage.error.locations.push(pos);
         errors.push(usage.error);
     }
-    // Operations are stored in a hash map. Report errors in source order.
+    // Selections are visited out of order. Report errors in source order.
     errors.sort_by(|left, right| left.locations.cmp(&right.locations));
     errors
 }
@@ -59,7 +62,13 @@ pub(super) fn check(
     let mut errors = Vec::new();
     let mut arguments = BTreeMap::new();
     let values = values.filter(|_| document.operations.iter().len() > 1);
-    for (name, operation) in document.operations.iter() {
+    // Operations are stored in a hash map. Source order decides which errors fit within the limit.
+    let mut operations: Vec<_> = document.operations.iter().collect();
+    operations.sort_by_key(|(_, operation)| operation.pos);
+    for (name, operation) in operations {
+        if errors.len() == MAX_ERRORS {
+            break;
+        }
         let definitions = &operation.node.variable_definitions;
         if definitions.is_empty() {
             continue;
@@ -81,6 +90,9 @@ pub(super) fn check(
         .any(|arg| arg.fragment && !arg.selected && arg.supplied);
     if errors.is_empty() {
         for (pos, arg) in arguments {
+            if errors.len() == MAX_ERRORS {
+                break;
+            }
             if arg.selected && !scoped {
                 continue; // The engine can check this argument itself.
             }
@@ -118,7 +130,9 @@ impl<'a> Checker<'a, '_> {
         // A shared fragment is checked once in each operation's variable scope, even when skipped.
         let mut visited = HashSet::new();
         let mut pending = vec![(&operation.selection_set.node, root_type(operation.ty), false)];
-        while let Some((set, parent, named)) = pending.pop() {
+        while self.errors.len() < MAX_ERRORS
+            && let Some((set, parent, named)) = pending.pop()
+        {
             let parent_type = self.schema.types.get(parent);
             for selection in &set.items {
                 self.directives(selection.node.directives(), named);
@@ -248,6 +262,9 @@ impl<'a> Checker<'a, '_> {
     }
 
     fn usage(&mut self, name: &Name, ty: &str, location_default: bool, argument: Pos, occurrence: Option<usize>) {
+        if self.errors.len() == MAX_ERRORS {
+            return;
+        }
         let Some(def) = self.variables.get(name) else {
             return; // Undefined variables have their own validation rule.
         };

@@ -4,10 +4,10 @@
 //! The original document stays intact during validation, including branches that will be skipped.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use super::analysis::{self, Fragments};
-use super::merging::{self, CheckedFields};
+use super::merging::{self, Budget, CheckedFields};
 use crate::engine::extensions::ResolveInfo;
 use crate::engine::parser::types::{
     DocumentOperations, ExecutableDocument, Field, FragmentDefinition, FragmentSpread, OperationDefinition, Selection,
@@ -20,7 +20,7 @@ use crate::{Location, SelectionField};
 
 /// Different concrete types can require distinct projections even for a small input document.
 /// Bound the work on expanded branches separately from the original query's complexity.
-const MAX_COLLECTION_WORK: usize = 1_000_000;
+pub(super) const MAX_COLLECTION_WORK: usize = 1_000_000;
 type Checked<T> = Result<T, Box<ServerError>>;
 
 /// Ordinary selections are already grouped. Let the engine run them directly, in a single pass.
@@ -122,13 +122,21 @@ tokio::task_local! {
 }
 
 pub(super) fn selection(schema: &Document, parent: &str, ctx: &Context<'_>) -> SelectionField {
-    if ctx.data_opt::<Collected>().is_some()
-        && let Ok(field) = CURRENT.try_with(Clone::clone)
-    {
-        return field;
+    let build = || SelectionField::single(direct(schema, parent, ctx.item, &ctx.query_env.fragments));
+    if ctx.data_opt::<Collected>().is_some() {
+        return CURRENT.try_with(Clone::clone).unwrap_or_else(|_| build());
     }
-    SelectionField::single(direct(schema, parent, ctx.item, &ctx.query_env.fragments))
+    let Some(Selections(built)) = ctx.data_opt() else {
+        return build();
+    };
+    let mut built = built.lock().unwrap_or_else(PoisonError::into_inner);
+    built.entry(ctx.item.pos).or_insert_with(build).clone()
 }
+
+/// The selections of one request that runs without collection, so that the rows of a list share them.
+/// Such a request reaches each source field on one parent type only, and its position identifies it.
+#[derive(Default)]
+pub(super) struct Selections(Mutex<HashMap<Pos, SelectionField>>);
 
 pub(super) struct Collected {
     roots: Vec<SelectionField>,
@@ -389,8 +397,9 @@ impl Collected {
         document: &mut ExecutableDocument,
         name: Option<&str>,
         variables: &Variables,
+        merging: &Budget,
     ) -> Checked<Self> {
-        Self::with_budget(schema, document, name, variables, MAX_COLLECTION_WORK)
+        Self::with_budget(schema, document, name, variables, merging, MAX_COLLECTION_WORK)
     }
 
     fn with_budget(
@@ -398,9 +407,10 @@ impl Collected {
         document: &mut ExecutableDocument,
         name: Option<&str>,
         variables: &Variables,
+        merging: &Budget,
         remaining: usize,
     ) -> Checked<Self> {
-        let checked = merging::check(schema, document, name, Some(variables))?;
+        let checked = merging::check(schema, document, name, Some(variables), merging)?;
         let operation = analysis::operation(document, name)
             .ok_or_else(|| Box::new(ServerError::new("Operation not found.", None)))?;
         let mut collector = Collector {
@@ -437,7 +447,12 @@ impl Collected {
 
 #[cfg(test)]
 mod tests {
+    use futures_util::future::BoxFuture;
+    use serde_json::{Value, json};
+
     use super::*;
+    use crate::query::{Aggregate, QuerySpec};
+    use crate::{DataSource, GraphQL, Lighthouse, Mutation, MutationOutput, Result, Row};
 
     #[test]
     fn only_unambiguous_concrete_selections_can_run_directly() {
@@ -464,14 +479,80 @@ mod tests {
         assert!(needs_collection("{ pet { ... on Dog { id } } }"));
     }
 
+    struct NoData;
+
+    impl DataSource for NoData {
+        fn select(&self, _: QuerySpec) -> BoxFuture<'_, Result<Vec<Row>>> {
+            panic!("these resolvers must not access a database")
+        }
+
+        fn aggregate(
+            &self,
+            _: QuerySpec,
+            _: Aggregate,
+            _: String,
+            _: Option<String>,
+        ) -> BoxFuture<'_, Result<Vec<(Value, Value)>>> {
+            panic!("these resolvers must not access a database")
+        }
+
+        fn mutate(&self, _: Vec<Mutation>) -> BoxFuture<'_, Result<Vec<MutationOutput>>> {
+            panic!("these resolvers must not access a database")
+        }
+    }
+
+    #[tokio::test]
+    async fn rows_share_one_selection_per_field_position() {
+        const ROWS: usize = 5;
+        let seen = Arc::new(Mutex::new(HashMap::<String, Vec<SelectionField>>::new()));
+        let resolver_seen = Arc::clone(&seen);
+        let graphql = GraphQL::build(
+            Lighthouse::new()
+                .schema_sdl(
+                    r#"
+                    type Query { boxes: [Box!]! @field(resolver: "Boxes") }
+                    type Box { child: Child @field(resolver: "Child") }
+                    type Child { a: Int b: Int }
+                    "#,
+                )
+                .resolver("Boxes", |_| async { Ok(json!(vec![json!({}); ROWS])) })
+                .resolver("Child", move |info| {
+                    let selection = info.selection().clone();
+                    let mut seen = resolver_seen.lock().unwrap();
+                    seen.entry(info.response_key().to_owned()).or_default().push(selection);
+                    async { Ok(json!({ "a": 1, "b": 2 })) }
+                }),
+        )
+        .unwrap();
+
+        let query = "{ boxes { one: child { a } ...Two } } fragment Two on Box { two: child { b x: a } }";
+        for _ in 0..2 {
+            let response = graphql.execute(query, crate::Context::new(Arc::new(NoData))).await;
+            let row = json!({ "one": { "a": 1 }, "two": { "b": 2, "x": 1 } });
+            assert_eq!(response.data, json!({ "boxes": vec![row; ROWS] }));
+
+            let seen = std::mem::take(&mut *seen.lock().unwrap());
+            for (key, children) in [("one", &["a"][..]), ("two", &["b", "x"])] {
+                assert_eq!(seen[key].len(), ROWS);
+                for selection in &seen[key] {
+                    assert_eq!(selection.parent_type(), "Box");
+                    let keys: Vec<_> = selection.selection_set().iter().map(|f| f.response_key()).collect();
+                    assert_eq!(keys, children);
+                    assert!(Arc::ptr_eq(&selection.occurrences()[0], &seen[key][0].occurrences()[0]));
+                }
+            }
+        }
+    }
+
     #[test]
     fn concrete_duplicates_keep_the_work_limit_without_generating_fragments() {
         let schema = Document::parse("type Query { box: Box } type Box { a: Int b: Int }").unwrap();
         let mut query = crate::engine::parser::parse_query("{ box { a } box { b } }").unwrap();
         let variables = Variables::default();
+        let merging = Budget::new(MAX_COLLECTION_WORK);
         // Two parent occurrences, two child occurrences and two references to the merged children.
-        assert!(Collected::with_budget(&schema, &mut query.clone(), None, &variables, 5).is_err());
-        let plan = Collected::with_budget(&schema, &mut query, None, &variables, 6).unwrap();
+        assert!(Collected::with_budget(&schema, &mut query.clone(), None, &variables, &merging, 5).is_err());
+        let plan = Collected::with_budget(&schema, &mut query, None, &variables, &merging, 6).unwrap();
         assert!(query.fragments.is_empty());
         assert_eq!(plan.roots.len(), 1);
         assert_eq!(plan.roots[0].selection_set().len(), 2);
@@ -484,8 +565,9 @@ mod tests {
                 .unwrap();
         let mut query = crate::engine::parser::parse_query("{ pet { ... on Dog { id } ... on Cat { id } } }").unwrap();
         let variables = Variables::default();
-        assert!(Collected::with_budget(&schema, &mut query.clone(), None, &variables, 5).is_ok());
-        let error = Collected::with_budget(&schema, &mut query, None, &variables, 4)
+        let merging = Budget::new(MAX_COLLECTION_WORK);
+        assert!(Collected::with_budget(&schema, &mut query.clone(), None, &variables, &merging, 5).is_ok());
+        let error = Collected::with_budget(&schema, &mut query, None, &variables, &merging, 4)
             .err()
             .unwrap();
         assert!(error.message.contains("planning limit"));

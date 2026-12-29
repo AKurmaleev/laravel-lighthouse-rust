@@ -231,6 +231,41 @@ async fn variables_inside_a_scalar_list_literal_keep_the_scalar_type() {
 }
 
 #[tokio::test]
+async fn variable_position_errors_stop_at_a_fixed_number() {
+    let graphql =
+        GraphQL::build(Lighthouse::new().schema_sdl("type Query { echo(s: String!, l: [Int!]): Int }")).unwrap();
+    let uses = |count: usize| {
+        (0..count)
+            .map(|index| format!(" e{index}: echo(s: $v)"))
+            .collect::<String>()
+    };
+    let nested = vec!["$v"; 150].join(", ");
+    let operations = |count: usize| {
+        (0..count)
+            .map(|index| format!("query Q{index}($v: Int) {{ ...F }}\n"))
+            .collect::<String>()
+    };
+    for (query, expected) in [
+        (format!("query Q0($v: Int) {{{} }}", uses(99)), 99),
+        (format!("query Q0($v: Int) {{{} }}", uses(150)), 100),
+        (format!("query Q0($v: Int) {{ echo(s: \"\", l: [{nested}]) }}"), 100),
+        (format!("{}fragment F on Query {{{} }}", operations(20), uses(10)), 100),
+    ] {
+        let errors = graphql
+            .validate_request(Request::new(query.clone()).operation_name("Q0"))
+            .await
+            .unwrap_err();
+        assert_eq!(errors.len(), expected, "{query}");
+        assert!(
+            errors.iter().all(|error| error.message.contains("used in position")),
+            "{errors:?}"
+        );
+        // The first operations fill the limit, in source order.
+        assert!(errors.iter().all(|error| error.locations[0].line <= 10), "{errors:?}");
+    }
+}
+
+#[tokio::test]
 async fn nested_variable_errors_point_at_each_invalid_use_in_the_original_query() {
     let graphql = GraphQL::build(Lighthouse::new().schema_sdl(
         "scalar JSON

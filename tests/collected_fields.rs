@@ -671,6 +671,95 @@ async fn missing_or_null_required_variable_is_reported_once_before_either_alias_
 }
 
 #[tokio::test]
+async fn every_missing_or_null_required_variable_is_reported_in_declaration_order() {
+    let graphql = GraphQL::build(
+        Lighthouse::new()
+            .schema_sdl(r#"type Query { sum(a: Int, b: Int, c: Int, d: Int): Int @field(resolver: "Sum") }"#)
+            .resolver("Sum", |_| async {
+                panic!("no resolver may run before variable coercion")
+            }),
+    )
+    .unwrap();
+    let query = "query A($a: Int!, $b: Int!, $c: Int! = 3, $d: Int!) { sum(a: $a, b: $b, c: $c, d: $d) }
+        query B($other: Int!) { sum(a: $other) }";
+    let request = Request::new(query)
+        .operation_name("A")
+        .variables(laravel_lighthouse::Variables::from_json(json!({ "b": null })));
+    let errors = graphql.validate_request(request.clone()).await.unwrap_err();
+    let messages: Vec<_> = errors.iter().map(|error| error.message.as_str()).collect();
+    assert_eq!(
+        messages,
+        [
+            r#"Variable "$a" of required type "Int!" was not provided."#,
+            r#"Variable "$b" of non-null type "Int!" must not be null."#,
+            r#"Variable "$d" of required type "Int!" was not provided."#,
+        ]
+    );
+    for (error, name) in errors.iter().zip(["$a", "$b", "$d"]) {
+        assert_eq!(error.locations, [location_of(query, name, 0)]);
+    }
+    let context = Context::new(Arc::new(NoData));
+    assert_eq!(graphql.execute(request, context).await.errors, errors);
+}
+
+#[tokio::test]
+async fn document_errors_come_before_a_missing_or_null_variable() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let resolver_calls = Arc::clone(&calls);
+    let graphql = GraphQL::build(
+        Lighthouse::new()
+            .schema_sdl(r#"type Query { find(id: ID): Int @field(resolver: "Find") other: Int }"#)
+            .resolver("Find", move |_| {
+                resolver_calls.fetch_add(1, Ordering::SeqCst);
+                async { Ok(json!(1)) }
+            }),
+    )
+    .unwrap();
+    let context = Context::new(Arc::new(NoData));
+    for (sent, variable) in [
+        (json!({}), r#"Variable "$id" of required type "ID!" was not provided."#),
+        (
+            json!({ "id": null }),
+            r#"Variable "$id" of non-null type "ID!" must not be null."#,
+        ),
+    ] {
+        for (query, expected) in [
+            ("query($id: ID!) { missing(id: $id) }", r#"Unknown field "missing""#),
+            (
+                "query($id: ID!) { v: find(id: $id) ... on Query { v: other } }",
+                "are different fields",
+            ),
+            (
+                "query A($id: ID!) { find(id: $id) } query B { v: find ... on Query { v: other } }",
+                "are different fields",
+            ),
+            ("query($id: ID!) { find(id: $id) }", variable),
+            (
+                "query($id: ID!) { find(id: $id) ... on Query { find(id: $id) } }",
+                variable,
+            ),
+            ("query A($id: ID!) { find(id: $id) } query B { other }", variable),
+        ] {
+            let mut request = Request::new(query).variables(laravel_lighthouse::Variables::from_json(sent.clone()));
+            if query.starts_with("query A") {
+                request = request.operation_name("A");
+            }
+            let errors = graphql.validate_request(request.clone()).await.unwrap_err();
+            assert_eq!(errors.len(), 1, "{query}: {errors:?}");
+            assert!(errors[0].message.contains(expected), "{query}: {errors:?}");
+            let prepared = graphql.prepare(request.clone(), context.clone()).await;
+            assert_eq!(prepared.err().unwrap(), errors, "{query}");
+            assert_eq!(
+                graphql.execute(request, context.clone()).await.errors,
+                errors,
+                "{query}"
+            );
+        }
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
 async fn variable_position_errors_do_not_hide_other_document_errors() {
     let graphql = GraphQL::build(
         Lighthouse::new()

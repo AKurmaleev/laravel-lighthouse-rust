@@ -2,7 +2,7 @@
 
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use super::{Preparation, merging};
+use super::{Preparation, collection, merging};
 use crate::engine::extensions::{ExtensionContext, NextValidation};
 use crate::engine::parser::types::ExecutableDocument;
 use crate::engine::{ServerError, ServerResult, ValidationResult};
@@ -154,30 +154,42 @@ impl GraphQL {
             )]
         })?;
 
-        let check = |name: Option<&str>| merging::check(&self.shared.document, &document, name, None);
+        let budget = merging::Budget::new(collection::MAX_COLLECTION_WORK);
+        let check = |name: Option<&str>| merging::check(&self.shared.document, &document, name, None, &budget);
         for name in preparation.check_only {
             if let Err(error) = check(name.as_deref()) {
+                if budget.exceeded() {
+                    return Err(vec![*error]);
+                }
                 preparation.errors.push(*error);
             }
         }
-        if !preparation.errors.is_empty() {
+        if !preparation.errors.is_empty() || !preparation.variable_errors.is_empty() {
             // Collection normally checks the selected operation. We won't build a plan on this path.
             if preparation.collect
                 && let Err(error) = check(execution.operation_name.as_deref())
             {
+                if budget.exceeded() {
+                    return Err(vec![*error]);
+                }
                 preparation.errors.push(*error);
             }
             // A conflict in a shared fragment can be reached from several operations.
             preparation.errors.sort_by(|a, b| a.locations.cmp(&b.locations));
             preparation.errors.dedup();
-            return Err(preparation.errors);
+            return Err(if preparation.errors.is_empty() {
+                preparation.variable_errors
+            } else {
+                preparation.errors
+            });
         }
         if preparation.collect {
-            let plan = super::collection::Collected::new(
+            let plan = collection::Collected::new(
                 &self.shared.document,
                 &mut document,
                 execution.operation_name.as_deref(),
                 &execution.variables,
+                &budget,
             )
             .map_err(|error| vec![*error])?;
             execution.data.insert(plan);
