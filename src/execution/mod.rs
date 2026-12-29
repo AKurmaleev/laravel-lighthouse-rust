@@ -767,9 +767,11 @@ impl GraphQL {
         if (context.can_spawn)() && (context.spawner.is_some() || tokio::runtime::Handle::try_current().is_ok()) {
             request = request.data(loader_for(&context));
         }
-        self.schema
-            .execute(request.data(context).data(Completion::default()))
-            .await
+        let request = request
+            .data(context)
+            .data(Completion::default())
+            .data(collection::Selections::default());
+        self.schema.execute(request).await
     }
 
     /// The `Cache-Control` header value for a request, from the `@cacheControl` directives of the fields it selects:
