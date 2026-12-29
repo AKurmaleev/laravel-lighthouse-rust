@@ -27,6 +27,12 @@ and after each request on both sides.
 
 See [directive coverage](COVERAGE.md) for the list of directives these requests reach or miss.
 
+The optional [sequential lifecycle comparison](LIFECYCLE.md) has its own seed,
+prebuilt native executable and explicit `composer test:lifecycle` entrypoint.
+`composer test` excludes that group; it does not silently build its executable.
+See the same document for the version-bound null/default and restore-return
+contracts. These characterizations do not change library behavior.
+
 ## What the tests check
 
 All reads check that every note stays unchanged, even when a query returns an error.
