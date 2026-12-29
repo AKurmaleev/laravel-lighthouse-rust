@@ -76,8 +76,20 @@ type Query {
     wholeNumber: Int @field(resolver: "Fixed")
     fraction: Int @field(resolver: "Fixed")
     word: Int @field(resolver: "Fixed")
+    numericText: Int @field(resolver: "Fixed")
+    numericTextTooLarge: Int @field(resolver: "Fixed")
+    boolTrueAsInt: Int @field(resolver: "Fixed")
+    boolFalseAsInt: Int @field(resolver: "Fixed")
     largest: Int @field(resolver: "Fixed")
+    smallest: Int @field(resolver: "Fixed")
     tooLarge: Int @field(resolver: "Fixed")
+    unsignedTooLarge: Int @field(resolver: "Fixed")
+    tooSmall: Int @field(resolver: "Fixed")
+    requiredFraction: Int! @field(resolver: "Fixed")
+    badInts: [Int] @field(resolver: "Fixed")
+    badStrictInts: [Int!] @field(resolver: "Fixed")
+    badIntRows: [[Int!]] @field(resolver: "Fixed")
+    badRequiredIntRows: [[Int!]!] @field(resolver: "Fixed")
     intAsFloat: Float @field(resolver: "Fixed")
     notANumber: Float @field(resolver: "Fixed")
     objectAsString: String @field(resolver: "Fixed")
@@ -164,8 +176,20 @@ fn fixed(info: &ResolveInfo) -> Value {
         "wholeNumber" => json!(2.0),
         "fraction" => json!(1.5),
         "word" => json!("one"),
+        "numericText" => json!(" 42 "),
+        "numericTextTooLarge" => json!("2147483648"),
+        "boolTrueAsInt" => json!(true),
+        "boolFalseAsInt" => json!(false),
         "largest" => json!(i32::MAX),
+        "smallest" => json!(i32::MIN),
         "tooLarge" => json!(i64::from(i32::MAX) + 1),
+        "unsignedTooLarge" => json!(u64::MAX),
+        "tooSmall" => json!(i64::from(i32::MIN) - 1),
+        "requiredFraction" => json!(1.5),
+        "badInts" | "badStrictInts" => json!([1, 1.5, 2.5, 4]),
+        "badIntRows" | "badRequiredIntRows" => {
+            json!([[1, 1.5, 2.5, 4], [5, 6, 7.5], [9, 10]])
+        }
         "intAsFloat" => json!(3),
         // JSON has no literal for it, so a resolver can only hand it over as text.
         "notANumber" => json!("NaN"),

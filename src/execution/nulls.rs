@@ -62,7 +62,18 @@ impl NullPropagation {
     }
 }
 
-/// Serialize a completed leaf. `null` never reaches the codec.
+/// Validate an already-coerced built-in `Int` result.
+fn serialize_int(domain: Value) -> crate::Result<Value> {
+    match domain {
+        Value::Number(number) if number.as_i64().is_some_and(|value| i32::try_from(value).is_ok()) => {
+            Ok(Value::Number(number))
+        }
+        Value::Null => Ok(Value::Null),
+        _ => Err(crate::Error::internal("Int result is not a valid 32-bit integer.")),
+    }
+}
+
+/// Serialize a completed custom scalar leaf. `null` never reaches the codec.
 fn serialize(codec: &ScalarCodec, domain: Value, non_null: bool) -> crate::Result<Value> {
     if domain == Value::Null {
         return Ok(domain);
@@ -74,6 +85,20 @@ fn serialize(codec: &ScalarCodec, domain: Value, non_null: bool) -> crate::Resul
         ));
     }
     Ok(value)
+}
+
+enum LeafSerializer<'a> {
+    Codec(&'a ScalarCodec),
+    Int,
+}
+
+impl LeafSerializer<'_> {
+    fn serialize(&self, domain: Value, non_null: bool) -> crate::Result<Value> {
+        match self {
+            Self::Codec(codec) => serialize(codec, domain, non_null),
+            Self::Int => serialize_int(domain),
+        }
+    }
 }
 
 fn error_path(node: &QueryPathNode<'_>) -> Vec<PathSegment> {
@@ -177,6 +202,8 @@ impl Extension for NullPropagation {
         }
 
         let non_null = info.return_type.ends_with('!');
+        let return_type = info.return_type.trim_end_matches('!');
+        let int_scalar = !info.is_for_introspection && return_type == "Int";
         // The engine runs these one after another, in the order of the operation.
         let root_mutation = node.parent.is_none() && info.parent_type == "Mutation";
         if root_mutation {
@@ -193,10 +220,12 @@ impl Extension for NullPropagation {
         let codec = self
             .shared
             .lighthouse
-            .codec_for(&self.shared.document, info.return_type.trim_end_matches('!'))
-            .map(|codec| {
+            .codec_for(&self.shared.document, return_type)
+            .map(LeafSerializer::Codec)
+            .or_else(|| int_scalar.then_some(LeafSerializer::Int))
+            .map(|serializer| {
                 (
-                    codec,
+                    serializer,
                     info.field.alias.as_ref().map_or(info.field.name.pos, |alias| alias.pos),
                 )
             });
@@ -211,13 +240,13 @@ impl Extension for NullPropagation {
             *value = Value::Object(Default::default());
         }
         let mut codec_failed = false;
-        if let Some((codec, position)) = codec
+        if let Some((serializer, position)) = codec
             && let Ok(Some(domain)) = &mut outcome
         {
-            match serialize(codec, std::mem::take(domain), non_null) {
-                Ok(value) => *domain = value,
+            match serializer.serialize(std::mem::take(domain), non_null) {
+                Ok(serialized) => *domain = serialized,
                 Err(error) => {
-                    codec_failed = true;
+                    codec_failed = matches!(serializer, LeafSerializer::Codec(_));
                     let error = super::graphql_error(&self.shared, error, Some(*node));
                     outcome = Err(error.into_server_error(position));
                 }
@@ -236,7 +265,7 @@ impl Extension for NullPropagation {
                     error.path = error_path(node);
                 }
                 // The engine stops a list at the first item error and hands that error to the list.
-                // A failed serialization is recorded here instead, so the other items still complete.
+                // Record custom codec failures here instead so the remaining items still complete.
                 if non_null && matches!(node.segment, QueryPathSegment::Index(_)) && !codec_failed {
                     return Err(error);
                 }

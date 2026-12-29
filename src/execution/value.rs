@@ -159,7 +159,7 @@ fn coerce_scalar(document: &Document, scalar: &str, json: Json) -> Value {
         ("Int", Json::String(text)) => text.trim().parse::<i64>().map_or(Value::String(text), Value::from),
         ("Int", Json::Number(number)) if number.as_i64().is_none() => number
             .as_f64()
-            .filter(|n| n.fract() == 0.0)
+            .filter(|n| n.fract() == 0.0 && *n >= i32::MIN as f64 && *n <= i32::MAX as f64)
             .map_or_else(|| to_value(Json::Number(number.clone())), |n| Value::from(n as i64)),
         ("Float", Json::String(text)) => text.trim().parse::<f64>().map_or(Value::String(text), Value::from),
         (other, Json::String(text)) => match date_scalar(document, other) {
