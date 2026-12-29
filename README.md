@@ -1011,7 +1011,9 @@ Uploads follow the GraphQL multipart request specification: declare
 
 Lighthouse's directive reference lists 98 directives (93 plus the five `@can*` variants). `@namespace` does not
 apply to Rust. Of the other 97, 92 are implemented (95%). Not implemented: `@async`, `@bind`, `@broadcast`,
-`@feature` and `@subscription`; a schema that uses one fails to build with a message naming it.
+`@feature` and `@subscription`; their use normally fails schema admission with a message naming the directive.
+Explicit SDL declarations can remain inert legacy metadata when no directive extensions are registered;
+this does not implement those directives. See [subscriptions and broadcasting](#subscriptions-and-broadcasting).
 
 | Feature | Status |
 | --- | --- |
@@ -1029,7 +1031,7 @@ apply to Rust. Of the other 97, 92 are implemented (95%). Not implemented: `@asy
 | File uploads (multipart) | done |
 | `lighthouse:print-schema`, `lighthouse:validate-schema` | done |
 | `MakesGraphQLRequests` test helper | done |
-| Subscriptions and broadcasting | not done: needs a WebSocket subscription transport |
+| Subscriptions and broadcasting | not implemented; see [current boundary](#subscriptions-and-broadcasting) |
 | Apollo federation | not done |
 | Query cache, validation cache, persisted queries | not done |
 | `@defer`, tracing | not done |
@@ -1042,6 +1044,23 @@ Counting directives and the features above together, about 91% of Lighthouse's a
 
 These inherited inventory counts are not a fresh measurement of this extension API or PHP-suite parity.
 Selected PHP-to-Rust adaptations are listed in `tests/PORTS.md`.
+
+## Subscriptions and broadcasting
+
+`GraphQL::build` rejects a `Subscription` root. Registering an ordinary resolver, lifecycle hook or
+field middleware does not enable subscriptions. `@subscription` and `@broadcast` are unsupported
+executable directives. Both `shouldQueue: false` and `shouldQueue: true` on `@broadcast` remain unsupported.
+
+In the legacy mode with no directive extensions registered through `Lighthouse::directive`, an
+explicit SDL declaration of `@broadcast` can be accepted as inert metadata on an ordinary mutation.
+That acceptance is not a publication or queueing API, and does not enable a `Subscription` root.
+The admission cases are covered by [`tests/subscriptions.rs`](tests/subscriptions.rs).
+
+This crate has no public live subscriber registration/receipt, stored query/context/topic lifecycle,
+expiry/revocation or subscription publication/worker API. A WebSocket transport or an application's
+framework broadcasting configuration alone does not supply that GraphQL lifecycle. Ordinary mutation
+results, in-memory broadcast records and queue acknowledgements are not evidence of delivery to a
+GraphQL subscriber.
 
 ## Continuous integration
 
