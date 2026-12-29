@@ -167,7 +167,8 @@ schema default instead of the database default.
 
 A variable that the request omits leaves out the argument or input field that uses it, at every depth, in writes and
 in the arguments of a resolver. If the schema declares a default there, the default applies, also for an input field in
-an `@update`. The default of an input field never starts a nested write.
+an `@update`. It also applies to the list of rows of a bulk write inside a `@spread` input, but leaving that list out
+is an error. The default of an input field never starts a nested write.
 
 A direct argument and a `@spread` field with the same name follow one order, whichever is declared first: a sent
 direct value, the direct argument's default, a sent spread value, the spread argument's default, then an input field

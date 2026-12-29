@@ -291,7 +291,6 @@ fn coerce_filters<'a>(
     mut defaults: Option<&mut SpreadDefaults<'a>>,
 ) -> Result<()> {
     for def in defs {
-        let nested_default = defaults.is_some() && !expanding.is_empty();
         let nested_default_write = defaults.as_deref().is_some_and(|defaults| {
             !expanding.is_empty()
                 && defaults
@@ -299,11 +298,7 @@ fn coerce_filters<'a>(
                     .is_some_and(|model| overrides_scopes(def) || super::nested::is_write(document, model, def))
         });
         let implicit_bulk_input = defaults.as_deref().is_some_and(|defaults| {
-            defaults.bulk
-                && defaults.model_type.is_some()
-                && def.ty.is_list()
-                && document.is_input(def.ty.base())
-                && (!args.contains_key(&def.name) || nested_default)
+            !expanding.is_empty() && !defaults.restored && defaults.is_bulk_rows(document, def)
         });
         if nested_default_write || implicit_bulk_input {
             args.remove(&def.name);
@@ -346,6 +341,11 @@ fn coerce_filters<'a>(
             if expanding.iter().any(|expanded| std::ptr::eq(*expanded, def)) {
                 return Err(Error::internal("Cyclic input field default."));
             }
+            if let Some(defaults) = defaults.as_deref_mut()
+                && expanding.is_empty()
+            {
+                defaults.restored = defaults.restores(def);
+            }
             expanding.push(def);
             let value = args.entry(&def.name).or_insert_with(|| default.to_json());
             (value, true)
@@ -355,7 +355,9 @@ fn coerce_filters<'a>(
             if spread {
                 defaults.expand(document, def, value, expanding)?;
             } else if !expanding.is_empty() {
-                if defaults.fill_nested_defaults && !owns_nested_defaults(def) {
+                if let Some(model) = defaults.model_type.filter(|_| defaults.is_bulk_rows(document, def)) {
+                    remove_writes(document, model, &def.ty, value);
+                } else if defaults.fill_nested_defaults && !owns_nested_defaults(def) {
                     coerce_filter_value(document, &def.ty, value, None, expanding)?;
                 }
                 defaults.added.push((Origin::InputField, defaults.path.clone(), def));
@@ -369,6 +371,29 @@ fn coerce_filters<'a>(
     }
 
     Ok(())
+}
+
+/// A default row holds attributes only. Its nested writes and scope overrides never run.
+fn remove_writes(document: &Document, model: &str, ty: &Ty, value: &mut Json) {
+    match value {
+        Json::Array(rows) => {
+            for row in rows {
+                remove_writes(document, model, ty, row);
+            }
+        }
+        Json::Object(row) => {
+            for def in input_fields(document, ty).unwrap_or_default() {
+                if overrides_scopes(def) || super::nested::is_write(document, model, def) {
+                    row.remove(&def.name);
+                } else if def.has_directive("spread")
+                    && let Some(fields) = row.get_mut(&def.name)
+                {
+                    remove_writes(document, model, &def.ty, fields);
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 fn coerce_filter_value<'a>(
@@ -431,8 +456,10 @@ pub(super) struct SpreadDefaults<'a> {
     fill_nested_defaults: bool,
     /// Model context used to discard relation and scope operations introduced by an input default.
     model_type: Option<&'a str>,
-    /// Bulk resolvers cannot acquire a complete model row list from an input field default.
+    /// Bulk resolvers acquire a complete model row list from an input field default only through an omitted variable.
     bulk: bool,
+    /// Whether an omitted variable supplies the input field default being expanded.
+    restored: bool,
 }
 
 impl<'a> SpreadDefaults<'a> {
@@ -446,7 +473,18 @@ impl<'a> SpreadDefaults<'a> {
             || self
                 .unsent_fields
                 .get(&self.path)
-                .is_some_and(|fields| fields.contains(def.name.as_str()))
+                .is_some_and(|fields| fields.contains_key(def.name.as_str()))
+    }
+
+    fn restores(&self, def: &InputValueDef) -> bool {
+        self.unsent_fields
+            .get(&self.path)
+            .and_then(|fields| fields.get(def.name.as_str()))
+            .is_some_and(|omitted| *omitted)
+    }
+
+    fn is_bulk_rows(&self, document: &Document, def: &InputValueDef) -> bool {
+        self.bulk && def.ty.is_list() && document.is_input(def.ty.base())
     }
 
     // Only spread edges share an argument namespace. Ordinary input objects

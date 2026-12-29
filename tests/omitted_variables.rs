@@ -84,7 +84,8 @@ input UserFields {
 }
 input UserInput { id: ID name: String = "nobody" bio: String posts: PostOps = {create: [{title: "ghost", comments: null}], connect: null} fields: UserFields @spread }
 input Bulk { inputs: [UserInput!]! }
-input DefaultBulk { inputs: [UserInput!] = [{id: 42, posts: {create: [{title: "ghost", comments: null}], connect: null}}] }
+input DefaultBulk { inputs: [UserInput!] = [{id: 42, bio: "default", posts: {create: [{title: "ghost", comments: null}], connect: null}}] }
+input WrappedBulk { bulk: DefaultBulk = {inputs: [{id: 43, bio: "wrapped", fields: {city: "Rome", posts: {connect: [9]}}}]} @spread }
 input Group { rows: [UserInput!] = [{id: 8, posts: {create: [{title: "ghost-2", comments: null}], connect: null}}] }
 input Draft {
     id: ID
@@ -114,6 +115,10 @@ type Mutation {
     createPacks(inputs: [Pack!]!): [User!]! @createMany
     make(input: Bulk @spread): [User!]! @createMany
     makeDefault(input: DefaultBulk @spread): [User!]! @createMany
+    makeWrapped(input: WrappedBulk @spread): [User!]! @createMany
+    updateWrapped(input: WrappedBulk @spread): [User!]! @updateMany
+    updateDefault(input: DefaultBulk @spread): [User!]! @updateMany
+    upsertDefault(input: DefaultBulk @spread): [User!]! @upsertMany
     makeNested(group: Group @nest, inputs: [UserInput!]!): [User!]! @createMany
     makeDrafts(inputs: [Draft!]!): [User!]! @createMany
 }
@@ -474,11 +479,13 @@ async fn nested_create_many_does_not_start_defaulted_group_or_item_writes() {
 }
 
 #[tokio::test]
-async fn create_many_requires_inputs_without_starting_defaulted_writes() {
+async fn bulk_writes_require_inputs_without_starting_defaulted_writes() {
     for query in [
         "mutation { make(input: {}) { id } }",
         "mutation { makeDefault(input: {}) { id } }",
-        "mutation ($missing: [UserInput!]) { makeDefault(input: {inputs: $missing}) { id } }",
+        "mutation { updateDefault(input: {}) { id } }",
+        "mutation { upsertDefault(input: {}) { id } }",
+        "mutation { updateWrapped(input: {}) { id } }",
     ] {
         assert_error_without_write(query, json!({})).await;
     }
@@ -544,4 +551,55 @@ async fn an_omitted_operation_starts_no_nested_write() {
         ],
     )
     .await;
+}
+
+/// The rows of a bulk write take their default like any other field, but only as attributes.
+#[tokio::test]
+async fn an_omitted_variable_restores_the_default_rows_of_a_bulk_write() {
+    let rows = "($missing: [UserInput!])";
+    for (declared, query, id, values) in [
+        (
+            rows,
+            "makeDefault(input: {inputs: $missing})",
+            Some(42),
+            json!({"bio": "default"}),
+        ),
+        (
+            rows,
+            "upsertDefault(input: {inputs: $missing})",
+            Some(42),
+            json!({"bio": "default"}),
+        ),
+        (
+            rows,
+            "updateDefault(input: {inputs: $missing})",
+            None,
+            json!({"bio": "default"}),
+        ),
+        (
+            rows,
+            "updateWrapped(input: {bulk: {inputs: $missing}})",
+            None,
+            json!({"bio": "default"}),
+        ),
+        (
+            "($missing: DefaultBulk)",
+            "makeWrapped(input: {bulk: $missing})",
+            Some(43),
+            json!({"bio": "wrapped", "town": "Rome"}),
+        ),
+        (
+            "($missing: DefaultBulk)",
+            "updateWrapped(input: {bulk: $missing})",
+            None,
+            json!({"bio": "wrapped", "town": "Rome"}),
+        ),
+    ] {
+        let mut expected = values;
+        if let Some(id) = id {
+            expected["id"] = json!(id);
+        }
+        let query = format!("mutation {declared} {{ {query} {{ id }} }}");
+        assert_writes(&query, json!({}), &[("users", expected)]).await;
+    }
 }
