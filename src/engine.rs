@@ -14,14 +14,13 @@
 //! - [`dataloader`]: batching relation loads within one request;
 //! - [`extensions`]: the hook used for null propagation.
 
-#[cfg(test)]
 pub(crate) use async_graphql::Pos;
 pub(crate) use async_graphql::async_trait::async_trait;
 pub(crate) use async_graphql::{
     Context, Error, ErrorExtensions, Name, PathSegment, Positioned, QueryPathNode, QueryPathSegment, SDLExportOptions,
     ServerError, ServerResult, Value,
 };
-pub(crate) use async_graphql::{Request, Response, Variables};
+pub(crate) use async_graphql::{Request, Response, ValidationResult, Variables};
 /// A value as written in a query, before variables are substituted.
 pub(crate) use async_graphql_value::Value as QueryValue;
 
@@ -173,8 +172,9 @@ pub(crate) mod parser {
     pub(crate) mod types {
         pub(crate) use async_graphql::parser::types::{
             BaseType, ConstDirective, DirectiveLocation, DocumentOperations, ExecutableDocument, Field,
-            FieldDefinition, FragmentDefinition, InputValueDefinition, OperationDefinition, OperationType, Selection,
-            SelectionSet, ServiceDocument, Type, TypeKind, TypeSystemDefinition,
+            FieldDefinition, FragmentDefinition, FragmentSpread, InputValueDefinition, OperationDefinition,
+            OperationType, Selection, SelectionSet, ServiceDocument, Type, TypeCondition, TypeKind,
+            TypeSystemDefinition,
         };
     }
 }
@@ -192,7 +192,8 @@ pub(crate) mod dataloader {
 
 pub(crate) mod extensions {
     pub(crate) use async_graphql::extensions::{
-        Extension, ExtensionContext, ExtensionFactory, NextExecute, NextResolve, ResolveInfo,
+        Extension, ExtensionContext, ExtensionFactory, NextExecute, NextParseQuery, NextResolve, NextValidation,
+        ResolveInfo,
     };
 }
 

@@ -7,7 +7,7 @@ use crate::engine::parser::types::{
     DocumentOperations, ExecutableDocument, FragmentDefinition, OperationDefinition, OperationType, Selection,
     SelectionSet,
 };
-use crate::engine::{Name, Positioned, Value, Variables};
+use crate::engine::{Name, Positioned, ServerError, Value, Variables};
 use serde_json::Value as Json;
 
 use super::resolve::Shared;
@@ -20,7 +20,7 @@ pub(super) type Fragments = HashMap<Name, Positioned<FragmentDefinition>>;
 /// The operation a request runs.
 pub(super) fn operation<'a>(document: &'a ExecutableDocument, name: Option<&str>) -> Option<&'a OperationDefinition> {
     match (&document.operations, name) {
-        (DocumentOperations::Single(operation), _) => Some(&operation.node),
+        (DocumentOperations::Single(operation), None) => Some(&operation.node),
         (DocumentOperations::Multiple(operations), Some(name)) => operations.get(name).map(|operation| &operation.node),
         (DocumentOperations::Multiple(operations), None) if operations.len() == 1 => {
             operations.values().next().map(|operation| &operation.node)
@@ -29,54 +29,49 @@ pub(super) fn operation<'a>(document: &'a ExecutableDocument, name: Option<&str>
     }
 }
 
-/// Add the selected operation's Boolean variable defaults for variables the request leaves out.
-///
-/// The engine reads only the request's variables for `@skip` and `@include`. Other defaults stay out, because a
-/// variable in the request also turns on the engine's validation of every argument that uses it.
-pub(super) fn apply_boolean_defaults(request: &mut crate::engine::Request) {
-    let name = request.operation_name.clone();
-    // The engine reports parse failures and unknown operations.
-    let Ok(document) = request.parsed_query() else {
-        return;
-    };
-    let Some(op) = operation(document, name.as_deref()) else {
-        return;
-    };
-    let defaults: Vec<_> = op
-        .variable_definitions
-        .iter()
-        .filter_map(|def| match def.node.default_value.as_ref()?.node {
-            Value::Boolean(flag) => Some((def.node.name.node.clone(), Value::Boolean(flag))),
-            _ => None,
-        })
-        .collect();
-    for (name, value) in defaults {
-        request.variables.entry(name).or_insert(value);
-    }
-}
-
 /// Variables with neither an explicit value nor a default in the selected operation.
 pub(super) struct MissingVariables(pub(super) HashSet<Name>);
 
-pub(super) fn missing_variables(request: &mut crate::engine::Request) -> Option<MissingVariables> {
-    let name = request.operation_name.clone();
-    let op = operation(request.parsed_query().ok()?, name.as_deref())?;
-    let mut missing: HashSet<_> = op
-        .variable_definitions
-        .iter()
-        .filter(|def| def.node.default_value.is_none())
-        .map(|def| def.node.name.node.clone())
-        .collect();
-    missing.retain(|name| !request.variables.contains_key(name));
-    (!missing.is_empty()).then_some(MissingVariables(missing))
-}
+/// Check non-null variables, apply Boolean defaults and remember nullable omissions for input handling.
+pub(super) fn prepare_variables(
+    operation: &OperationDefinition,
+    variables: &mut Variables,
+    track_missing: bool,
+) -> Result<Option<MissingVariables>, ServerError> {
+    let mut missing = track_missing.then(HashSet::new);
+    for def in &operation.variable_definitions {
+        let name = &def.node.name.node;
+        let ty = &def.node.var_type.node;
+        let value = variables.get(name);
+        if !ty.nullable && matches!(value, Some(Value::Null)) {
+            return Err(ServerError::new(
+                format!("Variable \"${name}\" of non-null type \"{ty}\" must not be null."),
+                Some(def.pos),
+            ));
+        }
+        if value.is_some() {
+            continue;
+        }
+        if let Some(default) = &def.node.default_value {
+            // The engine reads @skip and @include from variables. Supplying other defaults here would
+            // also trigger runtime validation of every argument that uses them.
+            if let Value::Boolean(flag) = default.node {
+                variables.insert(name.clone(), Value::Boolean(flag));
+            }
+            continue;
+        }
+        if !ty.nullable {
+            return Err(ServerError::new(
+                format!("Variable \"${name}\" of required type \"{ty}\" was not provided."),
+                Some(def.pos),
+            ));
+        }
+        if let Some(missing) = &mut missing {
+            missing.insert(name.clone());
+        }
+    }
 
-/// The request's document, if the selected operation can select a field twice with the same response path.
-pub(super) fn repeating_document(request: &mut crate::engine::Request) -> Option<ExecutableDocument> {
-    let name = request.operation_name.clone();
-    let document = request.parsed_query().ok()?;
-    let op = operation(document, name.as_deref())?;
-    super::repeats::repeats_a_field(document, op).then(|| document.clone())
+    Ok(missing.filter(|missing| !missing.is_empty()).map(MissingVariables))
 }
 
 pub(super) fn root_type(kind: OperationType) -> &'static str {
@@ -87,45 +82,111 @@ pub(super) fn root_type(kind: OperationType) -> &'static str {
     }
 }
 
-/// A selected field with the type it was selected on.
+/// A field and the type on which it was written, before runtime conditions are applied.
 #[derive(Clone, Copy)]
 pub(super) struct Selected<'a> {
     pub(super) parent: &'a str,
     pub(super) field: &'a Positioned<crate::engine::parser::types::Field>,
+    pub(super) order: usize,
 }
 
-/// Flatten fragments: every field of a selection set, with the type it is selected on.
+/// Visit each occurrence in source order. Complexity and cache policy use every occurrence.
+/// Field merging also keeps the conditions of each occurrence for execution.
 pub(super) fn fields<'a>(
     set: &'a SelectionSet,
     parent: &'a str,
     fragments: &'a Fragments,
-    seen: &mut HashSet<Name>,
-    out: &mut Vec<Selected<'a>>,
+    variables: Option<&Variables>,
+    mut visit: impl FnMut(Selected<'a>, Option<&[&'a str]>),
 ) {
-    for item in &set.items {
-        match &item.node {
-            Selection::Field(field) => out.push(Selected { parent, field }),
-            Selection::InlineFragment(fragment) => {
-                let on = fragment
-                    .node
-                    .type_condition
-                    .as_ref()
-                    .map_or(parent, |condition| condition.node.on.node.as_str());
-                fields(&fragment.node.selection_set.node, on, fragments, seen, out);
-            }
-            Selection::FragmentSpread(spread) => {
-                let name = &spread.node.fragment_name.node;
-                if !seen.insert(name.clone()) {
-                    continue;
+    struct Walk<'a, 'v, F> {
+        fragments: &'a Fragments,
+        variables: Option<&'v Variables>,
+        visit: F,
+        stack: HashSet<&'a str>,
+        conditions: Vec<&'a str>,
+        order: usize,
+    }
+
+    impl<'a, F: FnMut(Selected<'a>, Option<&[&'a str]>)> Walk<'a, '_, F> {
+        fn walk(&mut self, set: &'a SelectionSet, parent: &'a str, active: bool) {
+            for item in &set.items {
+                let active = active && self.variables.is_none_or(|variables| included(&item.node, variables));
+                let (nested, condition, name) = match &item.node {
+                    Selection::Field(field) => {
+                        let selected = Selected {
+                            parent,
+                            field,
+                            order: self.order,
+                        };
+                        (self.visit)(selected, active.then_some(&self.conditions));
+                        self.order += 1;
+                        continue;
+                    }
+                    Selection::InlineFragment(fragment) => (
+                        &fragment.node.selection_set.node,
+                        fragment.node.type_condition.as_ref(),
+                        None,
+                    ),
+                    Selection::FragmentSpread(spread) => {
+                        let name = spread.node.fragment_name.node.as_str();
+                        let Some(fragment) = self.fragments.get(name) else {
+                            continue;
+                        };
+                        if !self.stack.insert(name) {
+                            continue;
+                        }
+                        (
+                            &fragment.node.selection_set.node,
+                            Some(&fragment.node.type_condition),
+                            Some(name),
+                        )
+                    }
+                };
+                if let Some(condition) = condition {
+                    let on = condition.node.on.node.as_str();
+                    self.conditions.push(on);
+                    self.walk(nested, on, active);
+                    self.conditions.pop();
+                } else {
+                    self.walk(nested, parent, active);
                 }
-                if let Some(fragment) = fragments.get(name) {
-                    let on = fragment.node.type_condition.node.on.node.as_str();
-                    fields(&fragment.node.selection_set.node, on, fragments, seen, out);
+                if let Some(name) = name {
+                    self.stack.remove(name);
                 }
-                seen.remove(name);
             }
         }
     }
+
+    Walk {
+        fragments,
+        variables,
+        visit: &mut visit,
+        stack: HashSet::new(),
+        conditions: Vec::new(),
+        order: 0,
+    }
+    .walk(set, parent, true);
+}
+
+fn included(selection: &Selection, variables: &Variables) -> bool {
+    use crate::engine::QueryValue;
+    selection.directives().iter().all(|directive| {
+        let include = match directive.node.name.node.as_str() {
+            "include" => true,
+            "skip" => false,
+            _ => return true,
+        };
+        let Some(value) = directive.node.get_argument("if") else {
+            return true;
+        };
+        let flag = match &value.node {
+            QueryValue::Boolean(flag) => *flag,
+            QueryValue::Variable(name) => matches!(variables.get(name), Some(Value::Boolean(true))),
+            _ => false,
+        };
+        include == flag
+    })
 }
 
 fn arguments(field: &crate::engine::parser::types::Field, variables: &Variables) -> Row {
@@ -145,16 +206,12 @@ fn arguments(field: &crate::engine::parser::types::Field, variables: &Variables)
 
 /// The complexity of a request, counting each field as 1 plus its children, paginated fields as their children
 /// times the page size, and `@complexity` fields through their registered function.
-pub(crate) fn complexity(
+pub(super) fn complexity(
     shared: &Shared,
-    document: &ExecutableDocument,
-    operation_name: Option<&str>,
+    operation: &OperationDefinition,
+    fragments: &Fragments,
     variables: &Variables,
 ) -> usize {
-    let Some(operation) = operation(document, operation_name) else {
-        return 0;
-    };
-
     let mut effective = variables.clone();
     for variable in &operation.variable_definitions {
         if !effective.contains_key(&variable.node.name.node)
@@ -167,7 +224,7 @@ pub(crate) fn complexity(
         shared,
         &operation.selection_set.node,
         root_type(operation.ty),
-        &document.fragments,
+        fragments,
         &effective,
         0,
     )
@@ -186,7 +243,7 @@ fn selection_complexity(
     }
 
     let mut selected = Vec::new();
-    fields(set, parent, fragments, &mut HashSet::new(), &mut selected);
+    fields(set, parent, fragments, None, |field, _| selected.push(field));
 
     selected
         .iter()
@@ -297,7 +354,7 @@ fn visit_cache(
     }
 
     let mut selected = Vec::new();
-    fields(set, parent, fragments, &mut HashSet::new(), &mut selected);
+    fields(set, parent, fragments, None, |field, _| selected.push(field));
     let root = matches!(parent, "Query" | "Mutation" | "Subscription");
 
     for item in selected {

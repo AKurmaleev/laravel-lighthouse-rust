@@ -4,19 +4,59 @@
 //! type, nor the sub-selections of two fields that are merged. This check covers the whole rule. It runs after the
 //! engine's validation, so every name in the document is known and no fragment spreads itself.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use indexmap::IndexMap;
 
-use super::analysis::{Fragments, Selected, fields, operation, root_type};
-use crate::engine::ServerError;
+use super::analysis::{Selected, fields, operation, root_type};
 use crate::engine::parser::types::ExecutableDocument;
+use crate::engine::{Pos, ServerError, Variables};
 use crate::schema::{Document, Kind, Ty};
 
 type Checked<T> = Result<T, Box<ServerError>>;
 
-/// Fields by response key.
 type Groups<'a> = IndexMap<&'a str, Vec<Selected<'a>>>;
+
+/// One set of response-key groups per source selection set. An omitted or skipped field
+/// still participates in validation. Runtime filtering only changes which occurrences run.
+#[derive(Default)]
+struct Grouped<'a> {
+    groups: Groups<'a>,
+    conditions: Vec<Option<Vec<&'a str>>>,
+}
+
+pub(super) struct CheckedFields<'a> {
+    sets: HashMap<Pos, Grouped<'a>>,
+    /// Named fragments and abstract returns can reuse the same source selection along several paths.
+    pub(super) shares_subtrees: bool,
+}
+
+impl<'a> CheckedFields<'a> {
+    /// A group's first active occurrence determines its position, including in a mutation.
+    pub(super) fn active(&self, schema: &Document, pos: Pos, concrete: &str) -> Vec<Vec<Selected<'a>>> {
+        let set = &self.sets[&pos];
+        let mut seen = HashSet::new();
+        let mut groups = Vec::new();
+        for group in set.groups.values() {
+            let active: Vec<_> = group
+                .iter()
+                .copied()
+                .filter(|field| {
+                    set.conditions[field.order].as_ref().is_some_and(|conditions| {
+                        conditions
+                            .iter()
+                            .all(|condition| schema.type_condition_applies(condition, concrete))
+                    }) && seen.insert(field.field.pos)
+                })
+                .collect();
+            if !active.is_empty() {
+                groups.push(active);
+            }
+        }
+        groups.sort_by_key(|group| group[0].order);
+        groups
+    }
+}
 
 /// Merged fields by response key and parent type. Only an object type is a parent type of its own: fields on two
 /// different objects are never merged, and a field on an interface can be merged with any other.
@@ -28,49 +68,73 @@ struct Node<'a> {
     children: Merged<'a>,
 }
 
-struct Rule<'a> {
+struct Rule<'a, 'b> {
     schema: &'a Document,
-    fragments: &'a Fragments,
+    checked: &'b CheckedFields<'a>,
     typename: Ty,
 }
 
-/// The first conflict between two fields of the operation that share a response key.
-pub(super) fn check(schema: &Document, document: &ExecutableDocument, operation_name: Option<&str>) -> Checked<()> {
+/// Check the original operation, retaining the very groups that passed the conflict rule.
+pub(super) fn check<'a>(
+    schema: &'a Document,
+    document: &'a ExecutableDocument,
+    operation_name: Option<&str>,
+    variables: &Variables,
+) -> Checked<CheckedFields<'a>> {
     let Some(operation) = operation(document, operation_name) else {
-        return Ok(());
+        return Err(Box::new(ServerError::new("Operation not found.", None)));
     };
+    let root = &operation.selection_set;
+    let mut pending = vec![(root, root_type(operation.ty))];
+    let mut checked = CheckedFields {
+        sets: HashMap::new(),
+        shares_subtrees: !document.fragments.is_empty(),
+    };
+    while let Some((set, parent)) = pending.pop() {
+        if checked.sets.contains_key(&set.pos) {
+            continue;
+        }
+        checked.shares_subtrees |= matches!(
+            schema.get(parent).map(|ty| &ty.kind),
+            Some(Kind::Interface { .. } | Kind::Union { .. })
+        );
+        let mut grouped = Grouped::default();
+        fields(
+            &set.node,
+            parent,
+            &document.fragments,
+            Some(variables),
+            |item, conditions| {
+                let field = &item.field.node;
+                grouped
+                    .groups
+                    .entry(field.response_key().node.as_str())
+                    .or_default()
+                    .push(item);
+                grouped.conditions.push(conditions.map(<[_]>::to_vec));
+                if !field.selection_set.node.items.is_empty() {
+                    let ty = schema
+                        .get(item.parent)
+                        .and_then(|ty| ty.field(&field.name.node))
+                        .map_or("", |field| field.ty.base());
+                    pending.push((&field.selection_set, ty));
+                }
+            },
+        );
+        checked.sets.insert(set.pos, grouped);
+    }
     let rule = Rule {
         schema,
-        fragments: &document.fragments,
+        checked: &checked,
         typename: Ty::named_nn("String"),
     };
-    let mut selected = Vec::new();
-    let set = &operation.selection_set.node;
-    fields(
-        set,
-        root_type(operation.ty),
-        rule.fragments,
-        &mut HashSet::new(),
-        &mut selected,
-    );
-
-    let groups = group(selected);
-    rule.merge(&groups)?;
-    rule.check_shapes(&groups)
+    let groups = &checked.sets[&root.pos].groups;
+    rule.merge(groups)?;
+    rule.check_shapes(groups)?;
+    Ok(checked)
 }
 
-fn group(selected: Vec<Selected<'_>>) -> Groups<'_> {
-    let mut groups = Groups::new();
-    for field in selected {
-        groups
-            .entry(field.field.node.response_key().node.as_str())
-            .or_default()
-            .push(field);
-    }
-    groups
-}
-
-impl<'a> Rule<'a> {
+impl<'a> Rule<'a, '_> {
     /// The type of a field. Introspection types are not part of the schema document.
     fn ty(&self, selected: &Selected<'_>) -> Option<&Ty> {
         let name = selected.field.node.name.node.as_str();
@@ -82,17 +146,16 @@ impl<'a> Rule<'a> {
 
     /// The merged selection sets of fields.
     fn children(&self, parents: &[Selected<'a>]) -> Groups<'a> {
-        let mut selected = Vec::new();
+        let mut groups = Groups::new();
         for parent in parents {
-            let ty = self
-                .schema
-                .get(parent.parent)
-                .and_then(|ty| ty.field(&parent.field.node.name.node))
-                .map_or("", |field| field.ty.base());
-            let set = &parent.field.node.selection_set.node;
-            fields(set, ty, self.fragments, &mut HashSet::new(), &mut selected);
+            let set = &parent.field.node.selection_set;
+            if !set.node.items.is_empty() {
+                for (key, fields) in &self.checked.sets[&set.pos].groups {
+                    groups.entry(*key).or_default().extend_from_slice(fields);
+                }
+            }
         }
-        group(selected)
+        groups
     }
 
     /// Fields that can apply to the same object must be the same field with the same arguments.

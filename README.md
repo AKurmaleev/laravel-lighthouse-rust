@@ -68,9 +68,9 @@ Private resolver markers cannot be authored in SDL or forged by hooks: final val
 definition recorded by actual builtin generation outside the mutable AST. Without hooks, existing source
 checks and diagnostics are unchanged.
 
-`Lighthouse::lifecycle` registers a shared `Send + Sync` factory; every parsed operation, including each valid
-HTTP batch member, gets fresh `lifecycle::ExecutionHooks`. Keep user/request state in these operation-owned
-callbacks, not the factory. Callbacks require `Send`, not `Sync`; their boxed futures may borrow event payloads.
+`Lighthouse::lifecycle` registers a shared `Send + Sync` factory. `GraphQL::execute` creates fresh
+`lifecycle::ExecutionHooks` for each parsed operation, including each valid HTTP batch member. Keep request
+state in the callbacks. They require `Send` but can be non-`Sync`, and their boxed futures may borrow event payloads.
 
 The four operation-hook registration methods intentionally take `Box::pin(async move { ... })`.
 On the supported stable toolchains, `AsyncFnMut + Send` does not guarantee a `Send` returned future;
@@ -560,6 +560,67 @@ Repeated annotations keep their SDL order, but the `repeatable` keyword is not e
 
 [tests/PORTS.md](tests/PORTS.md) lists the PHP Lighthouse tests these features were checked against.
 
+## Validating a request without executing it
+
+Use `GraphQL::validate_request` before rewriting a query or mutation to get error locations in the
+original document. Pass a string or a `Request` with an operation name and variables. No `Context` is needed.
+
+With the [example schema](#writing-a-schema), an empty string is a valid GraphQL `String!`.
+
+```rust
+let mutation = r#"mutation { createPost(input: { title: "" }) { id } }"#;
+assert_eq!(graphql.validate_request(mutation).await, Ok(()));
+```
+
+No post is created. During [execution](#testing), `@guard` checks the user and the `required` rule
+rejects the empty title.
+
+Validation can call custom scalar validators and complexity functions. It skips lifecycle hooks and
+resolvers. If you only need to run the request, call `execute` directly. It already validates the request.
+
+## Preparing a request for execution
+
+Use `GraphQL::prepare` when an application check has to run between GraphQL validation and the first
+resolver. The returned `PreparedRequest` owns the request and its context. Its `execute` method consumes
+it and reuses the validation result.
+
+```rust
+use laravel_lighthouse::{Context, GraphQL, Request, Response, ResponseError};
+
+async fn run(graphql: &GraphQL, request: Request, context: Context) -> Result<Response, Vec<ResponseError>> {
+    let prepared = graphql.prepare(request, context).await?;
+    // Application checks can return early here, before any mutation or execution hook runs.
+    Ok(prepared.execute().await)
+}
+```
+
+Dropping the prepared request has no execution effects. Its lifecycle starts when you call
+`prepared.execute()`. Direct `graphql.execute(...)` keeps its existing lifecycle, including callbacks
+for parsed requests that fail validation. A rewritten document needs its own validation.
+
+## Collected fields in resolvers
+
+```graphql
+query {
+  profile: user(id: 1) { name }
+  profile: user(id: 1) { posts(first: 1) { title } }
+}
+```
+
+The `user` field runs once. In field middleware or a custom resolver, `info.field_name()` is `user`,
+`info.response_key()` is `profile`, and
+`info.selection().locations()` contains both source positions. Iterating `info.selection().selection_set()`
+gives `name` and `posts`. The latter's child is `title`.
+
+The selection contains only active occurrences. For interfaces and unions, `parent_type()` identifies
+the concrete object each child applies to. A child can appear once for each possible object. Aliases
+with different response keys remain separate. A mutation completes all children of a repeated field
+at its first active occurrence, before the next root field starts.
+
+The original query is checked against the configured depth and complexity limits before collection.
+A separate planning limit of 1,000,000 field occurrences and branch references bounds expansion
+across concrete types. Exceeding it returns a request error before any resolver runs.
+
 ## Testing
 
 ```rust
@@ -1033,7 +1094,7 @@ this does not implement those directives. See [subscriptions and broadcasting](#
 | `MakesGraphQLRequests` test helper | done |
 | Subscriptions and broadcasting | not implemented; see [current boundary](#subscriptions-and-broadcasting) |
 | Apollo federation | not done |
-| Query cache, validation cache, persisted queries | not done |
+| Cross-request query and validation caches, persisted queries | not done |
 | `@defer`, tracing | not done |
 | Lifecycle events (`StartRequest`, `ManipulateAST`, ...) | not done |
 | Native executable directives/global field middleware/explicit metadata | supported; see contract above |

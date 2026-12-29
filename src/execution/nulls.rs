@@ -13,8 +13,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use super::empty::Completion;
 use super::resolve::Shared;
-use crate::engine::extensions::{Extension, ExtensionContext, ExtensionFactory, NextExecute, NextResolve, ResolveInfo};
-use crate::engine::parser::types::ExecutableDocument;
+use crate::engine::extensions::{
+    Extension, ExtensionContext, ExtensionFactory, NextExecute, NextParseQuery, NextResolve, NextValidation,
+    ResolveInfo,
+};
 use crate::engine::{PathSegment, QueryPathNode, QueryPathSegment, Response, ServerError, ServerResult, Value};
 use crate::registry::ScalarCodec;
 
@@ -41,13 +43,8 @@ struct NullPropagation {
 #[derive(Default)]
 struct State {
     errors: Vec<ServerError>,
-    /// The path and message of each of `errors`. Every occurrence of a repeated field fails alike, and the response
-    /// reports it once.
-    reported: HashSet<(String, String)>,
     /// The response positions that must be null. The empty path is `data` itself.
     nulls: HashSet<Vec<String>>,
-    /// The response keys of the root mutation fields that have started.
-    mutations: HashSet<String>,
     /// Whether a required root mutation field failed. No other root field starts then.
     stopped: bool,
 }
@@ -113,17 +110,6 @@ fn error_path(node: &QueryPathNode<'_>) -> Vec<PathSegment> {
     path
 }
 
-fn path_key(path: &[PathSegment]) -> String {
-    let segments: Vec<_> = path
-        .iter()
-        .map(|segment| match segment {
-            PathSegment::Field(name) => name.clone(),
-            PathSegment::Index(index) => index.to_string(),
-        })
-        .collect();
-    segments.join(".")
-}
-
 fn set_null(data: &mut Value, path: &[String]) {
     let Some((segment, rest)) = path.split_first() else {
         *data = Value::Null;
@@ -142,17 +128,35 @@ fn set_null(data: &mut Value, path: &[String]) {
 
 #[crate::engine::async_trait]
 impl Extension for NullPropagation {
+    async fn parse_query(
+        &self,
+        ctx: &ExtensionContext<'_>,
+        query: &str,
+        variables: &crate::engine::Variables,
+        next: NextParseQuery<'_>,
+    ) -> ServerResult<crate::engine::parser::types::ExecutableDocument> {
+        if let Some(document) = super::prepared::take_document(ctx) {
+            return document;
+        }
+        next.run(ctx, query, variables).await
+    }
+
+    async fn validation(
+        &self,
+        ctx: &ExtensionContext<'_>,
+        next: NextValidation<'_>,
+    ) -> Result<crate::engine::ValidationResult, Vec<ServerError>> {
+        super::prepared::validation(ctx, next).await
+    }
+
     async fn execute(
         &self,
         ctx: &ExtensionContext<'_>,
         operation_name: Option<&str>,
         next: NextExecute<'_>,
     ) -> Response {
-        // The last step before the first resolver. Only a request that can repeat a field carries its document.
-        if let Some(document) = ctx.data_opt::<ExecutableDocument>()
-            && let Err(conflict) = super::merging::check(&self.shared.document, document, operation_name)
-        {
-            return Response::from_errors(vec![*conflict]);
+        if super::prepared::stop_execution(ctx) {
+            return Response::default();
         }
 
         let mut response = next.run(ctx, operation_name).await;
@@ -163,8 +167,7 @@ impl Extension for NullPropagation {
         let State { errors, nulls, .. } = std::mem::take(&mut *self.state());
 
         response.errors.extend(errors);
-        // Applied to the finished response because the engine merges the results of a field that is selected twice,
-        // and that merge would drop a null from one of them.
+        // Apply the accumulated paths after all siblings have finished.
         for path in &nulls {
             set_null(&mut response.data, path);
         }
@@ -206,17 +209,11 @@ impl Extension for NullPropagation {
         let int_scalar = !info.is_for_introspection && return_type == "Int";
         // The engine runs these one after another, in the order of the operation.
         let root_mutation = node.parent.is_none() && info.parent_type == "Mutation";
-        if root_mutation {
-            let key = node.to_string();
-            let mut state = self.state();
-            if !state.stopped {
-                state.mutations.insert(key);
-            } else if !state.mutations.contains(&key) {
-                // A later occurrence of a started key is the same field, which still completes its own selection.
-                return Ok(None);
-            }
+        if root_mutation && self.state().stopped {
+            return Ok(None);
         }
 
+        let field = info.field;
         let codec = self
             .shared
             .lighthouse
@@ -230,7 +227,14 @@ impl Extension for NullPropagation {
                 )
             });
 
-        let mut outcome = next.run(ctx, info).await;
+        let selected = ctx
+            .data_opt::<super::collection::Collected>()
+            .and_then(|fields| fields.field(&info));
+        let future = next.run(ctx, info);
+        let mut outcome = match &selected {
+            Some(field) => super::collection::CURRENT.scope(field.clone(), future).await,
+            None => future.await,
+        };
         if let Ok(Some(value)) = &mut outcome
             && *value == Value::Null
             && ctx
@@ -261,6 +265,9 @@ impl Extension for NullPropagation {
                 value
             }
             Err(mut error) => {
+                if let Some(selected) = &selected {
+                    super::collection::locate(selected, field, &mut error);
+                }
                 if error.path.is_empty() {
                     error.path = error_path(node);
                 }
@@ -270,9 +277,7 @@ impl Extension for NullPropagation {
                     return Err(error);
                 }
                 let mut state = self.state();
-                if state.reported.insert((path_key(&error.path), error.message.clone())) {
-                    state.errors.push(error);
-                }
+                state.errors.push(error);
                 state.nulls.insert(node.to_string_vec());
                 self.failed.store(true, Ordering::Release);
                 None

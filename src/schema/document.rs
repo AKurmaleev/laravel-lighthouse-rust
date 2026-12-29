@@ -750,6 +750,20 @@ impl Document {
         self.get(name).is_some_and(TypeDef::is_composite)
     }
 
+    /// Whether a fragment with this type condition applies to a concrete object.
+    #[must_use]
+    pub fn type_condition_applies(&self, condition: &str, concrete: &str) -> bool {
+        let Some(Kind::Object { implements, .. }) = self.get(concrete).map(|ty| &ty.kind) else {
+            return false;
+        };
+        condition == concrete
+            || match self.get(condition).map(|ty| &ty.kind) {
+                Some(Kind::Union { members }) => members.iter().any(|name| name == concrete),
+                Some(Kind::Interface { .. }) => implements.iter().any(|name| name == condition),
+                _ => false,
+            }
+    }
+
     /// Whether the type is an input object.
     #[must_use]
     pub fn is_input(&self, name: &str) -> bool {

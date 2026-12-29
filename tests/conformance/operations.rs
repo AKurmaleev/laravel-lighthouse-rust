@@ -100,7 +100,6 @@ async fn mutation_root_fields_run_one_after_another() {
             "mutation { touch { a } save touch { slow } }",
             json!({ "touch": { "a": 1, "slow": 10 }, "save": 3 }),
         )
-        .known_failure("the selections of a repeated field run at its later place")
         .runs(&[
             "start touch",
             "end touch",
