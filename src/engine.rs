@@ -11,6 +11,7 @@
 //!   [`crate::schema::Value`] and [`crate::schema::DirectiveLocation`], converted here;
 //! - [`parser`]: SDL and query parsing, and the syntax tree types read from it;
 //! - [`dynamic`]: building the executable schema at runtime;
+//! - [`registry`]: input positions in the executable schema, including directives and introspection;
 //! - [`dataloader`]: batching relation loads within one request;
 //! - [`extensions`]: the hook used for null propagation.
 
@@ -189,10 +190,10 @@ pub(crate) mod parser {
 
     pub(crate) mod types {
         pub(crate) use async_graphql::parser::types::{
-            BaseType, ConstDirective, DirectiveLocation, DocumentOperations, ExecutableDocument, Field,
+            BaseType, ConstDirective, Directive, DirectiveLocation, DocumentOperations, ExecutableDocument, Field,
             FieldDefinition, FragmentDefinition, FragmentSpread, InputValueDefinition, OperationDefinition,
             OperationType, Selection, SelectionSet, ServiceDocument, Type, TypeCondition, TypeKind,
-            TypeSystemDefinition,
+            TypeSystemDefinition, VariableDefinition,
         };
     }
 }
@@ -202,6 +203,10 @@ pub(crate) mod dynamic {
         Enum, EnumItem, Field, FieldFuture, FieldValue, InputObject, InputValue, Interface, InterfaceField, Object,
         ObjectAccessor, Scalar, Schema, TypeRef, Union,
     };
+}
+
+pub(crate) mod registry {
+    pub(crate) use async_graphql::registry::{MetaInputValue, MetaType, MetaTypeName, Registry};
 }
 
 pub(crate) mod dataloader {

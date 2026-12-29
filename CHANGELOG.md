@@ -17,6 +17,9 @@ All notable changes to this project are documented here. The format follows
 
 - Repeated fields complete their combined selections once per object. This preserves mutation order, merges
   fields in nested lists and applies union and interface fragments to the matching objects.
+- Field conflicts and incompatible variable declarations in any operation now reject the whole request
+  before a resolver runs. A supplied value cannot make a nullable variable valid in a required position.
+  Supplied values apply only to the selected operation and its fragments.
 
 ## [0.18.1] - 2026-12-27
 

@@ -334,10 +334,32 @@ async fn prepared_execution_reuses_strict_validation_for_plain_and_repeated_fiel
     assert_eq!(validations.load(Ordering::SeqCst), 4);
     assert_eq!(resolvers.load(Ordering::SeqCst), 2);
 
-    let response = graphql.execute(Request::new("{ ping(value: \"bad\") }"), context).await;
+    let response = graphql
+        .execute(Request::new("{ ping(value: \"bad\") }"), context.clone())
+        .await;
     assert!(!response.errors.is_empty());
     assert_eq!(validations.load(Ordering::SeqCst), 5);
     assert_eq!(resolvers.load(Ordering::SeqCst), 2);
+
+    let prepared = graphql
+        .prepare(
+            Request::new(
+                r#"query A($v: Boolean!) { ...Shared @include(if: $v) }
+                   query B($v: Counted!) { ...F ...Shared }
+                   fragment Shared on Query { extra: ping(value: "ok") }
+                   fragment F on Query { ping(value: $v) }"#,
+            )
+            .operation_name("A")
+            .variables(laravel_lighthouse::Variables::from_json(json!({ "v": true }))),
+            context,
+        )
+        .await
+        .unwrap();
+    assert_eq!(validations.load(Ordering::SeqCst), 6);
+    assert_eq!(resolvers.load(Ordering::SeqCst), 2);
+    assert_eq!(prepared.execute().await.data, json!({ "extra": 42 }));
+    assert_eq!(validations.load(Ordering::SeqCst), 6);
+    assert_eq!(resolvers.load(Ordering::SeqCst), 3);
 }
 
 #[tokio::test]
@@ -570,13 +592,41 @@ async fn prepared_mutation_keeps_each_alias_arguments_and_rejects_conflicts_befo
         assert!(errors[0].message.contains("$must"));
         assert!(calls.lock().unwrap().is_empty());
     }
-    let invalid = "mutation { a: write(id: 1) ... on Mutation @skip(if: true) { a: write(id: 2) } }";
-    let errors = graphql.prepare(invalid, context.clone()).await.err().unwrap();
-    assert_eq!(errors, graphql.validate_request(invalid).await.unwrap_err());
+    for invalid in [
+        Request::new("mutation { a: write(id: 1) ... on Mutation @skip(if: true) { a: write(id: 2) } }"),
+        Request::new(
+            "mutation Save { write(id: 1) }
+             mutation Other($hide: Boolean!) { a: write(id: 2) ...Another @skip(if: $hide) }
+             fragment Another on Mutation { a: write(id: 1) }",
+        )
+        .operation_name("Save"),
+    ] {
+        let errors = graphql.prepare(invalid.clone(), context.clone()).await.err().unwrap();
+        assert_eq!(errors, graphql.validate_request(invalid.clone()).await.unwrap_err());
+        assert_eq!(errors, graphql.execute(invalid.clone(), context.clone()).await.errors);
+        assert_eq!(
+            errors[0].locations,
+            [
+                location_of(&invalid.query, "a:", 0),
+                location_of(&invalid.query, "a:", 1)
+            ]
+        );
+        assert!(calls.lock().unwrap().is_empty());
+    }
+
+    let query = "mutation Save($id: Int) { write(id: 1)\n later: write(id: $id) }";
+    let invalid = Request::new(query).variables(laravel_lighthouse::Variables::from_json(json!({ "id": 2 })));
+    let errors = graphql.validate_request(invalid.clone()).await.unwrap_err();
+    assert_eq!(errors.len(), 1);
     assert_eq!(
         errors[0].locations,
-        [location_of(invalid, "a:", 0), location_of(invalid, "a:", 1)]
+        [location_of(query, "$id", 0), location_of(query, "$id", 1)]
     );
+    assert_eq!(
+        errors,
+        graphql.prepare(invalid.clone(), context.clone()).await.err().unwrap()
+    );
+    assert_eq!(errors, graphql.execute(invalid, context.clone()).await.errors);
     assert!(calls.lock().unwrap().is_empty());
 
     let request = graphql
@@ -617,6 +667,46 @@ async fn missing_or_null_required_variable_is_reported_once_before_either_alias_
         let prepared = graphql.prepare(request.clone(), context.clone()).await;
         assert_eq!(prepared.err().unwrap(), errors);
         assert_eq!(graphql.execute(request, context).await.errors, errors);
+    }
+}
+
+#[tokio::test]
+async fn variable_position_errors_do_not_hide_other_document_errors() {
+    let graphql = GraphQL::build(
+        Lighthouse::new()
+            .schema_sdl(
+                r#"type Query { unused: Int } type Mutation { write(id: Int!): Int @field(resolver: "Write") }"#,
+            )
+            .resolver("Write", |_| async { panic!("an invalid document must not write") }),
+    )
+    .unwrap();
+    let context = Context::new(Arc::new(NoData));
+    for (fields, expected) in [
+        (
+            "write(id: $id) unknownOne unknownTwo",
+            &["unknownOne", "unknownTwo"][..],
+        ),
+        (
+            "a: write(id: $id) ... on Mutation { a: write(id: 1) }",
+            &["differing arguments"][..],
+        ),
+    ] {
+        let request = Request::new(format!("mutation Mixed($id: Int) {{ {fields} }}"))
+            .variables(laravel_lighthouse::Variables::from_json(json!({ "id": 7 })));
+        let errors = graphql.validate_request(request.clone()).await.unwrap_err();
+        assert_eq!(errors.len(), expected.len() + 1, "{errors:?}");
+        for message in expected
+            .iter()
+            .copied()
+            .chain([r#"Variable "$id" of type "Int" used in position expecting type "Int!"."#])
+        {
+            assert!(errors.iter().any(|error| error.message.contains(message)), "{errors:?}");
+        }
+        assert_eq!(
+            errors,
+            graphql.prepare(request.clone(), context.clone()).await.err().unwrap()
+        );
+        assert_eq!(errors, graphql.execute(request, context.clone()).await.errors);
     }
 }
 

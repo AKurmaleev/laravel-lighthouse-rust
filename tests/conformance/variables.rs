@@ -1,4 +1,4 @@
-//! Section 6.1.2, coercing variable values, and 6.4.1, using them in arguments.
+//! Sections 5.8.5, 6.1.2 and 6.4.1, validating variable positions, coercing values and using them in arguments.
 
 use serde_json::{Value, json};
 
@@ -225,8 +225,7 @@ async fn non_null_positions() {
         required("null", "Int!", json!({ "v": null }), request_error()),
         required("a non-null type with a default", "Int! = 3", json!({}), received(3)),
         // 5.8.5: a nullable variable is allowed here when it has a default other than null.
-        required("nullable without a default", "Int", json!({ "v": 1 }), request_error())
-            .known_failure("a nullable variable is accepted in a non-null position"),
+        required("nullable without a default", "Int", json!({ "v": 1 }), request_error()),
         required("nullable with a default", "Int = 3", json!({}), received(3)),
         // 6.4.1: null then only shows up while the field runs, so the field fails and the rest does not.
         required(
@@ -308,6 +307,72 @@ async fn variables_are_checked_before_any_field_runs() {
             "query($v: Int) { one }",
             json!({ "v": 1 }),
             None,
+            request_error(),
+        ),
+    ])
+    .await;
+}
+
+#[tokio::test]
+async fn variable_types_must_be_valid_at_each_input_position() {
+    let shared = "query A($v: Int!) { ...F } query B($v: Int) { ...F } fragment F on Query { required(n: $v) }";
+    run([
+        // 5.8.5: matching JSON values do not make different named types or list wrappers compatible.
+        rejected("wrong named type", "ID!", "string: $v", json!({ "v": "1" })),
+        rejected("scalar in list position", "Int!", "ints: $v", json!({ "v": 1 })),
+        rejected("list item position", "Int", "strictInts: [$v]", json!({ "v": 1 })),
+        rejected(
+            "a default cannot relax item types",
+            "[Int] = []",
+            "strictInts: $v",
+            json!({}),
+        ),
+        rejected(
+            "nested input field",
+            "Int",
+            "point: {x: 1, inner: {x: $v}}",
+            json!({ "v": 1 }),
+        ),
+        sent(
+            "stricter list",
+            "[Int!]!",
+            "ints: $v",
+            json!({ "v": [1] }),
+            json!({ "ints": [1] }),
+        ),
+        case(
+            "argument default permits a nullable variable",
+            "query($v: Int) { strictDefaulted(n: $v) }",
+            json!({}),
+            None,
+            json!({ "data": { "strictDefaulted": { "n": 7 } } }),
+        ),
+        case(
+            "directive inside introspection",
+            "query($v: Boolean) { __schema { queryType @include(if: $v) { name } } }",
+            json!({ "v": true }),
+            None,
+            request_error(),
+        ),
+        case(
+            "introspection argument",
+            "query($v: String) { __type(name: $v) { name } }",
+            json!({ "v": "Query" }),
+            None,
+            request_error(),
+        ),
+        case(
+            "shared fragment uses both declarations",
+            shared,
+            json!({ "v": 1 }),
+            Some("A"),
+            request_error(),
+        ),
+        case(
+            "a skipped fragment still checks its directive",
+            "query A { one } query B($v: Boolean) { ...F @skip(if: $v) } fragment F on Query { two }",
+            json!({}),
+            Some("A"),
             request_error(),
         ),
     ])

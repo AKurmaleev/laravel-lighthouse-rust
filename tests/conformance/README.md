@@ -52,7 +52,6 @@ A reason that starts with `crate:` comes from code outside the engine. A new eng
 | 3.9 | `{ args(color: "RED") }` | request error | accepted |
 | 3.10 | `{ args(point: {x: 1}) }` where `y` defaults to 5, also as a variable | `y` is 5 | `y` is absent |
 | 3.10 | `{ args(point: 1) }` | request error | the resolver receives `1` |
-| 5.8.5 | `query($v: Int) { required(n: $v) one }` with `{"v": 1}` | request error | accepted |
 | 6.4.1 | `query($v: Int = 3) { required(n: $v) one }` with `{"v": null}` | field error on `required` | the request is rejected |
 | 6.4.4 | `{ colors }`, a `[Color]` with one unknown value | that item is null | crate: the whole list is null |
 | 7.1 | `{ unknown }` | no `data` entry | crate: `data` is null |

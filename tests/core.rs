@@ -3385,7 +3385,7 @@ async fn single_values_are_one_item_lists_for_every_list_argument() {
 
     let response = graphql
         .execute_json(
-            Request::new("query($id: ID!) { posts(ids: $id) { id } }")
+            Request::new("query($id: [ID!]!) { posts(ids: $id) { id } }")
                 .variables(Variables::from_json(json!({"id":"2"}))),
             Context::new(source()),
         )

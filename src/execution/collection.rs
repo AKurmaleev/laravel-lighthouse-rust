@@ -400,7 +400,7 @@ impl Collected {
         variables: &Variables,
         remaining: usize,
     ) -> Checked<Self> {
-        let checked = merging::check(schema, document, name, variables)?;
+        let checked = merging::check(schema, document, name, Some(variables))?;
         let operation = analysis::operation(document, name)
             .ok_or_else(|| Box::new(ServerError::new("Operation not found.", None)))?;
         let mut collector = Collector {

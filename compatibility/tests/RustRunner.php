@@ -10,7 +10,7 @@ use UnexpectedValueException;
 final class RustRunner
 {
     /**
-     * @param  array<string, array{query: string, variables: array, user?: int}>  $requests
+     * @param  array<string, array{query: string, variables: array, operationName?: string, user?: int}>  $requests
      * @return array<string, stdClass>
      */
     public static function run(array $requests): array
@@ -25,6 +25,7 @@ final class RustRunner
             $batch[] = [
                 'id' => $id,
                 'query' => $request['query'],
+                'operationName' => $request['operationName'] ?? null,
                 // Encode an empty variable map as {} while keeping list values such as ids: [].
                 'variables' => (object) $request['variables'],
                 'user' => $request['user'] ?? null,

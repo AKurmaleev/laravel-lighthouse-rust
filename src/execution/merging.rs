@@ -74,12 +74,12 @@ struct Rule<'a, 'b> {
     typename: Ty,
 }
 
-/// Check the original operation, retaining the very groups that passed the conflict rule.
+/// Check the original operation. Only the selected operation needs conditions for later execution.
 pub(super) fn check<'a>(
     schema: &'a Document,
     document: &'a ExecutableDocument,
     operation_name: Option<&str>,
-    variables: &Variables,
+    variables: Option<&Variables>,
 ) -> Checked<CheckedFields<'a>> {
     let Some(operation) = operation(document, operation_name) else {
         return Err(Box::new(ServerError::new("Operation not found.", None)));
@@ -99,28 +99,24 @@ pub(super) fn check<'a>(
             Some(Kind::Interface { .. } | Kind::Union { .. })
         );
         let mut grouped = Grouped::default();
-        fields(
-            &set.node,
-            parent,
-            &document.fragments,
-            Some(variables),
-            |item, conditions| {
-                let field = &item.field.node;
-                grouped
-                    .groups
-                    .entry(field.response_key().node.as_str())
-                    .or_default()
-                    .push(item);
+        fields(&set.node, parent, &document.fragments, variables, |item, conditions| {
+            let field = &item.field.node;
+            grouped
+                .groups
+                .entry(field.response_key().node.as_str())
+                .or_default()
+                .push(item);
+            if variables.is_some() {
                 grouped.conditions.push(conditions.map(<[_]>::to_vec));
-                if !field.selection_set.node.items.is_empty() {
-                    let ty = schema
-                        .get(item.parent)
-                        .and_then(|ty| ty.field(&field.name.node))
-                        .map_or("", |field| field.ty.base());
-                    pending.push((&field.selection_set, ty));
-                }
-            },
-        );
+            }
+            if !field.selection_set.node.items.is_empty() {
+                let ty = schema
+                    .get(item.parent)
+                    .and_then(|ty| ty.field(&field.name.node))
+                    .map_or("", |field| field.ty.base());
+                pending.push((&field.selection_set, ty));
+            }
+        });
         checked.sets.insert(set.pos, grouped);
     }
     let rule = Rule {

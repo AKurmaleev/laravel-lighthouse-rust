@@ -2,6 +2,7 @@
 
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
+use super::{Preparation, merging};
 use crate::engine::extensions::{ExtensionContext, NextValidation};
 use crate::engine::parser::types::ExecutableDocument;
 use crate::engine::{ServerError, ServerResult, ValidationResult};
@@ -112,30 +113,38 @@ impl GraphQL {
         &self,
         mut request: crate::engine::Request,
     ) -> Result<crate::engine::Request, Vec<ResponseError>> {
-        let collect = self
-            .preflight(&mut request)
-            .map_err(|error| vec![crate::engine::response_error(error)])?;
-        self.prepare_operation(request, collect)
-            .await
-            .map_err(|errors| errors.into_iter().map(crate::engine::response_error).collect())
+        let result = match self.preflight(&mut request) {
+            Ok(preparation) => self.prepare_operation(request, preparation).await,
+            Err(errors) => Err(errors),
+        };
+        result.map_err(|errors| errors.into_iter().map(crate::engine::response_error).collect())
     }
 
     /// Validate the request without running resolvers, then collect its active field selection.
     pub(super) async fn prepare_operation(
         &self,
         mut request: crate::engine::Request,
-        collect: bool,
+        mut preparation: Preparation,
     ) -> Result<crate::engine::Request, Vec<ServerError>> {
         let captured = Arc::new(OnceLock::new());
         let mut document = request.parsed_query().map_err(|error| vec![error])?.clone();
-        let mut execution = crate::engine::Request::new(request.query.clone()).variables(request.variables.clone());
+        let variables = if preparation.scoped_variables {
+            // Variable arguments were checked in their operation's scope. Keep their values
+            // for execution only, so document validation cannot leak them into other fragments.
+            std::mem::take(&mut request.variables)
+        } else {
+            request.variables.clone()
+        };
+        let mut execution = crate::engine::Request::new(request.query.clone()).variables(variables);
         execution.operation_name = request.operation_name.clone();
         execution.extensions = request.extensions.clone();
         execution.introspection_mode = request.introspection_mode;
         execution.data = std::mem::take(&mut request.data);
         execution.uploads = std::mem::take(&mut request.uploads);
-        let response = Box::pin(self.schema.execute(request.data(Capture(Arc::clone(&captured))))).await;
+        let mut response = Box::pin(self.schema.execute(request.data(Capture(Arc::clone(&captured))))).await;
         if !response.errors.is_empty() {
+            // Merging requires known fields and acyclic fragments. Variable positions are independent.
+            response.errors.extend(preparation.errors);
             return Err(response.errors);
         }
         let validation = captured.get().copied().ok_or_else(|| {
@@ -145,7 +154,25 @@ impl GraphQL {
             )]
         })?;
 
-        if collect {
+        let check = |name: Option<&str>| merging::check(&self.shared.document, &document, name, None);
+        for name in preparation.check_only {
+            if let Err(error) = check(name.as_deref()) {
+                preparation.errors.push(*error);
+            }
+        }
+        if !preparation.errors.is_empty() {
+            // Collection normally checks the selected operation. We won't build a plan on this path.
+            if preparation.collect
+                && let Err(error) = check(execution.operation_name.as_deref())
+            {
+                preparation.errors.push(*error);
+            }
+            // A conflict in a shared fragment can be reached from several operations.
+            preparation.errors.sort_by(|a, b| a.locations.cmp(&b.locations));
+            preparation.errors.dedup();
+            return Err(preparation.errors);
+        }
+        if preparation.collect {
             let plan = super::collection::Collected::new(
                 &self.shared.document,
                 &mut document,

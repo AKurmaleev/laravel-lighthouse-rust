@@ -565,6 +565,11 @@ Repeated annotations keep their SDL order, but the `repeatable` keyword is not e
 Use `GraphQL::validate_request` before rewriting a query or mutation to get error locations in the
 original document. Pass a string or a `Request` with an operation name and variables. No `Context` is needed.
 
+`validate_request`, `prepare` and `execute` check field conflicts and variable types in every operation,
+including skipped selections. Only the selected operation needs values for its required variables.
+For example, passing `1` for `$id: Int` cannot satisfy an `Int!` argument unless the variable has a
+non-null default or the argument has a default.
+
 With the [example schema](#writing-a-schema), an empty string is a valid GraphQL `String!`.
 
 ```rust

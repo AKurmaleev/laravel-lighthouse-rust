@@ -332,15 +332,43 @@ async fn introspection_fields_follow_the_rule() {
 }
 
 #[tokio::test]
-async fn only_the_selected_operation_is_checked() {
+async fn each_operation_must_merge_even_when_another_is_selected() {
     let query = "query A { obj { v: a } obj { v: b } } query B { ping ... on Query { ping } }";
+    for selected in ["A", "B"] {
+        assert!(
+            rejection(Request::new(query).operation_name(selected))
+                .await
+                .contains(FIELDS)
+        );
+    }
+
+    // The same key belongs to a different group in each operation. Only the selected operation needs variable values.
+    let valid = "mutation A { v: save } query B($x: Int!) { v: ping(x: $x) v: ping(x: $x) }";
+    let (response, fields) = execute(Request::new(valid).operation_name("A")).await;
+    assert_eq!(response, json!({ "data": { "v": 1 } }));
+    assert_eq!(fields, ["save"]);
+}
+
+#[tokio::test]
+async fn conflicts_in_both_operations_are_reported_in_source_order() {
+    let query = "mutation Change { make { x: a } make { x: b } } query Other { obj { y: a } obj { y: b } }";
+    for selected in ["Change", "Other"] {
+        let (response, fields) = execute(Request::new(query).operation_name(selected)).await;
+        assert!(fields.is_empty(), "{fields:?}");
+        let errors = response["errors"].as_array().unwrap();
+        assert_eq!(errors.len(), 2, "{response}");
+        for (error, key) in errors.iter().zip(["x", "y"]) {
+            let message = error["message"].as_str().unwrap();
+            assert!(message.starts_with(&format!(r#"Fields "{key}" conflict"#)), "{message}");
+        }
+    }
+
+    let shared = "query A { ...F } query B { ...F } fragment F on Query { obj { x: a } obj { x: b } }";
     assert!(
-        rejection(Request::new(query).operation_name("A"))
+        rejection(Request::new(shared).operation_name("A"))
             .await
             .contains(FIELDS)
     );
-    let (response, _) = execute(Request::new(query).operation_name("B")).await;
-    assert_eq!(response, json!({ "data": { "ping": 1 } }));
 }
 
 /// The engine's own errors come first. The check never sees a fragment that spreads itself or an unknown name.
