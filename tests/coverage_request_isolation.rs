@@ -91,9 +91,9 @@ impl Observed {
             assert_eq!(self.guard_calls[scope].load(Ordering::SeqCst), requests[scope]);
             assert_eq!(self.user_calls[scope].load(Ordering::SeqCst), requests[scope] * 2);
             assert_eq!(self.child_calls[scope].load(Ordering::SeqCst), requests[scope] * 4);
-            for field in 0..4 {
+            for (field, calls) in self.root_calls[scope].iter().enumerate() {
                 assert_eq!(
-                    self.root_calls[scope][field].load(Ordering::SeqCst),
+                    calls.load(Ordering::SeqCst),
                     populated[scope],
                     "scope {scope}, cached field {field}"
                 );
@@ -314,9 +314,9 @@ async fn overlapping_guarded_http_projections_partition_shared_field_cache() {
 
     assert_pair(&app, [TrustedIngress::A, TrustedIngress::B]).await;
     observed.assert_counts([1, 1, 0], [1, 1, 0]);
-    for scope in 0..2 {
-        for field in 0..4 {
-            assert_eq!(observed.rendezvous[scope][field].load(Ordering::SeqCst), 1);
+    for scope in &observed.rendezvous {
+        for rendezvous in scope {
+            assert_eq!(rendezvous.load(Ordering::SeqCst), 1);
         }
     }
 
