@@ -123,6 +123,7 @@ type Mutation {
     updateDefault(input: DefaultBulk @spread): [User!]! @updateMany
     upsertDefault(input: DefaultBulk @spread): [User!]! @upsertMany
     makeNested(group: Group @nest, inputs: [UserInput!]!): [User!]! @createMany
+    makeDraft(input: Draft @spread): User! @create
     makeDrafts(inputs: [Draft!]!): [User!]! @createMany
 }
 input UserOps { create: UserFields }
@@ -449,6 +450,23 @@ async fn create_many_preserves_values_with_rename_and_spread_defaults() {
         ],
     )
     .await;
+}
+
+/// Only a single create writes the default of a spread object that the client leaves out.
+#[tokio::test]
+async fn an_absent_spread_object_takes_its_default_in_a_single_create_only() {
+    for (query, expected) in [
+        (
+            "mutation { makeDraft(input: {id: 7}) { id } }",
+            json!({"id": 7, "title": "renamed-default", "body": "spread-default"}),
+        ),
+        (
+            "mutation { makeDrafts(inputs: [{id: 7}]) { id } }",
+            json!({"id": 7, "title": "renamed-default"}),
+        ),
+    ] {
+        assert_writes(query, json!({}), &[("users", expected)]).await;
+    }
 }
 
 #[tokio::test]

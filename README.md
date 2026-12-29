@@ -166,6 +166,9 @@ schema defaults. This applies to literals and variables. Explicit `null` stays `
 schema default instead of the database default. In `@update`, `@updateMany`, `@upsert`, `@upsertMany` and every nested
 write, including a nested `create`, missing input fields stay absent, so a partial update keeps the other columns.
 
+A missing `@spread` object field with an object default is filled in by `@create`, which writes that object's values.
+`@createMany` leaves the object absent in each item.
+
 A variable that the request omits leaves out the argument or input field that uses it, at every depth, in writes and
 in the arguments of a resolver. If the schema declares a default there, the default applies, also for an input field in
 an `@update`. It also applies to the list of rows of a bulk write inside a `@spread` input, but leaving that list out
