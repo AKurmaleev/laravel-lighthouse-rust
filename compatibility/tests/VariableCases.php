@@ -12,6 +12,26 @@ final class VariableCases
     public static function all(): array
     {
         return [
+            'A missing required operation variable prevents earlier mutation fields from writing' => [
+                'request' => [
+                    'query' => 'mutation ($name: String!) { first: createTopic(name: "New") { id } second: createTopic(name: $name) { id } }',
+                    'variables' => [],
+                ],
+                'expected' => [
+                    'data' => null,
+                    'errors' => [['message' => 'Variable "$name" of required type "String!" was not provided.', 'path' => null]],
+                ],
+            ],
+            'An explicit null for a non-null variable prevents earlier mutation fields from writing' => [
+                'request' => [
+                    'query' => 'mutation ($summary: String!) { createTopic(name: "New") { id } renameArticle(id: 100, summary: $summary) { id } }',
+                    'variables' => ['summary' => null],
+                ],
+                'expected' => [
+                    'data' => null,
+                    'errors' => [['message' => 'Variable "$summary" of non-null type "String!" must not be null.', 'path' => null]],
+                ],
+            ],
             '@skip takes a true variable default' => [
                 'request' => [
                     'query' => 'query ($s: Boolean = true) { articles { id title @skip(if: $s) } }',
@@ -343,7 +363,7 @@ final class VariableCases
                     'add' => ['articles' => [[104, null, 'Fallback', 'Given', 'draft']]],
                 ],
             ],
-            'An input field left out of a write (PHP stores its default, Rust leaves it absent)' => [
+            'An input field left out of a create takes its schema default' => [
                 'request' => [
                     'query' => 'mutation { describeArticle(input: {title: "T"}) { summary } }',
                     'variables' => [],
@@ -352,9 +372,126 @@ final class VariableCases
                     'data' => ['describeArticle' => ['summary' => 'Plain']],
                     'add' => ['articles' => [[104, null, 'T', 'Plain', 'draft']]],
                 ],
+            ],
+            'An input field left out of an @update (PHP writes its default, Rust leaves the column unchanged)' => [
+                'request' => [
+                    'query' => 'mutation { redescribeArticle(input: {id: 100, title: "T"}) { summary } }',
+                    'variables' => [],
+                ],
+                'expected' => [
+                    'data' => ['redescribeArticle' => ['summary' => 'Plain']],
+                    'add' => ['articles' => [[100, 1, 'T', 'Plain', 'published']]],
+                    'drop' => ['articles' => [[100, 1, 'Engines', 'Gears', 'published']]],
+                ],
                 'rust' => [
-                    'data' => ['describeArticle' => ['summary' => null]],
-                    'add' => ['articles' => [[104, null, 'T', null, 'draft']]],
+                    'data' => ['redescribeArticle' => ['summary' => 'Gears']],
+                    'add' => ['articles' => [[100, 1, 'T', 'Gears', 'published']]],
+                    'drop' => ['articles' => [[100, 1, 'Engines', 'Gears', 'published']]],
+                ],
+            ],
+            'An input field left out of an @updateMany item (PHP writes its default, Rust leaves the column unchanged)' => [
+                'request' => [
+                    'query' => 'mutation { redescribeArticles(inputs: [{id: 100, title: "T"}]) { summary } }',
+                    'variables' => [],
+                ],
+                'expected' => [
+                    'data' => ['redescribeArticles' => [['summary' => 'Plain']]],
+                    'add' => ['articles' => [[100, 1, 'T', 'Plain', 'published']]],
+                    'drop' => ['articles' => [[100, 1, 'Engines', 'Gears', 'published']]],
+                ],
+                'rust' => [
+                    'data' => ['redescribeArticles' => [['summary' => 'Gears']]],
+                    'add' => ['articles' => [[100, 1, 'T', 'Gears', 'published']]],
+                    'drop' => ['articles' => [[100, 1, 'Engines', 'Gears', 'published']]],
+                ],
+            ],
+            'An input field left out of an @upsert of an existing row (PHP writes its default, Rust leaves the column unchanged)' => [
+                'request' => [
+                    'query' => 'mutation { redescribeOrCreateArticle(input: {id: 100, title: "T"}) { summary } }',
+                    'variables' => [],
+                ],
+                'expected' => [
+                    'data' => ['redescribeOrCreateArticle' => ['summary' => 'Plain']],
+                    'add' => ['articles' => [[100, 1, 'T', 'Plain', 'published']]],
+                    'drop' => ['articles' => [[100, 1, 'Engines', 'Gears', 'published']]],
+                ],
+                'rust' => [
+                    'data' => ['redescribeOrCreateArticle' => ['summary' => 'Gears']],
+                    'add' => ['articles' => [[100, 1, 'T', 'Gears', 'published']]],
+                    'drop' => ['articles' => [[100, 1, 'Engines', 'Gears', 'published']]],
+                ],
+            ],
+            'Input fields left out of nested writes (PHP writes their defaults, Rust leaves them absent)' => [
+                'request' => [
+                    'query' => 'mutation { describeWriterArticles(input: {id: 1, articles: {create: [{title: "N"}], update: [{id: 100, title: "T"}]}}) { id } }',
+                    'variables' => [],
+                ],
+                'expected' => [
+                    'data' => ['describeWriterArticles' => ['id' => '1']],
+                    'add' => ['articles' => [[100, 1, 'T', 'Plain', 'published'], [104, 1, 'N', 'Plain', 'draft']]],
+                    'drop' => ['articles' => [[100, 1, 'Engines', 'Gears', 'published']]],
+                ],
+                'rust' => [
+                    'data' => ['describeWriterArticles' => ['id' => '1']],
+                    'add' => ['articles' => [[100, 1, 'T', 'Gears', 'published'], [104, 1, 'N', null, 'draft']]],
+                    'drop' => ['articles' => [[100, 1, 'Engines', 'Gears', 'published']]],
+                ],
+            ],
+            'A full input variable applies defaults but preserves null and supplied values' => [
+                'request' => [
+                    'query' => <<<'GRAPHQL'
+                        mutation ($defaulted: DescribedArticleInput!, $explicitNull: DescribedArticleInput!, $provided: DescribedArticleInput!) {
+                            defaulted: describeArticle(input: $defaulted) { summary }
+                            explicitNull: describeArticle(input: $explicitNull) { summary }
+                            provided: describeArticle(input: $provided) { summary }
+                        }
+                        GRAPHQL,
+                    'variables' => [
+                        'defaulted' => ['title' => 'T'],
+                        'explicitNull' => ['title' => 'U', 'summary' => null],
+                        'provided' => ['title' => 'V', 'summary' => 'Supplied'],
+                    ],
+                ],
+                'expected' => [
+                    'data' => [
+                        'defaulted' => ['summary' => 'Plain'],
+                        'explicitNull' => ['summary' => null],
+                        'provided' => ['summary' => 'Supplied'],
+                    ],
+                    'add' => ['articles' => [
+                        [104, null, 'T', 'Plain', 'draft'],
+                        [105, null, 'U', null, 'draft'],
+                        [106, null, 'V', 'Supplied', 'draft'],
+                    ]],
+                ],
+            ],
+            'A bulk create applies defaults inside supplied spread objects only' => [
+                'request' => [
+                    'query' => <<<'GRAPHQL'
+                        mutation {
+                            describeArticles(inputs: [
+                                {title: "T", details: {}}
+                                {title: "U", details: {summary: null}}
+                                {title: "V", details: {summary: "Supplied"}}
+                                {title: "W"}
+                            ]) { summary }
+                        }
+                        GRAPHQL,
+                    'variables' => [],
+                ],
+                'expected' => [
+                    'data' => ['describeArticles' => [
+                        ['summary' => 'Plain'],
+                        ['summary' => null],
+                        ['summary' => 'Supplied'],
+                        ['summary' => null],
+                    ]],
+                    'add' => ['articles' => [
+                        [104, null, 'T', 'Plain', 'draft'],
+                        [105, null, 'U', null, 'draft'],
+                        [106, null, 'V', 'Supplied', 'draft'],
+                        [107, null, 'W', null, 'draft'],
+                    ]],
                 ],
             ],
             'An omitted variable for a nested operation with a default (PHP runs the default, Rust runs nothing)' => [

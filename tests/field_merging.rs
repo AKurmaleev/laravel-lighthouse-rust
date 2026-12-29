@@ -332,15 +332,43 @@ async fn introspection_fields_follow_the_rule() {
 }
 
 #[tokio::test]
-async fn only_the_selected_operation_is_checked() {
+async fn each_operation_must_merge_even_when_another_is_selected() {
     let query = "query A { obj { v: a } obj { v: b } } query B { ping ... on Query { ping } }";
+    for selected in ["A", "B"] {
+        assert!(
+            rejection(Request::new(query).operation_name(selected))
+                .await
+                .contains(FIELDS)
+        );
+    }
+
+    // The same key belongs to a different group in each operation. Only the selected operation needs variable values.
+    let valid = "mutation A { v: save } query B($x: Int!) { v: ping(x: $x) v: ping(x: $x) }";
+    let (response, fields) = execute(Request::new(valid).operation_name("A")).await;
+    assert_eq!(response, json!({ "data": { "v": 1 } }));
+    assert_eq!(fields, ["save"]);
+}
+
+#[tokio::test]
+async fn conflicts_in_both_operations_are_reported_in_source_order() {
+    let query = "mutation Change { make { x: a } make { x: b } } query Other { obj { y: a } obj { y: b } }";
+    for selected in ["Change", "Other"] {
+        let (response, fields) = execute(Request::new(query).operation_name(selected)).await;
+        assert!(fields.is_empty(), "{fields:?}");
+        let errors = response["errors"].as_array().unwrap();
+        assert_eq!(errors.len(), 2, "{response}");
+        for (error, key) in errors.iter().zip(["x", "y"]) {
+            let message = error["message"].as_str().unwrap();
+            assert!(message.starts_with(&format!(r#"Fields "{key}" conflict"#)), "{message}");
+        }
+    }
+
+    let shared = "query A { ...F } query B { ...F } fragment F on Query { obj { x: a } obj { x: b } }";
     assert!(
-        rejection(Request::new(query).operation_name("A"))
+        rejection(Request::new(shared).operation_name("A"))
             .await
             .contains(FIELDS)
     );
-    let (response, _) = execute(Request::new(query).operation_name("B")).await;
-    assert_eq!(response, json!({ "data": { "ping": 1 } }));
 }
 
 /// The engine's own errors come first. The check never sees a fragment that spreads itself or an unknown name.
@@ -380,6 +408,49 @@ async fn nested_overlaps_do_not_multiply() {
         json!({ "data": { "animals": [{ "friend": null }, { "friend": null }] } })
     );
     assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
+}
+
+async fn assert_over_limit(request: Request) {
+    let (response, fields) = execute(request).await;
+    assert!(fields.is_empty(), "{fields:?}");
+    assert_eq!(
+        response["errors"],
+        json!([{ "message": "Field merging validation limit exceeded." }])
+    );
+}
+
+/// Every level selects the next one four times, so ten short fragments need more than a million visits.
+#[tokio::test]
+async fn fragments_that_expand_exponentially_exceed_the_merging_limit() {
+    let mut fragments = "fragment F9 on Obj { a }".to_owned();
+    for level in 0..9 {
+        let next = level + 1;
+        let fields = ["a", "b", "c", "d"]
+            .map(|key| format!("{key}: child {{ ...F{next} }}"))
+            .join(" ");
+        fragments += &format!(" fragment F{level} on Obj {{ {fields} }}");
+    }
+    let operation = |name: &str| format!("query {name} {{ obj {{ ...F0 ...F0 }} }}");
+    let unselected = format!("query A {{ ping }} {} {fragments}", operation("B"));
+    let selected = format!("{} {fragments}", operation("A"));
+    for query in [unselected, selected] {
+        assert_over_limit(Request::new(query).operation_name("A")).await;
+    }
+}
+
+/// No single operation is too large here, only all of them together.
+#[tokio::test]
+async fn all_operations_share_one_merging_limit() {
+    let fields: String = (0..1000).map(|index| format!(" f{index}: a")).collect();
+    let document = |count: usize| {
+        let operations: String = (0..count)
+            .map(|index| format!(" query Q{index} {{ obj {{ ...F ...F }} }}"))
+            .collect();
+        format!("query A {{ ping }}{operations} fragment F on Obj {{{fields} }}")
+    };
+    let (response, _) = execute(Request::new(document(10)).operation_name("A")).await;
+    assert_eq!(response, json!({ "data": { "ping": 1 } }));
+    assert_over_limit(Request::new(document(200)).operation_name("A")).await;
 }
 
 #[cfg(all(feature = "laravel", feature = "search"))]

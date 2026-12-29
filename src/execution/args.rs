@@ -51,6 +51,13 @@ pub(super) fn overrides_scopes(def: &InputValueDef) -> bool {
     def.has_directive("withoutGlobalScopes") || def.has_directive("trashed")
 }
 
+pub(super) fn owns_nested_defaults(def: &InputValueDef) -> bool {
+    def.has_directive("whereConditions")
+        || def.has_directive("whereHasConditions")
+        || def.has_directive("whereBetween")
+        || def.has_directive("whereNotBetween")
+}
+
 fn is_trashed_filter(def: &InputValueDef) -> bool {
     def.has_directive("trashed") && !def.has_directive("withoutGlobalScopes") && !def.has_directive("spread")
 }
@@ -284,6 +291,19 @@ fn coerce_filters<'a>(
     mut defaults: Option<&mut SpreadDefaults<'a>>,
 ) -> Result<()> {
     for def in defs {
+        let nested_default_write = defaults.as_deref().is_some_and(|defaults| {
+            !expanding.is_empty()
+                && defaults
+                    .model_type
+                    .is_some_and(|model| overrides_scopes(def) || super::nested::is_write(document, model, def))
+        });
+        let implicit_bulk_input = defaults.as_deref().is_some_and(|defaults| {
+            !expanding.is_empty() && !defaults.restored && defaults.is_bulk_rows(document, def)
+        });
+        if nested_default_write || implicit_bulk_input {
+            args.remove(&def.name);
+            continue;
+        }
         let spread = def.has_directive("spread");
         if let Some(defaults) = defaults.as_deref_mut()
             && !spread
@@ -318,8 +338,13 @@ fn coerce_filters<'a>(
             let Some(default) = def.default.as_ref().filter(|_| fill) else {
                 continue;
             };
-            if expanding.contains(&def) {
+            if expanding.iter().any(|expanded| std::ptr::eq(*expanded, def)) {
                 return Err(Error::internal("Cyclic input field default."));
+            }
+            if let Some(defaults) = defaults.as_deref_mut()
+                && expanding.is_empty()
+            {
+                defaults.restored = defaults.restores(def);
             }
             expanding.push(def);
             let value = args.entry(&def.name).or_insert_with(|| default.to_json());
@@ -330,6 +355,11 @@ fn coerce_filters<'a>(
             if spread {
                 defaults.expand(document, def, value, expanding)?;
             } else if !expanding.is_empty() {
+                if let Some(model) = defaults.model_type.filter(|_| defaults.is_bulk_rows(document, def)) {
+                    remove_writes(document, model, &def.ty, value);
+                } else if defaults.fill_nested_defaults && !owns_nested_defaults(def) {
+                    coerce_filter_value(document, &def.ty, value, None, expanding)?;
+                }
                 defaults.added.push((Origin::InputField, defaults.path.clone(), def));
             }
         } else {
@@ -341,6 +371,29 @@ fn coerce_filters<'a>(
     }
 
     Ok(())
+}
+
+/// A default row holds attributes only. Its nested writes and scope overrides never run.
+fn remove_writes(document: &Document, model: &str, ty: &Ty, value: &mut Json) {
+    match value {
+        Json::Array(rows) => {
+            for row in rows {
+                remove_writes(document, model, ty, row);
+            }
+        }
+        Json::Object(row) => {
+            for def in input_fields(document, ty).unwrap_or_default() {
+                if overrides_scopes(def) || super::nested::is_write(document, model, def) {
+                    row.remove(&def.name);
+                } else if def.has_directive("spread")
+                    && let Some(fields) = row.get_mut(&def.name)
+                {
+                    remove_writes(document, model, &def.ty, fields);
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 fn coerce_filter_value<'a>(
@@ -393,12 +446,20 @@ pub(super) struct SpreadDefaults<'a> {
     /// The names of the direct arguments that the client sent, and of those left on their default.
     direct: std::collections::HashSet<&'a str>,
     direct_defaults: std::collections::HashSet<&'a str>,
-    /// Whether to add input field defaults. Writes keep omitted fields absent.
+    /// Whether to add input field defaults inside spread arguments.
     fill: bool,
-    /// The fields that take their default even without `fill`, because their variable was omitted.
-    unsent_fields: Vec<super::omitted::SpreadField<'a>>,
+    /// Spread fields selected for defaults by omitted variables or missing input fields.
+    unsent_fields: super::omitted::SpreadFields<'a>,
     /// Whether the spread argument being expanded holds its own default.
     unsent: bool,
+    /// Whether inserted object/list defaults fill ordinary child fields for resolver inputs and root creates.
+    fill_nested_defaults: bool,
+    /// Model context used to discard relation and scope operations introduced by an input default.
+    model_type: Option<&'a str>,
+    /// Bulk resolvers acquire a complete model row list from an input field default only through an omitted variable.
+    bulk: bool,
+    /// Whether an omitted variable supplies the input field default being expanded.
+    restored: bool,
 }
 
 impl<'a> SpreadDefaults<'a> {
@@ -411,8 +472,19 @@ impl<'a> SpreadDefaults<'a> {
         self.fill
             || self
                 .unsent_fields
-                .iter()
-                .any(|(path, field)| *path == self.path && field.name == def.name)
+                .get(&self.path)
+                .is_some_and(|fields| fields.contains_key(def.name.as_str()))
+    }
+
+    fn restores(&self, def: &InputValueDef) -> bool {
+        self.unsent_fields
+            .get(&self.path)
+            .and_then(|fields| fields.get(def.name.as_str()))
+            .is_some_and(|omitted| *omitted)
+    }
+
+    fn is_bulk_rows(&self, document: &Document, def: &InputValueDef) -> bool {
+        self.bulk && def.ty.is_list() && document.is_input(def.ty.base())
     }
 
     // Only spread edges share an argument namespace. Ordinary input objects
@@ -439,12 +511,19 @@ impl<'a> SpreadDefaults<'a> {
         plan: &'a FieldPlan,
         args: &mut Row,
         unsent: &[&InputValueDef],
-        unsent_fields: Vec<super::omitted::SpreadField<'a>>,
+        unsent_fields: super::omitted::SpreadFields<'a>,
     ) -> Result<Self> {
         let is_unsent = |def: &InputValueDef| unsent.iter().any(|other| other.name == def.name);
         let mut defaults = Self {
-            fill: plan.coerce_spread,
+            fill: plan.fills_spread_defaults(),
             unsent_fields,
+            fill_nested_defaults: matches!(plan.resolver, Resolver::Create | Resolver::CreateMany)
+                || plan.passes_args_to_function(),
+            model_type: plan.is_mutation().then_some(plan.model_type.as_str()),
+            bulk: matches!(
+                plan.resolver,
+                Resolver::CreateMany | Resolver::UpdateMany | Resolver::UpsertMany(_)
+            ),
             ..Self::default()
         };
         for def in &plan.field.args {
@@ -1115,6 +1194,14 @@ pub(super) fn inject(
     }
     for (name, value) in values {
         set_path(args, name, value);
+        if plan.resolver.passes_args()
+            && let Some((argument, path)) = name.split_once('.')
+            && let Some(def) = plan.field.args.iter().find(|def| def.name == argument)
+            && let Some(fields) = input_fields(document, &def.ty)
+            && let Some(Json::Object(row)) = args.get_mut(argument)
+        {
+            protect_injection(document, fields, row, path);
+        }
     }
 }
 
@@ -1139,6 +1226,62 @@ fn set_path(args: &mut Row, path: &str, value: Json) {
     }
 
     current.insert(last.to_owned(), value);
+}
+
+/// After validation, discard fields that would replace the injection during @rename or @spread.
+/// See `remove_default_aliases` for the fields this covers.
+/// A spread passes the injected field's output name up to the surrounding object.
+fn protect_injection<'a>(
+    document: &'a Document,
+    defs: &'a [InputValueDef],
+    row: &mut Row,
+    path: &'a str,
+) -> Option<&'a str> {
+    let (name, nested) = path
+        .split_once('.')
+        .map_or((path, None), |(key, rest)| (key, Some(rest)));
+    let def = defs.iter().find(|def| def.name == name);
+    if def.is_some_and(|def| def.has_directive("drop")) {
+        return None;
+    }
+    let mut target = def.map_or(name, final_name);
+    if let Some(path) = nested
+        && let Some(def) = def
+        && let Some(fields) = input_fields(document, &def.ty)
+        && let Some(Json::Object(child)) = row.get_mut(name)
+    {
+        let inner = protect_injection(document, fields, child, path)?;
+        if def.has_directive("spread") {
+            target = inner;
+        }
+    }
+    remove_default_aliases(document, defs, row, target, Some(name));
+    Some(target)
+}
+
+/// Remove the other fields with the final name `target` if their definition declares a default. The value itself is
+/// not checked, so one that the client sent is removed too. Fields without a default stay.
+fn remove_default_aliases(
+    document: &Document,
+    defs: &[InputValueDef],
+    row: &mut Row,
+    target: &str,
+    keep: Option<&str>,
+) {
+    for def in defs {
+        if keep == Some(&def.name) || def.has_directive("drop") {
+            continue;
+        }
+        if def.has_directive("spread") {
+            if let Some(Json::Object(child)) = row.get_mut(&def.name)
+                && let Some(fields) = input_fields(document, &def.ty)
+            {
+                remove_default_aliases(document, fields, child, target, None);
+            }
+        } else if def.default.is_some() && final_name(def) == target {
+            row.remove(&def.name);
+        }
+    }
 }
 
 pub(super) fn final_name(def: &InputValueDef) -> &str {

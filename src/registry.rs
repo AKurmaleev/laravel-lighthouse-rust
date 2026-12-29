@@ -58,19 +58,20 @@ impl Default for Settings {
     }
 }
 
+/// One resolver call. The same collected selection can occur at many response paths.
+#[derive(Debug, Clone)]
+pub(crate) struct ResolverField {
+    pub(crate) selection: crate::SelectionField,
+    pub(crate) path: Option<Arc<[crate::PathSegment]>>,
+}
+
 /// What a `@field` resolver, a resolver directive or a field middleware receives.
 ///
 /// The field identity is read-only, so middleware cannot redirect resolution to another field:
 ///
 /// ```compile_fail,E0616
-/// fn forge(mut info: laravel_lighthouse::ResolveInfo) {
-///     info.field_name = "other".into();
-/// }
-/// ```
-///
-/// ```compile_fail,E0616
-/// fn forge(mut info: laravel_lighthouse::ResolveInfo) {
-///     info.parent_type = "Other".into();
+/// fn forge(mut info: laravel_lighthouse::ResolveInfo, other: laravel_lighthouse::ResolveInfo) {
+///     info.field = other.field;
 /// }
 /// ```
 #[derive(Debug, Clone)]
@@ -81,41 +82,58 @@ pub struct ResolveInfo {
     pub args: Row,
     /// The request context.
     pub context: Context,
-    parent_type: String,
-    field_name: String,
+    field: ResolverField,
     #[cfg(feature = "laravel")]
     pub(crate) enhancement: Option<Arc<crate::execution::enhancement::Snapshot>>,
 }
 
 impl ResolveInfo {
-    pub(crate) fn new(
-        root: Option<Row>,
-        args: Row,
-        context: Context,
-        parent_type: impl Into<String>,
-        field_name: impl Into<String>,
-    ) -> Self {
+    pub(crate) fn new(root: Option<Row>, args: Row, context: Context, field: ResolverField) -> Self {
         Self {
             root,
             args,
             context,
-            parent_type: parent_type.into(),
-            field_name: field_name.into(),
+            field,
             #[cfg(feature = "laravel")]
             enhancement: None,
         }
     }
 
+    pub(crate) fn with_planned_field(mut self, field: ResolverField) -> Self {
+        self.field = field;
+        self
+    }
+
     /// The parent type name.
     #[must_use]
     pub fn parent_type(&self) -> &str {
-        &self.parent_type
+        self.field.selection.parent_type()
     }
 
     /// The field name.
     #[must_use]
     pub fn field_name(&self) -> &str {
-        &self.field_name
+        self.field.selection.name()
+    }
+
+    /// The field selected by the operation, including its collected child fields.
+    #[must_use]
+    pub fn selection(&self) -> &crate::SelectionField {
+        &self.field.selection
+    }
+
+    /// The key used for this field in the response.
+    #[must_use]
+    pub fn response_key(&self) -> &str {
+        self.field.selection.response_key()
+    }
+
+    /// The response path to this field, with aliases and zero-based list indices.
+    ///
+    /// Returns `None` unless the operation opted in with [`Context::with_resolver_paths`].
+    #[must_use]
+    pub fn path(&self) -> Option<&[crate::PathSegment]> {
+        self.field.path.as_deref()
     }
 }
 
@@ -371,7 +389,7 @@ impl Lighthouse {
         self
     }
 
-    /// Register a factory invoked once per parsed operation, including each valid batch member.
+    /// Register a factory for each executed operation, including each valid batch member.
     ///
     /// The shared factory must not retain request-specific state. Put that state in its fresh callbacks.
     #[must_use]

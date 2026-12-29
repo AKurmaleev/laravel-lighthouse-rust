@@ -2,6 +2,7 @@
 //! real null is `null`.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use futures_util::future::BoxFuture;
 use laravel_lighthouse::query::{Aggregate, QuerySpec};
@@ -216,20 +217,25 @@ async fn failures_still_become_null() {
     }
 }
 
-/// The engine drops a field whose variable is missing. Its parent selected a field, so it is not empty.
+/// A missing required variable rejects the request before execution, even when it feeds the only selected field.
 #[tokio::test]
-async fn an_object_that_lost_its_only_field_to_an_error_stays_null() {
-    for (query, data) in [
-        ("query($x: Int!) { ping(x: $x) }", Value::Null),
-        ("query($x: Int!) { obj { child(x: $x) { a } } }", json!({ "obj": null })),
-        (
-            "query($x: Int!) { obj { ... on Obj { child(x: $x) { a } } } }",
-            json!({ "obj": null }),
-        ),
+async fn missing_required_variables_reject_the_request_before_execution() {
+    for query in [
+        "query($x: Int!) { ping(x: $x) }",
+        "query($x: Int!) { obj { child(x: $x) { a } } }",
+        "query($x: Int!) { obj { ... on Obj { child(x: $x) { a } } } }",
     ] {
         let response = execute(query).await;
-        assert_eq!(response["data"], data, "{query}: {response}");
-        assert_eq!(response["errors"].as_array().unwrap().len(), 1, "{query}: {response}");
+        assert!(response["data"].is_null(), "{query}: {response}");
+        let errors = response["errors"].as_array().expect("request error");
+        assert_eq!(errors.len(), 1, "{query}: {response}");
+        assert!(errors[0].get("path").is_none(), "{query}: {response}");
+        assert!(
+            errors[0]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("$x")),
+            "{query}: {response}"
+        );
     }
 }
 
@@ -240,6 +246,39 @@ async fn variables_decide_per_request() {
         let request = Request::new(query).variables(Variables::from_json(json!({ "skip": skip })));
         assert_eq!(execute(request).await, json!({ "data": data }));
     }
+}
+
+#[tokio::test]
+async fn missing_required_directive_variable_is_checked_without_argument_fields() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let resolver_calls = Arc::clone(&calls);
+    let graphql = GraphQL::build(
+        Lighthouse::new()
+            .schema_sdl(r#"type Query { one: Int @field(resolver: "Count") two: Int @field(resolver: "Count") }"#)
+            .resolver("Count", move |_| {
+                resolver_calls.fetch_add(1, Ordering::SeqCst);
+                async { Ok(json!(1)) }
+            }),
+    )
+    .unwrap();
+    let response = graphql
+        .execute_json(
+            "query($flag: Boolean!) { one two @skip(if: $flag) }",
+            Context::new(Arc::new(NoData)),
+        )
+        .await;
+
+    assert!(response["data"].is_null(), "{response}");
+    let errors = response["errors"].as_array().expect("request error");
+    assert_eq!(errors.len(), 1, "{response}");
+    assert!(errors[0].get("path").is_none(), "{response}");
+    assert!(
+        errors[0]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("$flag")),
+        "{response}"
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 0, "{response}");
 }
 
 #[cfg(all(feature = "laravel", feature = "search"))]

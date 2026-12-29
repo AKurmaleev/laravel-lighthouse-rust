@@ -369,6 +369,8 @@ pub struct Context {
     pub(crate) can_spawn: fn() -> bool,
     pub(crate) uploads: Vec<Arc<dyn Any + Send + Sync>>,
     pub(crate) injection_values: Option<InjectionValues>,
+    /// Capture GraphQL response paths for the resolver infos in this request.
+    pub(crate) resolver_paths: bool,
 }
 
 impl Context {
@@ -382,7 +384,18 @@ impl Context {
             can_spawn: || true,
             uploads: Vec::new(),
             injection_values: None,
+            resolver_paths: false,
         }
+    }
+
+    /// Capture response paths in [`crate::ResolveInfo`] for this GraphQL operation.
+    ///
+    /// Disabled by default. When enabled, each field that needs resolver info captures its own path,
+    /// even if the resolver or field middleware never calls [`crate::ResolveInfo::path`].
+    #[must_use]
+    pub fn with_resolver_paths(mut self) -> Self {
+        self.resolver_paths = true;
+        self
     }
 
     /// Replace the data source while preserving the rest of the context.

@@ -1,4 +1,4 @@
-//! Section 6.1.2, coercing variable values, and 6.4.1, using them in arguments.
+//! Sections 5.8.5, 6.1.2 and 6.4.1, validating variable positions, coercing values and using them in arguments.
 
 use serde_json::{Value, json};
 
@@ -67,8 +67,14 @@ async fn values_are_coerced_to_the_variable_type() {
             "point: $v",
             json!({ "v": { "x": 1, "inner": { "x": 2, "y": null } } }),
             json!({ "point": { "inner": { "x": 2, "y": null }, "x": 1, "y": 5 } }),
-        )
-        .known_failure("defaults of input fields are not applied"),
+        ),
+        sent(
+            "finite recursive input variable",
+            "Node",
+            "node: $v",
+            json!({ "v": { "x": 9, "next": { "next": null } } }),
+            json!({ "node": { "next": { "next": null, "x": 1 }, "x": 9 } }),
+        ),
     ])
     .await;
 }
@@ -221,13 +227,11 @@ async fn non_null_positions() {
     let received = |n: i32| json!({ "data": { "required": { "n": n }, "one": 1 } });
     run([
         // 6.1.2
-        required("missing", "Int!", json!({}), request_error())
-            .known_failure("a missing required variable only fails the fields that use it"),
+        required("missing", "Int!", json!({}), request_error()),
         required("null", "Int!", json!({ "v": null }), request_error()),
         required("a non-null type with a default", "Int! = 3", json!({}), received(3)),
         // 5.8.5: a nullable variable is allowed here when it has a default other than null.
-        required("nullable without a default", "Int", json!({ "v": 1 }), request_error())
-            .known_failure("a nullable variable is accepted in a non-null position"),
+        required("nullable without a default", "Int", json!({ "v": 1 }), request_error()),
         required("nullable with a default", "Int = 3", json!({}), received(3)),
         // 6.4.1: null then only shows up while the field runs, so the field fails and the rest does not.
         required(
@@ -251,8 +255,43 @@ async fn variables_are_checked_before_any_field_runs() {
             json!({ "s": true }),
             None,
             request_error(),
+        ),
+        case(
+            "missing for a field after an earlier mutation field",
+            "mutation($v: Int!) { slowSave save(x: $v) }",
+            json!({}),
+            None,
+            request_error(),
+        ),
+        case(
+            "null for a non-null variable at a nullable argument after an earlier mutation field",
+            "mutation($v: Int!) { slowSave save(x: $v) }",
+            json!({ "v": null }),
+            None,
+            request_error(),
+        ),
+        case(
+            "null for a non-null variable with a default on a skipped field",
+            "mutation($v: Int! = 3) { slowSave save(x: $v) @skip(if: true) }",
+            json!({ "v": null }),
+            None,
+            request_error(),
+        ),
+        case(
+            "missing variable in the selected operation",
+            "query Needs($v: Int!) { required(n: $v) } query Other { one }",
+            json!({}),
+            Some("Needs"),
+            request_error(),
+        ),
+        case(
+            "missing variable in an unselected operation",
+            "query Needs($v: Int!) { required(n: $v) } query Other { one }",
+            json!({}),
+            Some("Other"),
+            json!({ "data": { "one": 1 } }),
         )
-        .known_failure("a missing required variable only fails the fields that use it"),
+        .resolves(&["one"]),
         // 6.1.2: only declared variables are read.
         case(
             "undeclared value",
@@ -274,6 +313,72 @@ async fn variables_are_checked_before_any_field_runs() {
             "query($v: Int) { one }",
             json!({ "v": 1 }),
             None,
+            request_error(),
+        ),
+    ])
+    .await;
+}
+
+#[tokio::test]
+async fn variable_types_must_be_valid_at_each_input_position() {
+    let shared = "query A($v: Int!) { ...F } query B($v: Int) { ...F } fragment F on Query { required(n: $v) }";
+    run([
+        // 5.8.5: matching JSON values do not make different named types or list wrappers compatible.
+        rejected("wrong named type", "ID!", "string: $v", json!({ "v": "1" })),
+        rejected("scalar in list position", "Int!", "ints: $v", json!({ "v": 1 })),
+        rejected("list item position", "Int", "strictInts: [$v]", json!({ "v": 1 })),
+        rejected(
+            "a default cannot relax item types",
+            "[Int] = []",
+            "strictInts: $v",
+            json!({}),
+        ),
+        rejected(
+            "nested input field",
+            "Int",
+            "point: {x: 1, inner: {x: $v}}",
+            json!({ "v": 1 }),
+        ),
+        sent(
+            "stricter list",
+            "[Int!]!",
+            "ints: $v",
+            json!({ "v": [1] }),
+            json!({ "ints": [1] }),
+        ),
+        case(
+            "argument default permits a nullable variable",
+            "query($v: Int) { strictDefaulted(n: $v) }",
+            json!({}),
+            None,
+            json!({ "data": { "strictDefaulted": { "n": 7 } } }),
+        ),
+        case(
+            "directive inside introspection",
+            "query($v: Boolean) { __schema { queryType @include(if: $v) { name } } }",
+            json!({ "v": true }),
+            None,
+            request_error(),
+        ),
+        case(
+            "introspection argument",
+            "query($v: String) { __type(name: $v) { name } }",
+            json!({ "v": "Query" }),
+            None,
+            request_error(),
+        ),
+        case(
+            "shared fragment uses both declarations",
+            shared,
+            json!({ "v": 1 }),
+            Some("A"),
+            request_error(),
+        ),
+        case(
+            "a skipped fragment still checks its directive",
+            "query A { one } query B($v: Boolean) { ...F @skip(if: $v) } fragment F on Query { two }",
+            json!({}),
+            Some("A"),
             request_error(),
         ),
     ])

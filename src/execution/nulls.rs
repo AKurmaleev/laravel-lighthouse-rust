@@ -11,10 +11,12 @@ use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use super::empty::EmptyObjects;
+use super::empty::Completion;
 use super::resolve::Shared;
-use crate::engine::extensions::{Extension, ExtensionContext, ExtensionFactory, NextExecute, NextResolve, ResolveInfo};
-use crate::engine::parser::types::ExecutableDocument;
+use crate::engine::extensions::{
+    Extension, ExtensionContext, ExtensionFactory, NextExecute, NextParseQuery, NextResolve, NextValidation,
+    ResolveInfo,
+};
 use crate::engine::{PathSegment, QueryPathNode, QueryPathSegment, Response, ServerError, ServerResult, Value};
 use crate::registry::ScalarCodec;
 
@@ -33,7 +35,7 @@ impl ExtensionFactory for NullPropagationFactory {
 
 struct NullPropagation {
     shared: Arc<Shared>,
-    /// Whether any field failed. Requests without failures never build a path.
+    /// Whether any field failed. Requests without failures never build an error path.
     failed: AtomicBool,
     state: Mutex<State>,
 }
@@ -41,13 +43,8 @@ struct NullPropagation {
 #[derive(Default)]
 struct State {
     errors: Vec<ServerError>,
-    /// The path and message of each of `errors`. Every occurrence of a repeated field fails alike, and the response
-    /// reports it once.
-    reported: HashSet<(String, String)>,
     /// The response positions that must be null. The empty path is `data` itself.
     nulls: HashSet<Vec<String>>,
-    /// The response keys of the root mutation fields that have started.
-    mutations: HashSet<String>,
     /// Whether a required root mutation field failed. No other root field starts then.
     stopped: bool,
 }
@@ -56,9 +53,24 @@ impl NullPropagation {
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
+
+    fn is_null(&self, node: &QueryPathNode<'_>) -> bool {
+        self.failed.load(Ordering::Acquire) && self.state().nulls.contains(&node.to_string_vec())
+    }
 }
 
-/// Serialize a completed leaf. `null` never reaches the codec.
+/// Validate an already-coerced built-in `Int` result.
+fn serialize_int(domain: Value) -> crate::Result<Value> {
+    match domain {
+        Value::Number(number) if number.as_i64().is_some_and(|value| i32::try_from(value).is_ok()) => {
+            Ok(Value::Number(number))
+        }
+        Value::Null => Ok(Value::Null),
+        _ => Err(crate::Error::internal("Int result is not a valid 32-bit integer.")),
+    }
+}
+
+/// Serialize a completed custom scalar leaf. `null` never reaches the codec.
 fn serialize(codec: &ScalarCodec, domain: Value, non_null: bool) -> crate::Result<Value> {
     if domain == Value::Null {
         return Ok(domain);
@@ -72,27 +84,22 @@ fn serialize(codec: &ScalarCodec, domain: Value, non_null: bool) -> crate::Resul
     Ok(value)
 }
 
-fn error_path(node: &QueryPathNode<'_>) -> Vec<PathSegment> {
-    let mut path: Vec<_> = std::iter::once(node)
-        .chain(node.parents())
-        .map(|node| match node.segment {
-            QueryPathSegment::Name(name) => PathSegment::Field(name.to_owned()),
-            QueryPathSegment::Index(index) => PathSegment::Index(index),
-        })
-        .collect();
-    path.reverse();
-    path
+enum LeafSerializer<'a> {
+    Codec(&'a ScalarCodec),
+    Int,
 }
 
-fn path_key(path: &[PathSegment]) -> String {
-    let segments: Vec<_> = path
-        .iter()
-        .map(|segment| match segment {
-            PathSegment::Field(name) => name.clone(),
-            PathSegment::Index(index) => index.to_string(),
-        })
-        .collect();
-    segments.join(".")
+impl LeafSerializer<'_> {
+    fn serialize(&self, domain: Value, non_null: bool) -> crate::Result<Value> {
+        match self {
+            Self::Codec(codec) => serialize(codec, domain, non_null),
+            Self::Int => serialize_int(domain),
+        }
+    }
+}
+
+fn error_path(node: &QueryPathNode<'_>) -> Vec<PathSegment> {
+    crate::engine::collect_path(node, std::convert::identity)
 }
 
 fn set_null(data: &mut Value, path: &[String]) {
@@ -113,17 +120,35 @@ fn set_null(data: &mut Value, path: &[String]) {
 
 #[crate::engine::async_trait]
 impl Extension for NullPropagation {
+    async fn parse_query(
+        &self,
+        ctx: &ExtensionContext<'_>,
+        query: &str,
+        variables: &crate::engine::Variables,
+        next: NextParseQuery<'_>,
+    ) -> ServerResult<crate::engine::parser::types::ExecutableDocument> {
+        if let Some(document) = super::prepared::take_document(ctx) {
+            return document;
+        }
+        next.run(ctx, query, variables).await
+    }
+
+    async fn validation(
+        &self,
+        ctx: &ExtensionContext<'_>,
+        next: NextValidation<'_>,
+    ) -> Result<crate::engine::ValidationResult, Vec<ServerError>> {
+        super::prepared::validation(ctx, next).await
+    }
+
     async fn execute(
         &self,
         ctx: &ExtensionContext<'_>,
         operation_name: Option<&str>,
         next: NextExecute<'_>,
     ) -> Response {
-        // The last step before the first resolver. Only a request that can repeat a field carries its document.
-        if let Some(document) = ctx.data_opt::<ExecutableDocument>()
-            && let Err(conflict) = super::merging::check(&self.shared.document, document, operation_name)
-        {
-            return Response::from_errors(vec![*conflict]);
+        if super::prepared::stop_execution(ctx) {
+            return Response::default();
         }
 
         let mut response = next.run(ctx, operation_name).await;
@@ -134,8 +159,7 @@ impl Extension for NullPropagation {
         let State { errors, nulls, .. } = std::mem::take(&mut *self.state());
 
         response.errors.extend(errors);
-        // Applied to the finished response because the engine merges the results of a field that is selected twice,
-        // and that merge would drop a null from one of them.
+        // Apply the accumulated paths after all siblings have finished.
         for path in &nulls {
             set_null(&mut response.data, path);
         }
@@ -150,46 +174,75 @@ impl Extension for NullPropagation {
         next: NextResolve<'_>,
     ) -> ServerResult<Option<Value>> {
         let node = info.path_node;
-        let non_null = info.return_type.ends_with('!');
-        // The engine runs these one after another, in the order of the operation.
-        let root_mutation = node.parent.is_none() && info.parent_type == "Mutation";
-        if root_mutation {
-            let key = node.to_string();
-            let mut state = self.state();
-            if !state.stopped {
-                state.mutations.insert(key);
-            } else if !state.mutations.contains(&key) {
-                // A later occurrence of a started key is the same field, which still completes its own selection.
+
+        // Only list items can have a marker. Stop before completion: it could report a spurious scalar error or run
+        // child resolvers for a null object.
+        if matches!(node.segment, QueryPathSegment::Index(_))
+            && ctx
+                .data_opt::<Completion>()
+                .is_some_and(|completion| completion.contains_null_item(node))
+        {
+            if !info.return_type.ends_with('!') || node.parent.is_some_and(|parent| self.is_null(parent)) {
                 return Ok(None);
             }
+            let position = info.field.alias.as_ref().map_or(info.field.name.pos, |alias| alias.pos);
+            let mut error = super::graphql_error(
+                &self.shared,
+                crate::Error::internal("non-null types require a return value"),
+                Some(*node),
+            )
+            .into_server_error(position);
+            error.path = error_path(node);
+            return Err(error);
         }
 
+        let non_null = info.return_type.ends_with('!');
+        let return_type = info.return_type.trim_end_matches('!');
+        let int_scalar = !info.is_for_introspection && return_type == "Int";
+        // The engine runs these one after another, in the order of the operation.
+        let root_mutation = node.parent.is_none() && info.parent_type == "Mutation";
+        if root_mutation && self.state().stopped {
+            return Ok(None);
+        }
+
+        let field = info.field;
         let codec = self
             .shared
             .lighthouse
-            .codec_for(&self.shared.document, info.return_type.trim_end_matches('!'))
-            .map(|codec| {
+            .codec_for(&self.shared.document, return_type)
+            .map(LeafSerializer::Codec)
+            .or_else(|| int_scalar.then_some(LeafSerializer::Int))
+            .map(|serializer| {
                 (
-                    codec,
+                    serializer,
                     info.field.alias.as_ref().map_or(info.field.name.pos, |alias| alias.pos),
                 )
             });
 
-        let mut outcome = next.run(ctx, info).await;
+        let selected = ctx
+            .data_opt::<super::collection::Collected>()
+            .and_then(|fields| fields.field(&info));
+        let future = next.run(ctx, info);
+        let mut outcome = match &selected {
+            Some(field) => super::collection::CURRENT.scope(field.clone(), future).await,
+            None => future.await,
+        };
         if let Ok(Some(value)) = &mut outcome
             && *value == Value::Null
-            && ctx.data_opt::<EmptyObjects>().is_some_and(|empty| empty.contains(node))
+            && ctx
+                .data_opt::<Completion>()
+                .is_some_and(|completion| completion.contains_empty_object(node))
         {
             *value = Value::Object(Default::default());
         }
         let mut codec_failed = false;
-        if let Some((codec, position)) = codec
+        if let Some((serializer, position)) = codec
             && let Ok(Some(domain)) = &mut outcome
         {
-            match serialize(codec, std::mem::take(domain), non_null) {
-                Ok(value) => *domain = value,
+            match serializer.serialize(std::mem::take(domain), non_null) {
+                Ok(serialized) => *domain = serialized,
                 Err(error) => {
-                    codec_failed = true;
+                    codec_failed = matches!(serializer, LeafSerializer::Codec(_));
                     let error = super::graphql_error(&self.shared, error, Some(*node));
                     outcome = Err(error.into_server_error(position));
                 }
@@ -198,24 +251,25 @@ impl Extension for NullPropagation {
 
         let value = match outcome {
             Ok(value) => {
-                if !self.failed.load(Ordering::Acquire) || !self.state().nulls.contains(&node.to_string_vec()) {
+                if !self.is_null(node) {
                     return Ok(value);
                 }
                 value
             }
             Err(mut error) => {
+                if let Some(selected) = &selected {
+                    super::collection::locate(selected, field, &mut error);
+                }
                 if error.path.is_empty() {
                     error.path = error_path(node);
                 }
                 // The engine stops a list at the first item error and hands that error to the list.
-                // A failed serialization is recorded here instead, so the other items still complete.
+                // Record custom codec failures here instead so the remaining items still complete.
                 if non_null && matches!(node.segment, QueryPathSegment::Index(_)) && !codec_failed {
                     return Err(error);
                 }
                 let mut state = self.state();
-                if state.reported.insert((path_key(&error.path), error.message.clone())) {
-                    state.errors.push(error);
-                }
+                state.errors.push(error);
                 state.nulls.insert(node.to_string_vec());
                 self.failed.store(true, Ordering::Release);
                 None

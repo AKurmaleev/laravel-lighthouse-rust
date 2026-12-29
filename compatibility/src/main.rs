@@ -7,6 +7,7 @@ use laravel::db;
 use laravel::hash::PasswordHash;
 use laravel::model::{self, model};
 use laravel::search::Searchable;
+use laravel::testing::MakesHttpRequests;
 use laravel::time::Timestamp;
 use laravel_lighthouse::query::QuerySpec;
 use laravel_lighthouse::{Lighthouse, LighthouseServiceProvider, MakesGraphQLRequests};
@@ -84,6 +85,8 @@ struct Image {
 struct Case {
     id: String,
     query: String,
+    #[serde(rename = "operationName")]
+    operation_name: Option<String>,
     variables: Value,
     user: Option<i64>,
 }
@@ -200,7 +203,15 @@ async fn run_case(case: Case) -> laravel::Result<CaseResult> {
         })
         .await?;
 
-    let mut request = app.graphql_with(&case.query, case.variables);
+    let mut request = if let Some(operation_name) = case.operation_name {
+        app.post(app.graphql_endpoint()).json(serde_json::json!({
+            "query": case.query,
+            "operationName": operation_name,
+            "variables": case.variables,
+        }))
+    } else {
+        app.graphql_with(&case.query, case.variables)
+    };
     if let Some(id) = case.user {
         let user = app
             .scope(async || Ok::<_, laravel::Error>(User::find(id).await?.expect("the case names a seeded user")))

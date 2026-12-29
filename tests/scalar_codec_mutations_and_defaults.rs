@@ -239,18 +239,22 @@ async fn only_defaults_that_apply_without_a_codec_are_parsed() {
         let graph = GraphQL::build(builder).unwrap();
         let token = if typed { json!(7) } else { json!("in:7") };
         for (query, expected, parsed) in [
-            ("{ value }", json!({"input":{"token":token}}), 1),
+            ("{ value }", json!({"input":{"size":5,"token":token}}), 1),
             (
                 "query($v: Item) { value(input: $v) }",
-                json!({"input":{"token":token}}),
+                json!({"input":{"size":5,"token":token}}),
                 1,
             ),
             ("{ value(input: null) }", json!({"input":null}), 0),
-            ("{ value(input: {}) }", json!({"input":{}}), 0),
-            ("{ value(input: {token: null}) }", json!({"input":{"token":null}}), 0),
+            ("{ value(input: {}) }", json!({"input":{"size":5,"token":token}}), 1),
+            (
+                "{ value(input: {token: null}) }",
+                json!({"input":{"size":5,"token":null}}),
+                0,
+            ),
             (
                 r#"{ value(input: {token: "in:7"}) }"#,
-                json!({"input":{"token":token}}),
+                json!({"input":{"size":5,"token":token}}),
                 1,
             ),
         ] {
@@ -317,7 +321,7 @@ async fn keyed_update_preserves_omitted_attributes_with_and_without_scalar_codec
                 r#"
                 scalar Encoded
                 scalar Mixed
-                input Edit { title: String = "default-title" votes: Int token: Encoded }
+                input Edit { title: String = "default-title" votes: Int token: Encoded = "in:7" }
                 type Post { id: ID! }
                 type Query { inspect(input: Edit!): Mixed @field(resolver: "Inspect") }
                 type Mutation { change(id: ID! @whereKey, input: Edit! @spread): Post! @update }
@@ -374,6 +378,11 @@ async fn keyed_update_preserves_omitted_attributes_with_and_without_scalar_codec
             assert_eq!(Json::Object(values.clone()), expected, "typed={typed} {query}");
         }
         assert_eq!(parses.load(Ordering::SeqCst), usize::from(typed));
+        let expected_input = if typed {
+            json!({"title":"default-title", "token":7})
+        } else {
+            json!({"title":"default-title", "token":"in:7"})
+        };
         for request in [
             Request::new("{ inspect(input: {}) }"),
             Request::new("query($input: Edit!) { inspect(input: $input) }")
@@ -381,10 +390,49 @@ async fn keyed_update_preserves_omitted_attributes_with_and_without_scalar_codec
         ] {
             assert_eq!(
                 graph.execute_json(request, context()).await,
-                json!({"data":{"inspect":{}}}),
-                "a custom resolver received an omitted default, typed={typed}"
+                json!({"data":{"inspect":expected_input}}),
+                "an input-field default must reach the custom resolver, typed={typed}"
             );
         }
+        assert_eq!(parses.load(Ordering::SeqCst), usize::from(typed) * 3);
+    }
+}
+
+#[tokio::test]
+async fn namespaced_updates_skip_defaults_but_missing_field_variables_apply_them() {
+    let graph = GraphQL::build(Lighthouse::new().schema_sdl(
+        r#"
+        input Fields { name: String }
+        input Edit { id: ID! title: String = "default-title" votes: Int group: Fields = {name: "fallback"} @spread }
+        type Post { id: ID! }
+        type Admin { change(input: Edit! @spread): Post! @update }
+        type Query { ok: Int }
+        type Mutation {
+            edit(input: Edit! @spread): Post! @update
+            admin: Admin! @namespaced
+        }
+        "#,
+    ))
+    .unwrap();
+
+    for (query, expected) in [
+        (
+            "mutation { admin { change(input: {id: 1, votes: 36}) { id } } }",
+            json!({"votes": 36}),
+        ),
+        (
+            "mutation ($g: Fields) { edit(input: {id: 7, group: $g}) { id } }",
+            json!({"name": "fallback"}),
+        ),
+    ] {
+        let source = Arc::new(Probe::default());
+        let response = graph.execute_json(query, Context::new(source.clone())).await;
+        assert!(response.get("errors").is_none(), "{query}: {response}");
+        let writes = source.writes.lock().unwrap();
+        assert_eq!(writes.len(), 1, "{query}: {writes:?}");
+        let (table, values) = write_values(&writes[0]);
+        assert_eq!(table, "posts", "{query}");
+        assert_eq!(Json::Object(values.clone()), expected, "{query}");
     }
 }
 
@@ -443,7 +491,12 @@ async fn model_mutation_defaults_never_manufacture_nested_writes_or_scope_opt_ou
             let (table, values) = write_values(&writes[0]);
             assert_eq!(table, "users");
             assert_eq!(values["token"], json!(7));
-            for key in ["name", "posts", "bypass"] {
+            if matches!(action, "create" | "createMany") {
+                assert_eq!(values["name"], json!("ordinary-root"), "{action}: {values:?}");
+            } else {
+                assert!(!values.contains_key("name"), "{action}: {values:?}");
+            }
+            for key in ["posts", "bypass"] {
                 assert!(!values.contains_key(key), "{action}: {values:?}");
             }
         }
@@ -461,7 +514,7 @@ async fn model_mutation_defaults_never_manufacture_nested_writes_or_scope_opt_ou
         }
         if bulk {
             continue;
-        } // Existing bulk resolver writes rows, not nested relation operations.
+        } // Nested-write counts below exercise single-item operations.
         for (arguments, variables, expected_posts) in [
             ("input:{id:7,posts:null}", json!({}), 0),
             ("input:{id:7,posts:{}}", json!({}), 0),
@@ -502,6 +555,54 @@ async fn model_mutation_defaults_never_manufacture_nested_writes_or_scope_opt_ou
                 assert_eq!(post["user_id"], json!(7));
             }
         }
+    }
+}
+
+#[tokio::test]
+async fn omitted_create_container_defaults_do_not_start_nested_writes() {
+    let graph = GraphQL::build(Lighthouse::new().schema_sdl(
+        r#"
+        type User { id: ID! posts: [Post!]! @hasMany }
+        type Post { id: ID! user_id: ID title: String }
+        input PostInput { title: String! }
+        input PostOps { create: [PostInput!] }
+        input Group { posts: PostOps }
+        input UserInput {
+            id: ID
+            group: Group = {posts: {create: [{title: "ghost"}]}} @spread
+            nestedGroup: Group = {posts: {create: [{title: "ghost-nest"}]}} @nest
+        }
+        type Query { ok: Int }
+        type Mutation {
+            make(input: UserInput! @spread): User! @create
+            makeMany(inputs: [UserInput!]!): [User!]! @createMany
+        }
+        "#,
+    ))
+    .unwrap();
+    for (query, expected) in [
+        (
+            "mutation { make(input: {id: 7}) { id } }",
+            json!({"data":{"make":{"id":"7"}}}),
+        ),
+        (
+            "mutation { makeMany(inputs: [{id: 7}]) { id } }",
+            json!({"data":{"makeMany":[{"id":"7"}]}}),
+        ),
+    ] {
+        let source = Arc::new(Probe::default());
+        let response = graph.execute_json(query, Context::new(source.clone())).await;
+        assert_eq!(response, expected, "{query}");
+        let writes = source.writes.lock().unwrap();
+        assert_eq!(
+            writes.len(),
+            1,
+            "defaulted container started a relation write: {writes:?}"
+        );
+        assert!(
+            matches!(writes[0], Mutation::Create { ref table, .. } if table == "users"),
+            "{writes:?}"
+        );
     }
 }
 
