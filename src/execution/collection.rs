@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::analysis::{self, Fragments};
-use super::merging::{self, CheckedFields};
+use super::merging::{self, Budget, CheckedFields};
 use crate::engine::extensions::ResolveInfo;
 use crate::engine::parser::types::{
     DocumentOperations, ExecutableDocument, Field, FragmentDefinition, FragmentSpread, OperationDefinition, Selection,
@@ -20,7 +20,7 @@ use crate::{Location, SelectionField};
 
 /// Different concrete types can require distinct projections even for a small input document.
 /// Bound the work on expanded branches separately from the original query's complexity.
-const MAX_COLLECTION_WORK: usize = 1_000_000;
+pub(super) const MAX_COLLECTION_WORK: usize = 1_000_000;
 type Checked<T> = Result<T, Box<ServerError>>;
 
 /// Ordinary selections are already grouped. Let the engine run them directly, in a single pass.
@@ -397,8 +397,9 @@ impl Collected {
         document: &mut ExecutableDocument,
         name: Option<&str>,
         variables: &Variables,
+        merging: &Budget,
     ) -> Checked<Self> {
-        Self::with_budget(schema, document, name, variables, MAX_COLLECTION_WORK)
+        Self::with_budget(schema, document, name, variables, merging, MAX_COLLECTION_WORK)
     }
 
     fn with_budget(
@@ -406,9 +407,10 @@ impl Collected {
         document: &mut ExecutableDocument,
         name: Option<&str>,
         variables: &Variables,
+        merging: &Budget,
         remaining: usize,
     ) -> Checked<Self> {
-        let checked = merging::check(schema, document, name, Some(variables))?;
+        let checked = merging::check(schema, document, name, Some(variables), merging)?;
         let operation = analysis::operation(document, name)
             .ok_or_else(|| Box::new(ServerError::new("Operation not found.", None)))?;
         let mut collector = Collector {
@@ -547,9 +549,10 @@ mod tests {
         let schema = Document::parse("type Query { box: Box } type Box { a: Int b: Int }").unwrap();
         let mut query = crate::engine::parser::parse_query("{ box { a } box { b } }").unwrap();
         let variables = Variables::default();
+        let merging = Budget::new(MAX_COLLECTION_WORK);
         // Two parent occurrences, two child occurrences and two references to the merged children.
-        assert!(Collected::with_budget(&schema, &mut query.clone(), None, &variables, 5).is_err());
-        let plan = Collected::with_budget(&schema, &mut query, None, &variables, 6).unwrap();
+        assert!(Collected::with_budget(&schema, &mut query.clone(), None, &variables, &merging, 5).is_err());
+        let plan = Collected::with_budget(&schema, &mut query, None, &variables, &merging, 6).unwrap();
         assert!(query.fragments.is_empty());
         assert_eq!(plan.roots.len(), 1);
         assert_eq!(plan.roots[0].selection_set().len(), 2);
@@ -562,8 +565,9 @@ mod tests {
                 .unwrap();
         let mut query = crate::engine::parser::parse_query("{ pet { ... on Dog { id } ... on Cat { id } } }").unwrap();
         let variables = Variables::default();
-        assert!(Collected::with_budget(&schema, &mut query.clone(), None, &variables, 5).is_ok());
-        let error = Collected::with_budget(&schema, &mut query, None, &variables, 4)
+        let merging = Budget::new(MAX_COLLECTION_WORK);
+        assert!(Collected::with_budget(&schema, &mut query.clone(), None, &variables, &merging, 5).is_ok());
+        let error = Collected::with_budget(&schema, &mut query, None, &variables, &merging, 4)
             .err()
             .unwrap();
         assert!(error.message.contains("planning limit"));
