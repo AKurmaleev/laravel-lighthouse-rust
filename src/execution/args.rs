@@ -1228,7 +1228,8 @@ fn set_path(args: &mut Row, path: &str, value: Json) {
     current.insert(last.to_owned(), value);
 }
 
-/// After validation, discard defaults that would replace the injection during @rename or @spread.
+/// After validation, discard fields that would replace the injection during @rename or @spread.
+/// See `remove_default_aliases` for the fields this covers.
 /// A spread passes the injected field's output name up to the surrounding object.
 fn protect_injection<'a>(
     document: &'a Document,
@@ -1258,6 +1259,8 @@ fn protect_injection<'a>(
     Some(target)
 }
 
+/// Remove the other fields with the final name `target` if their definition declares a default. The value itself is
+/// not checked, so one that the client sent is removed too. Fields without a default stay.
 fn remove_default_aliases(
     document: &Document,
     defs: &[InputValueDef],
