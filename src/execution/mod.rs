@@ -39,7 +39,7 @@ pub use self::value::Record;
 use self::value::{Enums, date_scalar, to_field_value, to_json, valid_date_input};
 use crate::datasource::{Context, Row};
 use crate::error::{Error, SchemaError};
-use crate::registry::{Lighthouse, SchemaSource};
+use crate::registry::{Lighthouse, ResolverField, SchemaSource};
 use crate::request::{Request, Response, ResponseError};
 use crate::schema::{Document, HasDirectives, InputValueDef, Kind, TypeDef, directives, load_schema_file, manipulate};
 
@@ -347,9 +347,17 @@ fn object_field(shared: &Arc<Shared>, plan: FieldPlan) -> Field {
                 let sent = has_codec_args.then(|| {
                     crate::engine::schema_value(crate::engine::Value::Object(ctx.args.as_index_map().clone()))
                 });
+                let field = needs_selection.then(|| ResolverField {
+                    selection: collection::selection(&shared.document, &plan.parent, ctx.ctx),
+                    path: ctx
+                        .path_node
+                        .as_ref()
+                        .filter(|_| context.resolver_paths)
+                        .map(crate::engine::resolver_path),
+                });
                 let call = Call {
                     context,
-                    selection: needs_selection.then(|| collection::selection(&shared.document, &plan.parent, ctx.ctx)),
+                    field: field.as_ref(),
                     loader,
                     root,
                     args,

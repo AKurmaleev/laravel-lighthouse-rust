@@ -236,6 +236,7 @@ async fn middleware_cannot_replace_the_planned_selection_by_forwarding_other_inf
                 }"#,
             )
             .resolver("Echo", move |info| {
+                assert_eq!(json!(info.path()), json!([info.response_key()]));
                 resolver_seen.lock().unwrap().push(info.response_key().to_owned());
                 async move { Ok(json!(info.response_key())) }
             })
@@ -245,13 +246,22 @@ async fn middleware_cannot_replace_the_planned_selection_by_forwarding_other_inf
                     first.get_or_insert_with(|| info.clone()).clone()
                 };
                 Box::pin(async move { next.run(forwarded).await })
+            })
+            .field_middleware(|info, next| {
+                assert_eq!(json!(info.path()), json!([info.response_key()]));
+                let key = info.response_key().to_owned();
+                Box::pin(async move {
+                    let result = next.run(info).await?;
+                    assert_eq!(result, key);
+                    Ok(result)
+                })
             }),
     )
     .unwrap();
 
     assert_eq!(
         graphql
-            .execute_json("{ alpha beta }", Context::new(Arc::new(NoData)))
+            .execute_json("{ alpha beta }", Context::new(Arc::new(NoData)).with_resolver_paths())
             .await,
         json!({ "data": { "alpha": "alpha", "beta": "beta" } })
     );
@@ -676,5 +686,124 @@ async fn a_merged_concrete_child_reports_every_aliased_location_once() {
     assert_eq!(
         error["locations"],
         json!([location_of(source, "x:", 0), location_of(source, "x:", 1)])
+    );
+}
+
+#[tokio::test]
+async fn resolver_paths_include_merged_aliases_and_nested_list_indices() {
+    let escaped = Arc::new(Mutex::new(Vec::new()));
+    let middleware_escaped = Arc::clone(&escaped);
+    let graphql = GraphQL::build(
+        Lighthouse::new()
+            .schema_sdl(
+                r#"
+                scalar JSON
+                type Query { feed: [[Post!]!]! @field(resolver: "Feed") }
+                type Post { author: JSON @field(resolver: "Author") }
+                "#,
+            )
+            .resolver("Feed", |_| async {
+                Ok(json!([[{"id": 7}, {"id": 7}], [{"id": 7}, {"id": 7}]]))
+            })
+            .resolver("Author", |info| async move {
+                tokio::task::yield_now().await;
+                Ok(json!(info.path()))
+            })
+            .field_middleware(move |info, next| {
+                if info.field_name() == "author" {
+                    middleware_escaped.lock().unwrap().push(info.clone());
+                }
+                Box::pin(async move { next.run(info).await })
+            }),
+    )
+    .unwrap();
+    let query = r#"
+        query Paths { news: feed { ...Authors ... on Post { by: author } } }
+        fragment Authors on Post { by: author }
+    "#;
+    let prepared = graphql
+        .prepare(query, Context::new(Arc::new(NoData)).with_resolver_paths())
+        .await
+        .unwrap();
+    let response = prepared.execute().await;
+    assert!(response.errors.is_empty(), "{:?}", response.errors);
+    assert_eq!(
+        response.data,
+        json!({"news": [
+            [{"by": ["news", 0, 0, "by"]}, {"by": ["news", 0, 1, "by"]}],
+            [{"by": ["news", 1, 0, "by"]}, {"by": ["news", 1, 1, "by"]}]
+        ]})
+    );
+
+    // A second execution on the same schema does not inherit path capture.
+    let first = std::mem::take(&mut *escaped.lock().unwrap());
+    assert_eq!(
+        graphql.execute_json(query, Context::new(Arc::new(NoData))).await,
+        json!({"data": {"news": [[{"by": null}, {"by": null}], [{"by": null}, {"by": null}]]}})
+    );
+    let second = escaped.lock().unwrap();
+    assert_eq!(second.len(), 4);
+    assert!(second.iter().all(|info| info.path().is_none()));
+
+    // The middleware's cloned infos still identify each individual list item.
+    let mut paths: Vec<_> = first.iter().map(|info| json!(info.path())).collect();
+    paths.sort_by_key(Value::to_string);
+    assert_eq!(
+        paths,
+        [
+            json!(["news", 0, 0, "by"]),
+            json!(["news", 0, 1, "by"]),
+            json!(["news", 1, 0, "by"]),
+            json!(["news", 1, 1, "by"]),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn resolver_paths_match_error_paths_when_aliases_finish_out_of_order() {
+    let observed = Arc::new(Mutex::new(Vec::new()));
+    let resolver_observed = Arc::clone(&observed);
+    let graphql = GraphQL::build(
+        Lighthouse::new()
+            .schema_sdl(
+                r#"
+                type Query { feed: [[Post!]!]! @field(resolver: "Feed") }
+                type Post { fail: String @field(resolver: "Fail") }
+                "#,
+            )
+            .resolver("Feed", |info| async move {
+                if info.response_key() == "first" {
+                    tokio::task::yield_now().await;
+                }
+                assert_eq!(json!(info.path()), json!([info.response_key()]));
+                Ok(json!([[{}]]))
+            })
+            .resolver("Fail", move |info| {
+                let observed = Arc::clone(&resolver_observed);
+                async move {
+                    observed.lock().unwrap().push(json!(info.path()));
+                    Err(Error::client("failed"))
+                }
+            }),
+    )
+    .unwrap();
+
+    let response = graphql
+        .execute_json(
+            "{ first: feed { by: fail } second: feed { by: fail skipped: fail @skip(if: true) } }",
+            Context::new(Arc::new(NoData)).with_resolver_paths(),
+        )
+        .await;
+    let mut errors: Vec<_> = response["errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|error| error["path"].clone())
+        .collect();
+    errors.sort_by_key(Value::to_string);
+    assert_eq!(errors, [json!(["first", 0, 0, "by"]), json!(["second", 0, 0, "by"])]);
+    assert_eq!(
+        *observed.lock().unwrap(),
+        [json!(["second", 0, 0, "by"]), json!(["first", 0, 0, "by"])]
     );
 }

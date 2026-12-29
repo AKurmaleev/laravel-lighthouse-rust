@@ -617,6 +617,14 @@ the concrete object each child applies to. A child can appear once for each poss
 with different response keys remain separate. A mutation completes all children of a repeated field
 at its first active occurrence, before the next root field starts.
 
+To read a field's position in the response, enable path capture with `context.with_resolver_paths()`
+before calling `execute` or `prepare`. For the first post above, `info.path()` in the `title` resolver
+or field middleware returns a slice of `PathSegment` values representing `["profile", "posts", 0, "title"]`.
+Cloning `ResolveInfo` preserves that position.
+
+By default, `info.path()` returns `None`. Enabling it captures the path for every field that needs
+resolver info in that operation, even when the callback never reads it.
+
 The original query is checked against the configured depth and complexity limits before collection.
 A separate planning limit of 1,000,000 field occurrences and branch references bounds expansion
 across concrete types. Exceeding it returns a request error before any resolver runs.

@@ -35,7 +35,7 @@ impl ExtensionFactory for NullPropagationFactory {
 
 struct NullPropagation {
     shared: Arc<Shared>,
-    /// Whether any field failed. Requests without failures never build a path.
+    /// Whether any field failed. Requests without failures never build an error path.
     failed: AtomicBool,
     state: Mutex<State>,
 }
@@ -99,15 +99,7 @@ impl LeafSerializer<'_> {
 }
 
 fn error_path(node: &QueryPathNode<'_>) -> Vec<PathSegment> {
-    let mut path: Vec<_> = std::iter::once(node)
-        .chain(node.parents())
-        .map(|node| match node.segment {
-            QueryPathSegment::Name(name) => PathSegment::Field(name.to_owned()),
-            QueryPathSegment::Index(index) => PathSegment::Index(index),
-        })
-        .collect();
-    path.reverse();
-    path
+    crate::engine::collect_path(node, std::convert::identity)
 }
 
 fn set_null(data: &mut Value, path: &[String]) {

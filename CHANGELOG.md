@@ -10,6 +10,8 @@ All notable changes to this project are documented here. The format follows
 
 - `GraphQL::prepare` validates a request for a single later execution. Resolvers and field middleware can inspect
   the response key, source locations and active child fields through `ResolveInfo::selection`.
+- `Context::with_resolver_paths` lets resolvers and field middleware read aliases and zero-based list
+  indices through `ResolveInfo::path`. Path capture is off by default.
 
 ### Fixed
 

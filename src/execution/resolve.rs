@@ -14,7 +14,7 @@ use super::value::{Enums, integer_id};
 use crate::datasource::{Context, Mutation, MutationOutput, Row};
 use crate::error::{Error, Result};
 use crate::query::{Aggregate, Condition, Partition, QuerySpec, Trashed};
-use crate::registry::{GateCheck, Lighthouse, ResolveInfo};
+use crate::registry::{GateCheck, Lighthouse, ResolveInfo, ResolverField};
 use crate::schema::Pagination;
 use crate::schema::{Directive, Document, HasDirectives, InputValueDef, PaginationKind};
 
@@ -38,7 +38,7 @@ impl Shared {
 
 /// The inputs of one field resolution.
 pub(crate) struct Call<'a> {
-    pub(crate) selection: Option<crate::SelectionField>,
+    pub(crate) field: Option<&'a ResolverField>,
     pub(crate) context: &'a Context,
     pub(crate) loader: Option<&'a DataLoader<BatchLoader>>,
     pub(crate) root: Option<&'a Row>,
@@ -243,13 +243,12 @@ pub(crate) async fn run(shared: &Shared, plan: &FieldPlan, call: Call<'_>) -> Re
     let builder = prepared.builder();
     let final_args = prepared.args();
 
-    let mut root = call.root.cloned();
-    if !plan.withs.is_empty()
-        && let Some(row) = root.as_mut()
-    {
+    // Only @with and @withCount need a private row before the resolver gets its own copy.
+    let mut loaded_root = call.root.filter(|_| !plan.withs.is_empty()).cloned();
+    if let Some(row) = &mut loaded_root {
         super::eager::load_withs(shared, context, &plan.parent, &plan.withs, row).await?;
     }
-    let root = root.as_ref();
+    let root = loaded_root.as_ref().or(call.root);
 
     let mut authorized = Vec::new();
     for can in plan.cans.iter().filter(|can| !can.bool("resolved").unwrap_or(false)) {
@@ -261,7 +260,7 @@ pub(crate) async fn run(shared: &Shared, plan: &FieldPlan, call: Call<'_>) -> Re
         }
     }
 
-    if plan.middleware.is_empty() {
+    let Some((first, rest)) = plan.middleware.split_first() else {
         return finish(
             shared,
             plan,
@@ -274,18 +273,18 @@ pub(crate) async fn run(shared: &Shared, plan: &FieldPlan, call: Call<'_>) -> Re
                 authorized: &authorized,
                 #[cfg(feature = "laravel")]
                 enhancement: prepared.enhancement(),
-                selection: call.selection.as_ref(),
+                field: call.field,
             },
             builder,
             nested,
         )
         .await;
-    }
+    };
 
-    let Some(selection) = call.selection.as_ref() else {
+    let Some(field) = call.field else {
         return Err(Error::internal("Field middleware requires a collected selection."));
     };
-    let info = ResolveInfo::new(root.cloned(), final_args.clone(), context.clone(), selection.clone());
+    let info = ResolveInfo::new(root.cloned(), final_args.clone(), context.clone(), field.clone());
     let mut next = crate::schema::extensions::Next::new(move |info| {
         Box::pin(async move {
             if info.args != *prepared.args() {
@@ -300,7 +299,7 @@ pub(crate) async fn run(shared: &Shared, plan: &FieldPlan, call: Call<'_>) -> Re
                 authorized: &authorized,
                 #[cfg(feature = "laravel")]
                 enhancement: prepared.enhancement(),
-                selection: call.selection.as_ref(),
+                field: call.field,
             };
             // Middleware can replace the source or open a transaction. Only query the transaction
             // state for resolvers that can use the request loader.
@@ -314,10 +313,12 @@ pub(crate) async fn run(shared: &Shared, plan: &FieldPlan, call: Call<'_>) -> Re
             finish(shared, plan, loader, resolved, prepared.builder(), nested).await
         })
     });
-    for middleware in plan.middleware.iter().rev() {
-        next = crate::schema::extensions::Next::new(move |info| middleware(info, next));
+    // A previous middleware may forward another call's info. Keep this field's selection and path.
+    for middleware in rest.iter().rev() {
+        next =
+            crate::schema::extensions::Next::new(move |info| middleware(info.with_planned_field(field.clone()), next));
     }
-    next.run(info).await
+    first(info, next).await
 }
 
 /// The rows checked by a same-model @canFind or @canQuery before a keyed write.
@@ -335,7 +336,7 @@ struct ResolvedCall<'a> {
     authorized: &'a [AuthorizedKeys],
     #[cfg(feature = "laravel")]
     enhancement: Option<&'a Arc<super::enhancement::Snapshot>>,
-    selection: Option<&'a crate::SelectionField>,
+    field: Option<&'a ResolverField>,
 }
 
 async fn finish(
@@ -372,7 +373,7 @@ async fn finish(
     let mut result = if plan.is_mutation() {
         let work = async {
             let target = if plan.is_delete_or_restore() {
-                let Some(query) = keyed_target(shared, plan, call, builder, !nested.is_empty()).await? else {
+                let Some(query) = keyed_target(shared, plan, &call, builder, !nested.is_empty()).await? else {
                     return Ok(empty_selection(plan));
                 };
                 Some(query)
@@ -401,7 +402,7 @@ async fn finish(
                 shared,
                 plan,
                 loader,
-                ResolvedCall {
+                &ResolvedCall {
                     args: &attributes,
                     ..call
                 },
@@ -421,7 +422,7 @@ async fn finish(
         };
         context.source().transaction(Box::pin(work)).await?
     } else {
-        resolve(shared, plan, loader, call, builder, None).await?
+        resolve(shared, plan, loader, &call, builder, None).await?
     };
 
     for can in plan.cans.iter().filter(|can| can.bool("resolved").unwrap_or(false)) {
@@ -762,7 +763,7 @@ fn restrict_to_keys(query: &mut QuerySpec, key: &str, ids: Vec<Json>) {
 async fn keyed_target(
     shared: &Shared,
     plan: &FieldPlan,
-    call: ResolvedCall<'_>,
+    call: &ResolvedCall<'_>,
     builder: &BuilderArgs,
     nested: bool,
 ) -> Result<Option<QuerySpec>> {
@@ -800,7 +801,7 @@ async fn resolve(
     shared: &Shared,
     plan: &FieldPlan,
     loader: Option<&DataLoader<BatchLoader>>,
-    call: ResolvedCall<'_>,
+    call: &ResolvedCall<'_>,
     builder: &BuilderArgs,
     target: Option<QuerySpec>,
 ) -> Result<Json> {
@@ -826,7 +827,7 @@ async fn resolve(
             method(root.unwrap_or(&empty), final_args)
         }
         Resolver::Custom(resolver) | Resolver::CustomPaginate(_, resolver) => {
-            let Some(selection) = call.selection else {
+            let Some(field) = call.field else {
                 return Err(Error::internal("Custom resolvers require a collected selection."));
             };
             let pagination = if let Resolver::CustomPaginate(pagination, _) = &plan.resolver {
@@ -834,7 +835,7 @@ async fn resolve(
             } else {
                 None
             };
-            let info = ResolveInfo::new(root.cloned(), final_args.clone(), context.clone(), selection.clone());
+            let info = ResolveInfo::new(root.cloned(), final_args.clone(), context.clone(), field.clone());
             #[cfg(feature = "laravel")]
             let info = {
                 let mut info = info;
@@ -1031,7 +1032,7 @@ async fn resolve(
             morph_to_field(shared, plan, context, loader, root, final_args, builder, morph).await
         }
         Resolver::Namespaced => Ok(Json::Object(Row::new())),
-        Resolver::Node => node(shared, context, final_args, call.selection).await,
+        Resolver::Node => node(shared, context, final_args, call.field).await,
     }
 }
 
@@ -1786,12 +1787,7 @@ pub(crate) fn encode_global_id(type_name: &str, id: &Json) -> String {
 }
 
 /// The Relay `node(id:)` field: find a record of any `@node` type by its global ID.
-async fn node(
-    shared: &Shared,
-    context: &Context,
-    final_args: &Row,
-    selection: Option<&crate::SelectionField>,
-) -> Result<Json> {
+async fn node(shared: &Shared, context: &Context, final_args: &Row, field: Option<&ResolverField>) -> Result<Json> {
     let Some(id) = final_args.get("id").and_then(Json::as_str) else {
         return Ok(Json::Null);
     };
@@ -1812,10 +1808,10 @@ async fn node(
             .ok_or_else(|| Error::internal(format!("no node resolver [{resolver_name}]")))?;
         let mut args = Row::new();
         args.insert("id".to_owned(), key_value);
-        let Some(selection) = selection else {
+        let Some(field) = field else {
             return Err(Error::internal("Node resolvers require a collected selection."));
         };
-        resolver(ResolveInfo::new(None, args, context.clone(), selection.clone())).await?
+        resolver(ResolveInfo::new(None, args, context.clone(), field.clone())).await?
     } else {
         let model = match ty.directive("node").and_then(|directive| directive.string("model")) {
             Some(class) => super::plan::model_by_class(&shared.lighthouse, class),
