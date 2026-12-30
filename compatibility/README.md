@@ -5,52 +5,6 @@ independently of `cargo test`, CI and the published crate.
 
 Use Rust 1.99+, Composer 2.2+ and PHP 8.3+ with PDO SQLite, native mbstring
 and the XML extensions required by PHPUnit. Start in the repository root.
-The compatibility manifest admits Laravel Rust `>=0.4, <0.8`; the checked-in lock
-selects **0.7.0**, the highest published supported version observed on 2026-12-29.
-Use that locked graph; historical 0.4.0 lifecycle results do not qualify it.
-The local candidate integrates upstream main
-`9329be3d6cc276cc424b6b0b57e38f9c04ed4fe4` at merge
-`9f3082c250f69e797d5e4db550909be7e2dfd6ef`; it does not duplicate #130/#134's
-manifest or lock alignment.
-
-## Current lifecycle qualification status
-
-For the locked **0.7.0** graph, Rust **1.99.0 Windows GNU** passed the focused
-lifecycle test (**1 passed / 8 filtered**) and full example (**9 passed / 0
-filtered**), with no failures. Selected strict Clippy passed
-`-D warnings -D unused_must_use -D clippy::let_underscore_must_use
--D clippy::unused_result_ok`. Independent actual-result review accepted this
-bounded proof (`d68fbf45c58a30653a3be6210365be9a7830c7a6c7554cf5b43fa3e89f8d4bad`).
-
-Rust **1.100.0 Windows GNU** passed separate native attestation, accepted by the
-actual closure and library reviews (`b357f2fe3a9969b49390c4d50196cb475555a61294d83c00ffd66707c51562cd`
-and `3462e043429ed4c5e94ad4cde415452e5702377c8d0da790382d7ba25ccd054e`).
-Attestation alone is not test or strict-lint qualification. The earlier
-stable11 compile admission stopped at **8,212,602,880 bytes** available RAM
-against the **8,589,934,592-byte** minimum, a **377,331,712-byte** shortfall;
-no retry or resampling followed that grant.
-
-A separately admitted stable17 run on Rust **1.100.0 Windows GNU** subsequently
-passed the focused lifecycle test (**1 passed / 8 filtered**) and full example
-(**9 passed / 0 filtered**), with no failures, plus the same four-deny strict
-Clippy. Independent actual-result review accepted this bounded stable proof
-(`3131cf308785f5880e47364da3b1b2ff46cf50f908d2df0d6a4377e96d84033e`).
-One official locked dependency hydration preceded locked offline metadata,
-tests and Clippy; this was not a wholly offline run. Both compiler runs used
-private in-memory SQLite, Cargo jobs 1 and test threads 1, with both GNU flags
-recorded in [LIFECYCLE.md](LIFECYCLE.md). Task-owned runtime cleanup completed
-and the execution token was released.
-
-The older **0.4.0** nine-test and PHP paired results are **historical**, not
-transferred proof. There is **no 0.7.0 PHP parity proof**. See
-[LIFECYCLE.md](LIFECYCLE.md) for exact scope, self-contained GNU flags and limits.
-The two documentation updates followed the native runs; the proof-tested
-source snapshot remains separately retained. Those results cover the tested
-example and locked graph, not PHP/Rust parity on the Laravel Rust 0.7.0 graph
-or CI on later commits. Native qualification is not stock-toolchain, Linux,
-all-driver or whole-suite qualification.
-
-## Run separately
 
 ```sh
 cd compatibility
@@ -73,11 +27,9 @@ and after each request on both sides.
 
 See [directive coverage](COVERAGE.md) for the list of directives these requests reach or miss.
 
-The optional [sequential lifecycle comparison](LIFECYCLE.md) has its own seed,
-prebuilt native executable and explicit `composer test:lifecycle` entrypoint.
-`composer test` excludes that group; it does not silently build its executable.
-See the same document for the version-bound null/default and restore-return
-contracts. These characterizations do not change library behavior.
+The [lifecycle comparison](LIFECYCLE.md) runs sequences of `@delete`, `@restore` and `@forceDelete`
+requests on both sides and checks the rows after each step. It needs a prebuilt example binary,
+so `composer test` excludes it; build the binary and run `composer test:lifecycle` as that page describes.
 
 ## What the tests check
 
