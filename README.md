@@ -57,15 +57,17 @@ Run any checks that should precede reading an upload before calling `parse_reque
 let context = server.context(&mut request).await?;
 let parsed = server.parse_request(&mut request).await?;
 let (context, operations) = parsed.into_parts(context);
+let cache_control = server.cache_control(&operations);
 ```
 
 `into_parts` attaches multipart files before you wrap the context's data source. Match `HttpOperations::Single`
 or `HttpOperations::Batch` and pass each valid operation to `server.execute`. An invalid entry already contains
 its error body. The default route runs a batch in order and keeps each error in its original position.
 
-Use `server.respond(body, Some((&query, name.as_deref())))` with the original query and operation name for
-single-operation cache headers. Pass `None` for batches and request errors. See the [custom route in the HTTP
-tests](tests/http.rs) for a handler that inspects uploads, chooses its own status codes and adds a header.
+Call `cache_control` after any edits to the operation and before execution consumes it. Only the header
+needs to be kept for `server.respond(body, cache_control)`. Batches and request errors get no cache header.
+See the [custom route in the HTTP tests](tests/http.rs) for a handler that inspects uploads, chooses its own
+status codes and adds a header.
 
 ## Schema and operation lifecycle hooks
 

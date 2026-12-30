@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use ::laravel::container::Inject;
-use ::laravel::http::{Json, Request, Response};
+use ::laravel::http::{HeaderValue, Json, Request, Response, header};
 use futures_util::future::BoxFuture;
 use serde_json::Value;
 
@@ -87,21 +87,33 @@ impl LighthouseServer {
         self.graphql.execute_json(request, context).await
     }
 
-    /// Build a JSON response with the same cache policy as [`graphql`].
+    /// Resolve the endpoint's `Cache-Control` header before [`Self::execute`] takes the operation.
     ///
-    /// For a single operation, pass its query and original `operationName`, including an empty name.
-    /// Pass `None` for batches and request errors to omit the `Cache-Control` header.
-    pub fn respond(&self, body: Value, query: Option<(&str, Option<&str>)>) -> Response {
+    /// This uses the original operation name, including an empty name. Batches and request
+    /// errors have no cache header. Call this after any edits to the query or operation name.
+    #[must_use]
+    pub fn cache_control(&self, operations: &HttpOperations) -> Option<HeaderValue> {
+        let HttpOperations::Single(Ok(operation)) = operations else {
+            return None;
+        };
+
+        if !self.graphql.uses_cache_control() {
+            return None;
+        }
+
+        let value = self
+            .graphql
+            .cache_control(&operation.query, operation.operation_name.as_deref())?;
+
+        HeaderValue::try_from(value).ok()
+    }
+
+    /// Build a JSON response using the header from [`Self::cache_control`] or `None` to omit it.
+    pub fn respond(&self, body: Value, cache_control: Option<HeaderValue>) -> Response {
         let mut response = Response::new(Json(body));
 
-        if let Some((query, operation)) = query
-            && self.graphql.uses_cache_control()
-            && let Some(value) = self.graphql.cache_control(query, operation)
-            && let Ok(value) = ::laravel::http::HeaderValue::from_str(&value)
-        {
-            response
-                .headers_mut()
-                .insert(::laravel::http::header::CACHE_CONTROL, value);
+        if let Some(value) = cache_control {
+            response.headers_mut().insert(header::CACHE_CONTROL, value);
         }
 
         response
@@ -122,15 +134,11 @@ pub async fn graphql(server: Inject<LighthouseServer>, mut request: Request) -> 
     let context = server.context(&mut request).await?;
     let parsed = server.parse_request(&mut request).await?;
     let (context, operations) = parsed.into_parts(context);
+    let cache_control = server.cache_control(&operations);
 
-    Ok(match operations {
-        HttpOperations::Single(Ok(operation)) => {
-            let query = operation.query.clone();
-            let name = operation.operation_name.clone();
-            let body = server.execute(operation, context).await;
-            server.respond(body, Some((&query, name.as_deref())))
-        }
-        HttpOperations::Single(Err(error)) => server.respond(error, None),
+    let body = match operations {
+        HttpOperations::Single(Ok(operation)) => server.execute(operation, context).await,
+        HttpOperations::Single(Err(error)) => error,
         HttpOperations::Batch(operations) => {
             let mut responses = Vec::with_capacity(operations.len());
 
@@ -141,7 +149,9 @@ pub async fn graphql(server: Inject<LighthouseServer>, mut request: Request) -> 
                 });
             }
 
-            server.respond(Value::Array(responses), None)
+            Value::Array(responses)
         }
-    })
+    };
+
+    Ok(server.respond(body, cache_control))
 }

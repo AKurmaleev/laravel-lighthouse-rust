@@ -8,24 +8,23 @@ use laravel::http::client::Attachment;
 use laravel::http::{Method, Request, Response, StatusCode, UploadedFile};
 use laravel::storage;
 use laravel::testing::prelude::*;
-use laravel_lighthouse::{HttpOperations, LighthouseServer, MakesGraphQLRequests};
+use laravel_lighthouse::{HttpOperations, LighthouseServer};
 use serde_json::json;
 
 #[laravel::test]
 async fn cache_control_preserves_an_empty_operation_name() {
-    let app = common::app().await;
+    let app = custom_app().await;
     let query = "{ publicPosts { id title } }";
 
-    let unnamed = app.graphql(query).await;
-    let empty = app
-        .post("/graphql")
-        .json(json!({"query": query, "operationName": ""}))
-        .await;
+    for route in ["/graphql", "/custom"] {
+        let unnamed = app.post(route).json(json!({"query": query})).await;
+        let empty = app.post(route).json(json!({"query": query, "operationName": ""})).await;
 
-    assert!(unnamed.json()["data"]["publicPosts"].is_array());
-    assert_eq!(empty.json(), unnamed.json());
-    assert_eq!(unnamed.header("cache-control"), Some("max-age=60, public"));
-    assert_eq!(empty.header("cache-control"), Some("no-cache, public"));
+        assert!(unnamed.json()["data"]["publicPosts"].is_array());
+        assert_eq!(empty.json(), unnamed.json());
+        assert_eq!(unnamed.header("cache-control"), Some("max-age=60, public"));
+        assert_eq!(empty.header("cache-control"), Some("no-cache, public"));
+    }
 }
 
 #[laravel::test]
@@ -103,10 +102,13 @@ async fn custom_graphql(server: Inject<LighthouseServer>, mut request: Request) 
     let parsed = server.parse_request(&mut request).await?;
     let context = server.context(&mut request).await?;
     let (context, operations) = parsed.into_parts(context);
+    let cache_control = server.cache_control(&operations);
     let operation = match operations {
         HttpOperations::Single(Ok(operation)) => operation,
         HttpOperations::Single(Err(error)) => {
-            return Ok(server.respond(error, None).with_status(StatusCode::BAD_REQUEST));
+            return Ok(server
+                .respond(error, cache_control)
+                .with_status(StatusCode::BAD_REQUEST));
         }
         HttpOperations::Batch(_) => return Ok(Response::new("One operation only").with_status(StatusCode::BAD_REQUEST)),
     };
@@ -115,15 +117,13 @@ async fn custom_graphql(server: Inject<LighthouseServer>, mut request: Request) 
         .upload(0)
         .and_then(|file| file.downcast_ref::<UploadedFile>())
         .map(UploadedFile::size);
-    let query = operation.query.clone();
-    let name = operation.operation_name.clone();
     let mut body = server.execute(operation, context).await;
     if let Some(size) = size {
         body["extensions"] = json!({"uploadedBytes": size});
     }
 
     Ok(server
-        .respond(body, Some((&query, name.as_deref())))
+        .respond(body, cache_control)
         .with_header("x-custom-route", "handled"))
 }
 
