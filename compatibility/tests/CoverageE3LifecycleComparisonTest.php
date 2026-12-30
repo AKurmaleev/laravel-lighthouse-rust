@@ -151,7 +151,6 @@ final class CoverageE3LifecycleComparisonTest extends TestCase
     {
         self::assertSame(200, $observation->status);
         self::assertNull($observation->decode_error);
-        // Reuse only generic capture/canonical helpers, not the frozen save-object classifier.
         self::assertInstanceOf(stdClass::class, $observation->body);
         self::assertFalse(property_exists($observation->body, 'errors'), 'Unexpected GraphQL error');
         self::assertTrue(property_exists($observation->body, 'data'), 'Missing GraphQL data');
