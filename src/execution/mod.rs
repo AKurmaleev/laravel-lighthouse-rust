@@ -510,8 +510,9 @@ impl GraphQL {
 
         let document = &shared.document;
         let mutation = document.types.contains_key("Mutation").then_some("Mutation");
-        let mut builder =
-            Schema::build("Query", mutation, None).extension(nulls::NullPropagationFactory(Arc::clone(&shared)));
+        let mut builder = Schema::build("Query", mutation, None)
+            .limit_recursive_depth(expansion::MAX_RECURSIVE_DEPTH)
+            .extension(nulls::NullPropagationFactory(Arc::clone(&shared)));
         let tracks_missing_variables = plans.iter().any(|plan| {
             // `unsent_args` needs the omitted variables of every field with a spread argument.
             let spread = plan.field.args.iter().any(|def| def.has_directive("spread"));
@@ -705,12 +706,7 @@ impl GraphQL {
         let name = request.operation_name.clone();
         let mut variables = std::mem::take(&mut request.variables);
         let document = request.parsed_query().map_err(|error| vec![error])?;
-        if !expansion::within_limit(document) {
-            return Err(vec![crate::engine::ServerError::new(
-                "Fragment expansion limit exceeded.",
-                None,
-            )]);
-        }
+        expansion::check(document).map_err(|error| vec![*error])?;
         let Some(operation) = analysis::operation(document, name.as_deref()) else {
             // Let the engine report unknown or ambiguous operation names.
             request.variables = variables;
@@ -783,13 +779,11 @@ impl GraphQL {
 
     /// The `Cache-Control` header value for a request, from the `@cacheControl` directives of the fields it selects:
     /// `max-age=N, public` or `no-cache, private` and so on, as Lighthouse sends it.
-    /// Returns `None` if parsing fails or the document exceeds the fragment expansion limit.
+    /// Returns `None` if parsing fails or fragment expansion exceeds the selection or depth limit.
     #[must_use]
     pub fn cache_control(&self, query: &str, operation_name: Option<&str>) -> Option<String> {
         let document = crate::engine::parser::parse_query(query).ok()?;
-        if !expansion::within_limit(&document) {
-            return None;
-        }
+        expansion::check(&document).ok()?;
         Some(analysis::cache_control(&self.shared, &document, operation_name))
     }
 

@@ -456,9 +456,11 @@ async fn fragment_expansion_is_bounded_before_engine_validation() {
     }
     let selected = format!(r#"query B {{ ping(value: "ok") obj {{ ...F0 ...F0 }} }} {fragments}"#);
     let unselected = format!("query A {{ ping }} {selected}");
+    // Validation also visits each definition independently of the operations that use it.
+    let unused = format!(r#"query A {{ ping(value: "ok") }} {fragments}"#);
     let expected = vec![ResponseError::new("Fragment expansion limit exceeded.")];
 
-    for (query, name) in [(&selected, "B"), (&unselected, "A")] {
+    for (query, name) in [(&selected, "B"), (&unselected, "A"), (&unused, "A")] {
         let request = Request::new(query).operation_name(name);
         let errors = graphql.validate_request(request.clone()).await.unwrap_err();
         assert_eq!(validations.load(Ordering::SeqCst), 0);

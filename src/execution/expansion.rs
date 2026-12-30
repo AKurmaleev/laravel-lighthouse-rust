@@ -1,113 +1,174 @@
-//! Bound the work of following fragment spreads before the engine walks every operation.
+//! Bound fragment expansion before validation, complexity analysis and cache header calculation.
 
 use std::collections::HashMap;
-use std::slice::Iter;
 
-use crate::engine::parser::types::{ExecutableDocument, Selection};
-use crate::engine::{Name, Positioned};
+use super::analysis::Fragments;
+use crate::engine::parser::types::{ExecutableDocument, Selection, SelectionSet};
+use crate::engine::{Name, Positioned, ServerError};
 
 const MAX_EXPANDED_SELECTIONS: usize = 1_000_000;
+pub(super) const MAX_RECURSIVE_DEPTH: usize = 32;
 
-pub(super) fn within_limit(document: &ExecutableDocument) -> bool {
-    remaining_budget(document, MAX_EXPANDED_SELECTIONS).is_some()
+type Checked<T> = Result<T, Box<ServerError>>;
+
+pub(super) fn check(document: &ExecutableDocument) -> Checked<()> {
+    remaining_budget(document, MAX_EXPANDED_SELECTIONS).map(|_| ())
 }
 
-struct Frame<'a> {
-    items: Iter<'a, Positioned<Selection>>,
-    /// The budget just after charging the spread, so only its contents are cached.
-    fragment: Option<(&'a Name, usize)>,
-}
-
-fn remaining_budget(document: &ExecutableDocument, mut remaining: usize) -> Option<usize> {
+fn remaining_budget(document: &ExecutableDocument, remaining: usize) -> Checked<usize> {
     if document.fragments.is_empty() {
-        return Some(remaining);
+        return Ok(remaining);
     }
 
-    // The engine has not checked for cycles or excessive nesting yet. Walk iteratively and
-    // distinguish fragments on the current path (None) from ones with a known cost (Some).
-    let mut costs: HashMap<&Name, Option<usize>> = HashMap::new();
-    let mut stack = Vec::new();
+    let mut budget = Budget {
+        fragments: &document.fragments,
+        costs: HashMap::new(),
+        remaining,
+    };
     for (_, operation) in document.operations.iter() {
-        stack.push(Frame {
-            items: operation.node.selection_set.node.items.iter(),
-            fragment: None,
-        });
-        while let Some(frame) = stack.last_mut() {
-            let Some(item) = frame.items.next() else {
-                if let Some((name, before)) = frame.fragment {
-                    costs.insert(name, Some(before - remaining));
-                }
-                stack.pop();
-                continue;
-            };
+        budget.visit(&operation.node.selection_set, None, 0)?;
+    }
+    // Validation also visits each definition as a root, even if no operation uses it.
+    for (name, fragment) in &document.fragments {
+        budget.visit(&fragment.node.selection_set, Some(name), 0)?;
+    }
+    Ok(budget.remaining)
+}
 
-            remaining = remaining.checked_sub(1)?;
-            let (set, fragment) = match &item.node {
-                Selection::Field(field) => (&field.node.selection_set.node, None),
-                Selection::InlineFragment(inline) => (&inline.node.selection_set.node, None),
+struct Budget<'a> {
+    fragments: &'a Fragments,
+    costs: HashMap<&'a Name, Cost>,
+    remaining: usize,
+}
+
+#[derive(Clone, Copy)]
+struct Cost {
+    selections: usize,
+    /// Levels below the fragment's selection set, independent of where it is spread.
+    height: usize,
+}
+
+impl<'a> Budget<'a> {
+    fn spend(&mut self, selections: usize) -> Checked<()> {
+        self.remaining = self
+            .remaining
+            .checked_sub(selections)
+            .ok_or_else(|| Box::new(ServerError::new("Fragment expansion limit exceeded.", None)))?;
+        Ok(())
+    }
+
+    fn visit(&mut self, set: &'a Positioned<SelectionSet>, fragment: Option<&'a Name>, depth: usize) -> Checked<usize> {
+        // Match the engine's depth check and error location, including for fragment cycles.
+        if depth > MAX_RECURSIVE_DEPTH {
+            return Err(Box::new(ServerError::new(
+                format!("The recursion depth of the query cannot be greater than `{MAX_RECURSIVE_DEPTH}`"),
+                Some(set.pos),
+            )));
+        }
+        // If a cached fragment is too deep here, descend to the first offending selection set.
+        if let Some(&cost) = fragment.and_then(|name| self.costs.get(name))
+            && depth + cost.height <= MAX_RECURSIVE_DEPTH
+        {
+            self.spend(cost.selections)?;
+            return Ok(cost.height);
+        }
+
+        let before = self.remaining;
+        let mut height = 0;
+        for item in &set.node.items {
+            self.spend(1)?;
+            let (child, name) = match &item.node {
+                Selection::Field(field) => (&field.node.selection_set, None),
+                Selection::InlineFragment(inline) => (&inline.node.selection_set, None),
                 Selection::FragmentSpread(spread) => {
                     let name = &spread.node.fragment_name.node;
-                    match costs.get(name) {
-                        Some(Some(cost)) => {
-                            remaining = remaining.checked_sub(*cost)?;
-                            continue;
-                        }
-                        Some(None) => continue, // Leave cycle diagnostics to the engine.
-                        None => {}
-                    }
-                    let Some(definition) = document.fragments.get(name) else {
-                        continue;
+                    let Some(definition) = self.fragments.get(name) else {
+                        continue; // Leave unknown fragment names to the engine.
                     };
-                    costs.insert(name, None);
-                    (&definition.node.selection_set.node, Some((name, remaining)))
+                    (&definition.node.selection_set, Some(name))
                 }
             };
-            if !set.items.is_empty() {
-                stack.push(Frame {
-                    items: set.items.iter(),
-                    fragment,
-                });
+            if !child.node.items.is_empty() {
+                height = height.max(1 + self.visit(child, name, depth + 1)?);
             }
         }
+        if let Some(name) = fragment {
+            self.costs.insert(
+                name,
+                Cost {
+                    selections: before - self.remaining,
+                    height,
+                },
+            );
+        }
+        Ok(height)
     }
-    Some(remaining)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::remaining_budget;
+    use super::{check, remaining_budget};
     use crate::engine::parser::parse_query;
 
     fn assert_cost(query: &str, selections: usize) {
         let document = parse_query(query).unwrap();
-        assert_eq!(remaining_budget(&document, selections), Some(0));
-        assert_eq!(remaining_budget(&document, selections - 1), None);
-    }
-
-    #[test]
-    fn each_spread_counts_its_contents_even_when_skipped() {
-        // Each F costs a spread, an inline fragment, a field and two spreads of G with one field each.
-        assert_cost(
-            "{ ...F ...F @skip(if: true) } fragment F on Query { ... on Query { obj { ...G ...G } } }
-             fragment G on Obj { a }",
-            14,
+        assert_eq!(remaining_budget(&document, selections).unwrap(), 0);
+        assert_eq!(
+            remaining_budget(&document, selections - 1).unwrap_err().message,
+            "Fragment expansion limit exceeded."
         );
     }
 
     #[test]
-    fn all_operations_share_the_limit() {
-        assert_cost("query A { ...F } query B { ...F } fragment F on Query { a }", 4);
+    fn each_spread_counts_its_contents_even_when_skipped() {
+        // Two spreads of F cost 7 each. The definitions of F and G add 6 and 1.
+        assert_cost(
+            "{ ...F ...F @skip(if: true) } fragment F on Query { ... on Query { obj { ...G ...G } } }
+             fragment G on Obj { a }",
+            21,
+        );
     }
 
     #[test]
-    fn unknown_and_cyclic_spreads_are_left_to_the_engine() {
-        assert_cost("{ ...Missing } fragment Unused on Query { a b c }", 1);
-        assert_cost("{ ...A } fragment A on Query { ...B } fragment B on Query { ...A }", 3);
+    fn all_operations_and_definitions_share_the_limit() {
+        assert_cost("query A { ...F } query B { ...F } fragment F on Query { a }", 5);
+        assert_cost(
+            "{ a } fragment Outer on Query { ...Inner } fragment Inner on Query { a }",
+            4,
+        );
+        assert_cost("{ ...Missing } fragment Unused on Query { a b c }", 4);
+    }
+
+    #[test]
+    fn unused_definitions_check_the_depth_of_a_previously_counted_fragment() {
+        // The operation sees F0 at depth 1. Unused definitions reuse it up to depth 32.
+        let mut query = "{ ...F0 } fragment F0 on Query { obj\n{ a } }".to_owned();
+        for level in 1..=31 {
+            query += &format!(" fragment F{level} on Query {{ ...F{} }}", level - 1);
+        }
+        check(&parse_query(&query).unwrap()).unwrap();
+
+        query += " fragment F32 on Query { ...F31 }";
+        let error = check(&parse_query(&query).unwrap()).unwrap_err();
+        assert_eq!(
+            error.message,
+            "The recursion depth of the query cannot be greater than `32`"
+        );
+        assert_eq!(error.locations[0].line, 2);
+    }
+
+    #[test]
+    fn cyclic_spreads_stop_at_the_engine_depth_limit() {
+        let document = parse_query("{ ...A } fragment A on Query { ...B } fragment B on Query { ...A }").unwrap();
+        assert_eq!(
+            check(&document).unwrap_err().message,
+            "The recursion depth of the query cannot be greater than `32`"
+        );
     }
 
     #[test]
     fn documents_without_named_fragments_skip_the_limit() {
         let document = parse_query("{ a ... on Query { b } }").unwrap();
-        assert_eq!(remaining_budget(&document, 0), Some(0));
+        assert_eq!(remaining_budget(&document, 0).unwrap(), 0);
     }
 }

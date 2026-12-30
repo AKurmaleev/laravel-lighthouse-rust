@@ -1253,6 +1253,30 @@ async fn cache_control_headers() {
 }
 
 #[laravel::test]
+async fn cache_control_respects_fragment_depth_after_validation() {
+    let app = common::app().await;
+    let query = |spreads: usize| {
+        let mut document = "{ ...F0 }".to_owned();
+        for level in 0..spreads - 1 {
+            document += &format!(" fragment F{level} on Query {{ ...F{} }}", level + 1);
+        }
+        document + &format!(" fragment F{} on Query {{ publicPosts {{ id }} }}", spreads - 1)
+    };
+
+    // The selection set of publicPosts adds one level to the spread chain.
+    let response = app.graphql(&query(31)).await;
+    response.assert_graphql_ok();
+    assert_eq!(response.header("cache-control"), Some("max-age=60, public"));
+
+    let response = app.graphql(&query(32)).await;
+    assert_eq!(
+        response.json()["errors"][0]["message"],
+        "The recursion depth of the query cannot be greater than `32`"
+    );
+    assert_eq!(response.header("cache-control"), None);
+}
+
+#[laravel::test]
 async fn uploads_through_multipart_requests() {
     let app = common::app().await;
     let disk = app

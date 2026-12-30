@@ -578,10 +578,12 @@ including skipped selections. Only the selected operation needs values for its r
 For example, passing `1` for `$id: Int` cannot satisfy an `Int!` argument unless the variable has a
 non-null default or the argument has a default.
 
-For documents with named fragments, Lighthouse counts up to 1,000,000 selections across all operations
-before validation. Each field, inline fragment and fragment spread counts once per occurrence, including
-the contents of a fragment each time it is spread. This includes selections skipped by `@skip` or `@include`.
-Exceeding the limit returns a request error. `GraphQL::cache_control` returns `None` for such a document.
+For documents with named fragments, Lighthouse counts up to 1,000,000 expanded selections before validation.
+All operations and fragment definitions share this limit, including unused definitions. Each field, inline
+fragment and spread counts once per occurrence. Fragment contents count at every spread, even for selections
+skipped by `@skip` or `@include`. Expansion also respects the engine's recursion limit of 32, starting at
+depth 0 for each operation and definition. Exceeding either limit returns a request error.
+`GraphQL::cache_control` returns `None` for such a document.
 
 With the [example schema](#writing-a-schema), an empty string is a valid GraphQL `String!`.
 
