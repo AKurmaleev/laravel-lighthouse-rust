@@ -42,7 +42,8 @@ pub use request::{Location, PathSegment, Request, Response, ResponseError, Varia
 
 #[cfg(feature = "laravel")]
 pub use integration::{
-    AssertsGraphQL, LighthouseConfig, LighthouseServer, LighthouseServiceProvider, MakesGraphQLRequests, graphql,
+    AssertsGraphQL, HttpOperation, HttpOperations, LighthouseConfig, LighthouseServer, LighthouseServiceProvider,
+    MakesGraphQLRequests, ParsedHttpRequest, graphql,
 };
 
 /// The key of the placeholder object that stands for an uploaded file in GraphQL variables.
