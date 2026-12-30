@@ -28,7 +28,8 @@ impl ParsedHttpRequest {
 
     /// Bind multipart files to this request's context before wrapping its data source.
     ///
-    /// Multipart replaces the upload list. GET and JSON leave the supplied context unchanged.
+    /// Multipart replaces the upload list once the form and its `operations` JSON have been read.
+    /// GET, JSON bodies and failures to decode the multipart form or `operations` leave the context unchanged.
     #[must_use]
     pub fn into_parts(self, context: Context) -> (Context, HttpOperations) {
         let context = match self.uploads {
