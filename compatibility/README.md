@@ -27,6 +27,10 @@ and after each request on both sides.
 
 See [directive coverage](COVERAGE.md) for the list of directives these requests reach or miss.
 
+The [lifecycle comparison](LIFECYCLE.md) runs sequences of `@delete`, `@restore` and `@forceDelete`
+requests on both sides and checks the rows after each step. It needs a prebuilt example binary,
+so `composer test` excludes it; build the binary and run `composer test:lifecycle` as that page describes.
+
 ## What the tests check
 
 All reads check that every note stays unchanged, even when a query returns an error.
