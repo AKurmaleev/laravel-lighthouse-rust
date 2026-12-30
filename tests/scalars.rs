@@ -359,3 +359,53 @@ async fn test_parses_value_string() {
         json!({"data":{"foo":42}})
     );
 }
+
+#[tokio::test]
+async fn scalar_objects_use_only_the_selected_operations_variables() {
+    let graphql = GraphQL::build(
+        Lighthouse::new()
+            .schema_sdl(
+                r#"scalar Payload
+                type Query {
+                    x: Int! @field(resolver: "X")
+                    echo(v: Payload!): Int! @field(resolver: "Echo")
+                    batch(values: [Payload!]): Int
+                }"#,
+            )
+            .scalar("Payload", |value| value["n"].as_i64().is_some_and(|n| n > 0))
+            .resolver("X", |_| async { Ok(json!(1)) })
+            .resolver("Echo", |info| async move { Ok(info.args["v"]["n"].clone()) }),
+    )
+    .unwrap();
+
+    let query = "query A { x } query B($n: Int!) { echo(v: { n: $n }) }";
+    let request = Request::new(query).operation_name("A");
+    assert_eq!(graphql.validate_request(request.clone()).await, Ok(()));
+    let prepared = graphql.prepare(request.clone(), context()).await.unwrap();
+    assert_eq!(prepared.execute().await.data, json!({"x": 1}));
+    assert_eq!(graphql.execute(request, context()).await.data, json!({"x": 1}));
+
+    // The unrelated fragment also uses $n, so Lighthouse checks the selected argument itself.
+    let scoped = format!("{query} query C($n: Int!) {{ ...F }} fragment F on Query {{ echo(v: {{n: $n}}) }}");
+    for document in [query, &scoped] {
+        let selected = |n| {
+            Request::new(document)
+                .operation_name("B")
+                .variables(Variables::from_json(json!({"n": n})))
+        };
+        assert_eq!(
+            graphql.execute_json(selected(42), context()).await,
+            json!({"data": {"echo": 42}})
+        );
+        let errors = graphql.validate_request(selected(0)).await.unwrap_err();
+        assert!(errors[0].message.contains("Invalid value for argument"), "{errors:?}");
+    }
+
+    // A variable in one scalar object cannot hide a constant error in its sibling.
+    let invalid = "query A { x } query B($n: Int!) { batch(values: [{n: $n}, {n: 0}]) }";
+    let errors = graphql
+        .validate_request(Request::new(invalid).operation_name("A"))
+        .await
+        .unwrap_err();
+    assert!(errors[0].message.contains("Invalid value for argument"), "{errors:?}");
+}

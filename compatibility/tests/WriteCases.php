@@ -76,7 +76,7 @@ final class WriteCases
                     ],
                 ],
             ],
-            '@create with a null variable for a required argument is rejected before writing (error wording differs)' => [
+            '@create with a null variable for a required argument is rejected before writing' => [
                 'request' => [
                     'query' => 'mutation ($t: String!) { createTopic(name: $t) { id } }',
                     'variables' => ['t' => null],
@@ -86,15 +86,6 @@ final class WriteCases
                     'errors' => [
                         [
                             'message' => 'Variable "$t" of non-null type "String!" must not be null.',
-                            'path' => null,
-                        ],
-                    ],
-                ],
-                'rust' => [
-                    'data' => null,
-                    'errors' => [
-                        [
-                            'message' => 'Invalid value for argument "name", expected type "String"',
                             'path' => null,
                         ],
                     ],
@@ -503,6 +494,59 @@ final class WriteCases
                     'data' => ['upsertArticles' => [['id' => '104'], ['id' => '101']]],
                     'add' => ['articles' => [[101, 1, 'A', null, 'draft'], [104, null, 'B', 's', 'draft']]],
                     'drop' => ['articles' => [[101, 1, 'Notes', null, 'draft']]],
+                ],
+            ],
+            'An Int field returns whole decimal text as an integer' => [
+                'request' => [
+                    'query' => 'mutation { createArticle(input: {title: "N", summary: "12.00"}) { summaryNumber } }',
+                    'variables' => [],
+                ],
+                'expected' => [
+                    'data' => ['createArticle' => ['summaryNumber' => 12]],
+                    'add' => ['articles' => [[104, null, 'N', '12.00', 'draft']]],
+                ],
+            ],
+            'An Int field returns negative whole decimal text as an integer' => [
+                'request' => [
+                    'query' => 'mutation { createArticle(input: {title: "N", summary: "-3.0"}) { summaryNumber } }',
+                    'variables' => [],
+                ],
+                'expected' => [
+                    'data' => ['createArticle' => ['summaryNumber' => -3]],
+                    'add' => ['articles' => [[104, null, 'N', '-3.0', 'draft']]],
+                ],
+            ],
+            'An Int field rejects fractional decimal text' => [
+                'request' => [
+                    'query' => 'mutation { createArticle(input: {title: "N", summary: "12.50"}) { summaryNumber } }',
+                    'variables' => [],
+                ],
+                'expected' => [
+                    'data' => ['createArticle' => ['summaryNumber' => null]],
+                    'errors' => [['message' => 'Internal server error', 'path' => ['createArticle', 'summaryNumber']]],
+                    'add' => ['articles' => [[104, null, 'N', '12.50', 'draft']]],
+                ],
+            ],
+            'An Int field rejects text above the 32-bit range' => [
+                'request' => [
+                    'query' => 'mutation { createArticle(input: {title: "N", summary: "2147483648"}) { summaryNumber } }',
+                    'variables' => [],
+                ],
+                'expected' => [
+                    'data' => ['createArticle' => ['summaryNumber' => null]],
+                    'errors' => [['message' => 'Internal server error', 'path' => ['createArticle', 'summaryNumber']]],
+                    'add' => ['articles' => [[104, null, 'N', '2147483648', 'draft']]],
+                ],
+            ],
+            'An Int field rejects an integer above the 32-bit range' => [
+                'request' => [
+                    'query' => 'mutation { upsertArticle(input: {id: 2147483648, title: "N"}) { id idNumber } }',
+                    'variables' => [],
+                ],
+                'expected' => [
+                    'data' => ['upsertArticle' => ['id' => '2147483648', 'idNumber' => null]],
+                    'errors' => [['message' => 'Internal server error', 'path' => ['upsertArticle', 'idNumber']]],
+                    'add' => ['articles' => [[2147483648, null, 'N', null, 'draft']]],
                 ],
             ],
         ];

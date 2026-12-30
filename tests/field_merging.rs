@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use futures_util::future::BoxFuture;
 use laravel_lighthouse::query::{Aggregate, QuerySpec};
 use laravel_lighthouse::{
-    Context, DataSource, GraphQL, Lighthouse, Mutation, MutationOutput, Request, Result, Row, Variables,
+    Context, DataSource, GraphQL, Lighthouse, Mutation, MutationOutput, Request, ResponseError, Result, Row, Variables,
 };
 use serde_json::{Value, json};
 
@@ -332,15 +332,43 @@ async fn introspection_fields_follow_the_rule() {
 }
 
 #[tokio::test]
-async fn only_the_selected_operation_is_checked() {
+async fn each_operation_must_merge_even_when_another_is_selected() {
     let query = "query A { obj { v: a } obj { v: b } } query B { ping ... on Query { ping } }";
+    for selected in ["A", "B"] {
+        assert!(
+            rejection(Request::new(query).operation_name(selected))
+                .await
+                .contains(FIELDS)
+        );
+    }
+
+    // The same key belongs to a different group in each operation. Only the selected operation needs variable values.
+    let valid = "mutation A { v: save } query B($x: Int!) { v: ping(x: $x) v: ping(x: $x) }";
+    let (response, fields) = execute(Request::new(valid).operation_name("A")).await;
+    assert_eq!(response, json!({ "data": { "v": 1 } }));
+    assert_eq!(fields, ["save"]);
+}
+
+#[tokio::test]
+async fn conflicts_in_both_operations_are_reported_in_source_order() {
+    let query = "mutation Change { make { x: a } make { x: b } } query Other { obj { y: a } obj { y: b } }";
+    for selected in ["Change", "Other"] {
+        let (response, fields) = execute(Request::new(query).operation_name(selected)).await;
+        assert!(fields.is_empty(), "{fields:?}");
+        let errors = response["errors"].as_array().unwrap();
+        assert_eq!(errors.len(), 2, "{response}");
+        for (error, key) in errors.iter().zip(["x", "y"]) {
+            let message = error["message"].as_str().unwrap();
+            assert!(message.starts_with(&format!(r#"Fields "{key}" conflict"#)), "{message}");
+        }
+    }
+
+    let shared = "query A { ...F } query B { ...F } fragment F on Query { obj { x: a } obj { x: b } }";
     assert!(
-        rejection(Request::new(query).operation_name("A"))
+        rejection(Request::new(shared).operation_name("A"))
             .await
             .contains(FIELDS)
     );
-    let (response, _) = execute(Request::new(query).operation_name("B")).await;
-    assert_eq!(response, json!({ "data": { "ping": 1 } }));
 }
 
 /// The engine's own errors come first. The check never sees a fragment that spreads itself or an unknown name.
@@ -380,6 +408,104 @@ async fn nested_overlaps_do_not_multiply() {
         json!({ "data": { "animals": [{ "friend": null }, { "friend": null }] } })
     );
     assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
+}
+
+/// Every level selects the next one four times, so ten short fragments need more than a million visits.
+#[tokio::test]
+async fn fragment_expansion_is_bounded_before_engine_validation() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let validations = Arc::new(AtomicUsize::new(0));
+    let resolvers = Arc::new(AtomicUsize::new(0));
+    let validation_count = Arc::clone(&validations);
+    let resolver_count = Arc::clone(&resolvers);
+    let graphql = GraphQL::build(
+        Lighthouse::new()
+            .schema_sdl(
+                r#"
+                scalar Counted @scalar(class: "Counted")
+                type Query {
+                    ping(value: Counted): Int @field(resolver: "Ping")
+                    obj: Obj @field(resolver: "Obj")
+                }
+                type Obj { a: Int child: Obj }
+                "#,
+            )
+            .scalar("Counted", move |value| {
+                validation_count.fetch_add(1, Ordering::SeqCst);
+                value.as_str().is_some()
+            })
+            .resolver("Ping", move |_| {
+                resolver_count.fetch_add(1, Ordering::SeqCst);
+                async { Ok(json!(42)) }
+            })
+            .resolver("Obj", |_| async {
+                panic!("oversized documents must not run resolvers")
+            }),
+    )
+    .unwrap();
+    let context = Context::new(Arc::new(NoData));
+
+    let mut fragments = "fragment F9 on Obj { a }".to_owned();
+    for level in 0..9 {
+        let next = level + 1;
+        let fields = ["a", "b", "c", "d"]
+            .map(|key| format!("{key}: child {{ ...F{next} }}"))
+            .join(" ");
+        fragments += &format!(" fragment F{level} on Obj {{ {fields} }}");
+    }
+    let selected = format!(r#"query B {{ ping(value: "ok") obj {{ ...F0 ...F0 }} }} {fragments}"#);
+    let unselected = format!("query A {{ ping }} {selected}");
+    // Validation also visits each definition independently of the operations that use it.
+    let unused = format!(r#"query A {{ ping(value: "ok") }} {fragments}"#);
+    let expected = vec![ResponseError::new("Fragment expansion limit exceeded.")];
+
+    for (query, name) in [(&selected, "B"), (&unselected, "A"), (&unused, "A")] {
+        let request = Request::new(query).operation_name(name);
+        let errors = graphql.validate_request(request.clone()).await.unwrap_err();
+        assert_eq!(validations.load(Ordering::SeqCst), 0);
+        assert_eq!(errors, expected);
+        assert_eq!(
+            graphql.prepare(request.clone(), context.clone()).await.err().unwrap(),
+            expected
+        );
+        assert_eq!(graphql.execute(request, context.clone()).await.errors, expected);
+        assert!(graphql.cache_control(query, Some(name)).is_none());
+    }
+    for request in [
+        Request::new(&unselected),
+        Request::new(&unselected).operation_name("missing"),
+    ] {
+        assert_eq!(graphql.validate_request(request).await.unwrap_err(), expected);
+    }
+    assert_eq!(validations.load(Ordering::SeqCst), 0);
+    assert_eq!(resolvers.load(Ordering::SeqCst), 0);
+
+    let control = r#"{ ...Ping } fragment Ping on Query { ping(value: "ok") }"#;
+    assert!(graphql.cache_control(control, None).is_some());
+    assert_eq!(graphql.execute(control, context).await.data, json!({ "ping": 42 }));
+    assert_eq!(validations.load(Ordering::SeqCst), 1);
+    assert_eq!(resolvers.load(Ordering::SeqCst), 1);
+}
+
+/// No single operation is too large here, only all of them together.
+#[tokio::test]
+async fn all_operations_share_one_merging_limit() {
+    let fields: String = (0..1000).map(|index| format!(" f{index}: a")).collect();
+    let document = |count: usize| {
+        let operations: String = (0..count)
+            .map(|index| format!(" query Q{index} {{ obj {{ ...F ...F }} }}"))
+            .collect();
+        format!("query A {{ ping }}{operations} fragment F on Obj {{{fields} }}")
+    };
+    let (response, _) = execute(Request::new(document(10)).operation_name("A")).await;
+    assert_eq!(response, json!({ "data": { "ping": 1 } }));
+    let (response, fields) = execute(Request::new(document(200)).operation_name("A")).await;
+    assert!(fields.is_empty(), "{fields:?}");
+    assert_eq!(
+        response["errors"],
+        json!([{ "message": "Field merging validation limit exceeded." }])
+    );
 }
 
 #[cfg(all(feature = "laravel", feature = "search"))]

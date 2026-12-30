@@ -148,6 +148,11 @@ pub(crate) fn date_scalar(document: &Document, name: &str) -> Option<&'static st
     }
 }
 
+/// A whole number within the range of `Int`.
+fn whole_int(number: f64) -> Option<i64> {
+    (number.fract() == 0.0 && number >= f64::from(i32::MIN) && number <= f64::from(i32::MAX)).then_some(number as i64)
+}
+
 fn coerce_scalar(document: &Document, scalar: &str, json: Json) -> Value {
     match (scalar, json) {
         ("Boolean", Json::Number(number)) => Value::Boolean(number.as_f64().is_some_and(|n| n != 0.0)),
@@ -156,11 +161,17 @@ fn coerce_scalar(document: &Document, scalar: &str, json: Json) -> Value {
         ("String", Json::Number(number)) => Value::String(number.to_string()),
         ("String", Json::Bool(flag)) => Value::String(if flag { "1" } else { "" }.to_owned()),
         ("Int", Json::Bool(flag)) => Value::from(i64::from(flag)),
-        ("Int", Json::String(text)) => text.trim().parse::<i64>().map_or(Value::String(text), Value::from),
+        // A DECIMAL column arrives as text such as "12.00".
+        ("Int", Json::String(text)) => text
+            .trim()
+            .parse()
+            .ok()
+            .and_then(whole_int)
+            .map_or(Value::String(text), Value::from),
         ("Int", Json::Number(number)) if number.as_i64().is_none() => number
             .as_f64()
-            .filter(|n| n.fract() == 0.0)
-            .map_or_else(|| to_value(Json::Number(number.clone())), |n| Value::from(n as i64)),
+            .and_then(whole_int)
+            .map_or_else(|| to_value(Json::Number(number.clone())), Value::from),
         ("Float", Json::String(text)) => text.trim().parse::<f64>().map_or(Value::String(text), Value::from),
         (other, Json::String(text)) => match date_scalar(document, other) {
             Some(kind) => Value::String(format_datetime(&text, kind).unwrap_or(text)),
@@ -210,13 +221,13 @@ fn resolve_type(
     })
 }
 
-/// Convert a resolver result into a field value of the given type, and note its empty objects.
+/// Convert a resolver result into a field value, recording completion paths for empty objects and null list items.
 pub(crate) fn to_field_value(
     shared: &Shared,
     ty: &Ty,
     json: Json,
     model: Option<&str>,
-    mut empty: Option<&mut Finder<'_>>,
+    finder: Option<&Finder<'_>>,
 ) -> Result<Option<FieldValue<'static>>> {
     let document = &shared.document;
     let enums = &shared.enums;
@@ -231,16 +242,27 @@ pub(crate) fn to_field_value(
                 return Err(Error::internal(format!("expected a list for a field of type {ty}")));
             };
 
+            // Nullable built-ins need no per-item path or type lookup.
+            if let Ty::Named(name) = item.as_ref()
+                && crate::schema::document::BUILTIN_SCALARS.contains(&name.as_str())
+            {
+                return Ok(Some(FieldValue::list(
+                    items
+                        .into_iter()
+                        .map(|value| FieldValue::value(coerce_scalar(document, name, value))),
+                )));
+            }
+
             let mut values = Vec::with_capacity(items.len());
             for (index, item_json) in items.into_iter().enumerate() {
-                if let Some(empty) = &mut empty {
-                    empty.enter(index);
-                }
-                let value = to_field_value(shared, item, item_json, model, empty.as_deref_mut())?;
-                values.push(value.unwrap_or(FieldValue::NULL));
-                if let Some(empty) = &mut empty {
-                    empty.leave();
-                }
+                let item_finder = finder.map(|finder| finder.item(index));
+                let value = to_field_value(shared, item, item_json, model, item_finder.as_ref())?;
+                values.push(value.unwrap_or_else(|| {
+                    if let Some(finder) = finder {
+                        finder.null_item(index);
+                    }
+                    FieldValue::NULL
+                }));
             }
 
             Ok(Some(FieldValue::list(values)))
@@ -254,8 +276,8 @@ pub(crate) fn to_field_value(
                     Kind::Object { .. } => {
                         return match json {
                             Json::Object(row) => {
-                                if let Some(empty) = empty {
-                                    empty.object(name);
+                                if let Some(finder) = finder {
+                                    finder.object(name);
                                 }
                                 Ok(Some(FieldValue::owned_any(Record(row))))
                             }
@@ -270,8 +292,8 @@ pub(crate) fn to_field_value(
                                         "the object type of a {name} record is unknown: give it a __typename or register a type resolver"
                                     ))
                                 })?;
-                                if let Some(empty) = empty {
-                                    empty.object(&type_name);
+                                if let Some(finder) = finder {
+                                    finder.object(&type_name);
                                 }
                                 Ok(Some(FieldValue::owned_any(Record(row)).with_type(type_name)))
                             }

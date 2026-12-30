@@ -46,7 +46,7 @@ fn codec() -> ScalarCodec {
 }
 
 #[tokio::test]
-async fn condition_inputs_gain_no_defaults_except_beside_where_key() {
+async fn ordinary_input_defaults_do_not_expand_condition_defaults() {
     for typed in [false, true] {
         let observed = Arc::new(Mutex::new(Vec::new()));
         let captured = observed.clone();
@@ -108,7 +108,7 @@ async fn condition_inputs_gain_no_defaults_except_beside_where_key() {
                 let response = graph.execute_json(request, Context::new(Arc::new(Source))).await;
                 assert_eq!(
                     response,
-                    json!({"data":{"inspect":{"where":expected,"ordinary":{},"token":token}}}),
+                    json!({"data":{"inspect":{"where":expected,"ordinary":{"operator":">=","limit":11},"token":token}}}),
                     "typed={typed}, variable={variable}, {literal}"
                 );
             }

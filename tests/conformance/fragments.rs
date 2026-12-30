@@ -70,14 +70,12 @@ async fn a_type_condition_selects_the_concrete_type() {
             "a union on itself",
             "{ pet { ...P } } fragment P on Pet { ... on Cat { lives } }",
             json!({ "pet": { "lives": 9 } }),
-        )
-        .known_failure("a fragment on a union never applies"),
+        ),
         data(
             "a union on an interface",
             "{ animal { ... on Pet { ... on Dog { barks } } } }",
             json!({ "animal": { "barks": true } }),
-        )
-        .known_failure("a fragment on a union never applies"),
+        ),
         // 6.4.3: an object without matching fields is an empty map.
         data("no match", "{ pet { ... on Dog { barks } } }", json!({ "pet": {} })),
     ])

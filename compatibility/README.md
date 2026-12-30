@@ -155,7 +155,9 @@ all notes must stay unchanged.
 - [Inputs](tests/InputCases.php): `@trim`, `@convertEmptyStringsToNull`,
   `@drop`, `@inject`, `@rules` and `@rulesForArray`.
 - [Variables](tests/VariableCases.php): `@skip`, `@include` and variable
-  defaults or omissions in filters and writes.
+  defaults or omissions in filters and writes. The `@create` and `@createMany`
+  cases distinguish missing fields from explicit `null` and supplied values,
+  including fields inside a `@spread` object in a list.
 - [Access](tests/AccessCases.php): `@auth`, `@guard`, `@can`, `@canFind`,
   `@canModel`, `@canQuery`, `@canResolved` and `@whereAuth`. A request names a
   seeded user. Both sides define the same
@@ -175,8 +177,10 @@ state the difference.
 
 Input defaults:
 
-- An input field that the client leaves out of a write takes its schema default in
-  PHP. Rust leaves it absent, unless an omitted variable supplies the field.
+- An input field that the client leaves out of an `@update`, `@updateMany`, `@upsert`,
+  `@upsertMany` or nested write takes its schema default in PHP. Rust leaves it absent,
+  unless an omitted variable supplies the field, so that a partial update keeps the
+  other columns.
 - The default of an input field starts a nested write in PHP. Rust never runs one
   that the client did not ask for.
 
@@ -201,7 +205,7 @@ Other results:
 - A mutation or query whose only field is skipped returns `data` as `[]` in PHP
   and `{}` in Rust, which is what the GraphQL specification asks for.
 - `@canResolved` rejects a result that does not exist in PHP. Rust returns `null`.
-- Error messages differ for a missing or null required input, an unknown update
+- Error messages differ for a missing required input field, an unknown update
   ID, a nested connect to a missing row and a missing `@canFind` model.
 
 Give each case a unique name across all providers. Specify the request and the

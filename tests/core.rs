@@ -1512,7 +1512,7 @@ async fn where_key_filters_nested_inputs_and_each_list_item() {
 }
 
 #[tokio::test]
-async fn supplied_spread_inputs_apply_defaults_on_custom_queries_only() {
+async fn supplied_spread_inputs_apply_defaults_on_custom_resolvers() {
     let graphql = GraphQL::build(
         Lighthouse::new()
             .schema_sdl(
@@ -1545,7 +1545,7 @@ async fn supplied_spread_inputs_apply_defaults_on_custom_queries_only() {
     );
     assert_eq!(
         run(&graphql, source(), "mutation { save(filter: {}) }").await,
-        json!({"data": {"save":null}})
+        json!({"data": {"save":"published"}})
     );
 }
 
@@ -3385,7 +3385,7 @@ async fn single_values_are_one_item_lists_for_every_list_argument() {
 
     let response = graphql
         .execute_json(
-            Request::new("query($id: ID!) { posts(ids: $id) { id } }")
+            Request::new("query($id: [ID!]!) { posts(ids: $id) { id } }")
                 .variables(Variables::from_json(json!({"id":"2"}))),
             Context::new(source()),
         )

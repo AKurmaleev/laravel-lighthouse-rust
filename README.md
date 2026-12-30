@@ -68,9 +68,9 @@ Private resolver markers cannot be authored in SDL or forged by hooks: final val
 definition recorded by actual builtin generation outside the mutable AST. Without hooks, existing source
 checks and diagnostics are unchanged.
 
-`Lighthouse::lifecycle` registers a shared `Send + Sync` factory; every parsed operation, including each valid
-HTTP batch member, gets fresh `lifecycle::ExecutionHooks`. Keep user/request state in these operation-owned
-callbacks, not the factory. Callbacks require `Send`, not `Sync`; their boxed futures may borrow event payloads.
+`Lighthouse::lifecycle` registers a shared `Send + Sync` factory. `GraphQL::execute` creates fresh
+`lifecycle::ExecutionHooks` for each parsed operation, including each valid HTTP batch member. Keep request
+state in the callbacks. They require `Send` but can be non-`Sync`, and their boxed futures may borrow event payloads.
 
 The four operation-hook registration methods intentionally take `Box::pin(async move { ... })`.
 On the supported stable toolchains, `AsyncFnMut + Send` does not guarantee a `Send` returned future;
@@ -161,10 +161,18 @@ arrive as different `Value` variants. `@trim`, `@convertEmptyStringsToNull` and 
 
 **Defaults.** A codec does not change which defaults apply. A default that applies without a codec is parsed like a
 value the client sent. A default that does not apply, such as an omitted input field in an `@update`, stays absent.
+In the inputs of custom resolvers and the root attributes of `@create` and `@createMany`, missing fields take their
+schema defaults. This applies to literals and variables. Explicit `null` stays `null`. A create can therefore store the
+schema default instead of the database default. In `@update`, `@updateMany`, `@upsert`, `@upsertMany` and every nested
+write, including a nested `create`, missing input fields stay absent, so a partial update keeps the other columns.
+
+A missing `@spread` object field with an object default is filled in by `@create`, which writes that object's values.
+`@createMany` leaves the object absent in each item.
 
 A variable that the request omits leaves out the argument or input field that uses it, at every depth, in writes and
 in the arguments of a resolver. If the schema declares a default there, the default applies, also for an input field in
-an `@update`. The default of an input field never starts a nested write.
+an `@update`. It also applies to the list of rows of a bulk write inside a `@spread` input, but leaving that list out
+is an error. The default of an input field never starts a nested write.
 
 A direct argument and a `@spread` field with the same name follow one order, whichever is declared first: a sent
 direct value, the direct argument's default, a sent spread value, the spread argument's default, then an input field
@@ -559,6 +567,91 @@ Repeated annotations keep their SDL order, but the `repeatable` keyword is not e
 ([async-graphql#1858](https://github.com/async-graphql/async-graphql/issues/1858)).
 
 [tests/PORTS.md](tests/PORTS.md) lists the PHP Lighthouse tests these features were checked against.
+
+## Validating a request without executing it
+
+Use `GraphQL::validate_request` before rewriting a query or mutation to get error locations in the
+original document. Pass a string or a `Request` with an operation name and variables. No `Context` is needed.
+
+`validate_request`, `prepare` and `execute` check field conflicts and variable types in every operation,
+including skipped selections. Only the selected operation needs values for its required variables.
+If the document is valid, Lighthouse reports up to 100 missing or `null` required variables in declaration order.
+
+Passing `1` for `$id: Int` cannot satisfy an `Int!` argument unless the variable has a
+non-null default or the argument has a default.
+
+Before validation and cache analysis, Lighthouse checks the engine's recursion limit of 32 for every document.
+Each operation and fragment definition starts at depth 0. Entering a nested field selection set, an inline
+fragment or a named fragment adds one level.
+
+For documents with named fragments, all operations and fragment definitions share a limit of 1,000,000 expanded
+selections, including unused definitions. Each field, inline fragment and spread counts once per occurrence.
+Fragment contents count at every spread, even for selections skipped by `@skip` or `@include`. Exceeding either
+limit returns a request error identifying the limit. `GraphQL::cache_control` returns `None` in both cases.
+
+With the [example schema](#writing-a-schema), an empty string is a valid GraphQL `String!`.
+
+```rust
+let mutation = r#"mutation { createPost(input: { title: "" }) { id } }"#;
+assert_eq!(graphql.validate_request(mutation).await, Ok(()));
+```
+
+No post is created. During [execution](#testing), `@guard` checks the user and the `required` rule
+rejects the empty title.
+
+Validation can call custom scalar validators and complexity functions. It skips lifecycle hooks and
+resolvers. If you only need to run the request, call `execute` directly. It already validates the request.
+
+## Preparing a request for execution
+
+Use `GraphQL::prepare` when an application check has to run between GraphQL validation and the first
+resolver. The returned `PreparedRequest` owns the request and its context. Its `execute` method consumes
+it and reuses the validation result.
+
+```rust
+use laravel_lighthouse::{Context, GraphQL, Request, Response, ResponseError};
+
+async fn run(graphql: &GraphQL, request: Request, context: Context) -> Result<Response, Vec<ResponseError>> {
+    let prepared = graphql.prepare(request, context).await?;
+    // Application checks can return early here, before any mutation or execution hook runs.
+    Ok(prepared.execute().await)
+}
+```
+
+Dropping the prepared request has no execution effects. Its lifecycle starts when you call
+`prepared.execute()`. Direct `graphql.execute(...)` keeps its existing lifecycle, including callbacks
+for parsed requests that fail validation. A rewritten document needs its own validation.
+
+## Collected fields in resolvers
+
+```graphql
+query {
+  profile: user(id: 1) { name }
+  profile: user(id: 1) { posts(first: 1) { title } }
+}
+```
+
+The `user` field runs once. In field middleware or a custom resolver, `info.field_name()` is `user`,
+`info.response_key()` is `profile`, and
+`info.selection().locations()` contains both source positions. Iterating `info.selection().selection_set()`
+gives `name` and `posts`. The latter's child is `title`.
+
+The selection contains only active occurrences. For interfaces and unions, `parent_type()` identifies
+the concrete object each child applies to. A child can appear once for each possible object. Aliases
+with different response keys remain separate. A mutation completes all children of a repeated field
+at its first active occurrence, before the next root field starts.
+
+To read a field's position in the response, enable path capture with `context.with_resolver_paths()`
+before calling `execute` or `prepare`. For the first post above, `info.path()` in the `title` resolver
+or field middleware returns a slice of `PathSegment` values representing `["profile", "posts", 0, "title"]`.
+Cloning `ResolveInfo` preserves that position.
+
+By default, `info.path()` returns `None`. Enabling it captures the path for every field that needs
+resolver info in that operation, even when the callback never reads it.
+
+The original query is checked against the configured depth and complexity limits before collection.
+A separate planning limit of 1,000,000 field occurrences and branch references bounds expansion
+across concrete types. Exceeding it returns a request error before any resolver runs.
 
 ## Testing
 
@@ -1011,7 +1104,9 @@ Uploads follow the GraphQL multipart request specification: declare
 
 Lighthouse's directive reference lists 98 directives (93 plus the five `@can*` variants). `@namespace` does not
 apply to Rust. Of the other 97, 92 are implemented (95%). Not implemented: `@async`, `@bind`, `@broadcast`,
-`@feature` and `@subscription`; a schema that uses one fails to build with a message naming it.
+`@feature` and `@subscription`; their use normally fails schema admission with a message naming the directive.
+Explicit SDL declarations can remain inert legacy metadata when no directive extensions are registered;
+this does not implement those directives. See [subscriptions and broadcasting](#subscriptions-and-broadcasting).
 
 | Feature | Status |
 | --- | --- |
@@ -1029,9 +1124,9 @@ apply to Rust. Of the other 97, 92 are implemented (95%). Not implemented: `@asy
 | File uploads (multipart) | done |
 | `lighthouse:print-schema`, `lighthouse:validate-schema` | done |
 | `MakesGraphQLRequests` test helper | done |
-| Subscriptions and broadcasting | not done: needs a WebSocket subscription transport |
+| Subscriptions and broadcasting | not implemented; see [current boundary](#subscriptions-and-broadcasting) |
 | Apollo federation | not done |
-| Query cache, validation cache, persisted queries | not done |
+| Cross-request query and validation caches, persisted queries | not done |
 | `@defer`, tracing | not done |
 | Lifecycle events (`StartRequest`, `ManipulateAST`, ...) | not done |
 | Native executable directives/global field middleware/explicit metadata | supported; see contract above |
@@ -1042,6 +1137,23 @@ Counting directives and the features above together, about 91% of Lighthouse's a
 
 These inherited inventory counts are not a fresh measurement of this extension API or PHP-suite parity.
 Selected PHP-to-Rust adaptations are listed in `tests/PORTS.md`.
+
+## Subscriptions and broadcasting
+
+`GraphQL::build` rejects a `Subscription` root. Registering an ordinary resolver, lifecycle hook or
+field middleware does not enable subscriptions. `@subscription` and `@broadcast` are unsupported
+executable directives. Both `shouldQueue: false` and `shouldQueue: true` on `@broadcast` remain unsupported.
+
+In the legacy mode with no directive extensions registered through `Lighthouse::directive`, an
+explicit SDL declaration of `@broadcast` can be accepted as inert metadata on an ordinary mutation.
+That acceptance is not a publication or queueing API, and does not enable a `Subscription` root.
+The admission cases are covered by [`tests/subscriptions.rs`](tests/subscriptions.rs).
+
+This crate has no public live subscriber registration/receipt, stored query/context/topic lifecycle,
+expiry/revocation or subscription publication/worker API. A WebSocket transport or an application's
+framework broadcasting configuration alone does not supply that GraphQL lifecycle. Ordinary mutation
+results, in-memory broadcast records and queue acknowledgements are not evidence of delivery to a
+GraphQL subscriber.
 
 ## Continuous integration
 

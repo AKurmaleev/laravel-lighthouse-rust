@@ -4,6 +4,45 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project follows
 [Semantic Versioning](https://semver.org/) (0.x releases may change the API between minor versions).
 
+## [Unreleased]
+
+### Added
+
+- `GraphQL::prepare` validates a request for a single later execution. Resolvers and field middleware can inspect
+  the response key, source locations and active child fields through `ResolveInfo::selection`.
+- `Context::with_resolver_paths` lets resolvers and field middleware read aliases and zero-based list
+  indices through `ResolveInfo::path`. Path capture is off by default.
+- `GraphQL::validate_request` reports request errors without running resolvers or hooks.
+
+### Changed
+
+These follow the GraphQL specification and PHP Lighthouse and can change what an existing request returns or writes.
+
+- A required variable that is missing or `null` rejects the whole request before a resolver runs. Earlier fields
+  of a mutation no longer write first. Errors in the document itself take precedence. For a valid document,
+  Lighthouse reports the first 100 missing or `null` required variables in declaration order.
+- An `Int` field whose value is not a whole number between -2147483648 and 2147483647 is a field error, and
+  the field is `null`. This includes a 64-bit id typed `Int`; type such a column `ID`. Whole decimal text such as
+  `"12.00"` is returned as `12`.
+- A `null` item stays `null` in a list of nullable items and child resolvers do not run for it. In a list of
+  required items it is a field error and the list is `null`.
+- An input field that the request leaves out takes its schema default in `@create`, `@createMany` and in
+  resolvers registered with `@field`, `@method` or `@paginate(resolver:)`, at every depth. Validation sees the
+  default. `@update`, `@upsert`, their `Many` forms and nested writes still leave the field absent.
+- A document that needs more than 1,000,000 field visits to check for conflicts is rejected, counting every
+  operation in it. At most 100 variable position errors are reported.
+- Lighthouse checks the engine's recursion limit of 32 before validation and cache analysis. Documents with
+  named fragments also have a limit of 1,000,000 expanded selections across all operations and fragment
+  definitions, including unused ones. `GraphQL::cache_control` returns `None` when either limit is exceeded.
+
+### Fixed
+
+- Repeated fields complete their combined selections once per object. This preserves mutation order, merges
+  fields in nested lists and applies union and interface fragments to the matching objects.
+- Field conflicts and incompatible variable declarations in any operation now reject the whole request
+  before a resolver runs. A supplied value cannot make a nullable variable valid in a required position.
+  Supplied values apply only to the selected operation and its fragments.
+
 ## [0.18.1] - 2026-12-27
 
 ### Changed

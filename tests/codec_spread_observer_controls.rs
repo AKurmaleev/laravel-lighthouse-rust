@@ -262,6 +262,64 @@ async fn injected_null_and_renamed_winners_keep_complete_input_codec_calls() {
 }
 
 #[tokio::test]
+async fn nested_injection_wins_over_a_renamed_default_after_validation() {
+    for fields in [
+        r#"key: String token: Token = "in:3" @rename(attribute: "key")"#,
+        r#"token: Token = "in:3" @rename(attribute: "key") key: String"#,
+    ] {
+        let schema = format!(
+            r#"
+            input Options @validator(class: "Observe") {{ {fields} note: String = "keep" }}
+            type Query {{ probe(input: Options!): Mixed @field(resolver: "Echo")
+                @inject(context: "server.key", name: "input.key") }}
+            "#
+        );
+        for value in [json!("server value"), Json::Null] {
+            for request in pair(
+                "{ probe(input: {}) }",
+                "query($input: Options!) { probe(input: $input) }",
+                json!({"input":{}}),
+            ) {
+                let (response, probe) = run(&schema, request, json!({"server":{"key":value}}), false).await;
+                parsed(&probe, &["in:3"]);
+                assert_eq!(probe.observed.lock().unwrap()[0]["token"], "parsed:in:3");
+                assert_eq!(
+                    response,
+                    json!({"data":{"probe":{"input":{"key":value,"note":"keep"}}}})
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn nested_injection_reserves_only_the_visible_spread_name() {
+    let schema = r#"
+        input Target { key: String }
+        input Options {
+            target: Target @spread
+            fallback: String = "default" @rename(attribute: "key")
+            hidden: String @rename(attribute: "note") @drop
+            note: String = "keep"
+        }
+        type Query { probe(input: Options!): Mixed @field(resolver: "Echo")
+            @inject(context: "server.key", name: "input.target.key")
+            @inject(context: "server.key", name: "input.hidden") }
+    "#;
+    let (response, _) = run(
+        schema,
+        Request::new("{ probe(input: {target: {}}) }"),
+        json!({"server":{"key":"injected"}}),
+        false,
+    )
+    .await;
+    assert_eq!(
+        response,
+        json!({"data":{"probe":{"input":{"key":"injected","note":"keep"}}}})
+    );
+}
+
+#[tokio::test]
 async fn renamed_collisions_reserve_both_schema_and_final_names_in_either_order() {
     for args in [
         "input: Options @spread, direct: Token @rename(attribute: \"key\")",

@@ -560,6 +560,31 @@ input DescribedArticleInput {
     summary: String = "Plain"
 }
 
+input DescribeArticleInput {
+    id: ID!
+    title: String
+    summary: String = "Plain"
+}
+
+input DescribeArticlesRelation {
+    create: [DescribedArticleInput!]
+    update: [DescribeArticleInput!]
+}
+
+input DescribeWriterInput {
+    id: ID!
+    articles: DescribeArticlesRelation
+}
+
+input ArticleDetails {
+    summary: String = "Plain"
+}
+
+input DetailedArticleInput {
+    title: String!
+    details: ArticleDetails @spread
+}
+
 input TaggedArticleInput {
     title: String!
     topics: CreateTopicsRelation = { create: [{ name: "auto" }] }
@@ -595,6 +620,11 @@ extend type Mutation {
     upsertTopic(id: ID, name: String!): Topic! @upsert(identifyingColumns: ["name"])
     describeArticle(input: DescribedArticleInput = { title: "Fallback", summary: "Given" } @spread): Article!
         @create(model: "Article")
+    redescribeArticle(input: DescribeArticleInput! @spread): Article @update(model: "Article")
+    redescribeOrCreateArticle(input: DescribeArticleInput! @spread): Article! @upsert(model: "Article")
+    describeWriterArticles(input: DescribeWriterInput! @spread): Writer @update(model: "Writer")
+    redescribeArticles(inputs: [DescribeArticleInput!]!): [Article!]! @updateMany(model: "Article")
+    describeArticles(inputs: [DetailedArticleInput!]!): [Article!]! @createMany(model: "Article")
     createTaggedArticle(input: TaggedArticleInput! @spread): Article! @create(model: "Article")
 
     createImage(input: CreateAttachedImageInput! @spread): Image! @create(model: "Image")
@@ -608,6 +638,8 @@ type User {
 
 extend type Article {
     owner: User @belongsTo(foreignKey: "writer_id")
+    idNumber: Int @rename(attribute: "id")
+    summaryNumber: Int @rename(attribute: "summary")
 }
 
 extend type Query {

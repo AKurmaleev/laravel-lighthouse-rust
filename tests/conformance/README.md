@@ -47,28 +47,11 @@ A reason that starts with `crate:` comes from code outside the engine. A new eng
 | --- | --- | --- | --- |
 | 3.5 | `query($v: Int) { args(int: $v) }` with `{"v": 1.0}` | `1` | the request is rejected |
 | 3.5.1 | `{ args(int: 2147483648) }`, also as a variable | request error | accepted |
-| 3.5.1 | `{ tooLarge }`, an `Int` that resolves to 2147483648 | field error | `2147483648` |
-| 3.5.1 | `{ fraction }`, an `Int` that resolves to 1.5 | field error | `1.5` |
-| 3.5.1 | `{ word }`, an `Int` that resolves to `"one"` | field error | `"one"` |
 | 3.5.2 | `{ notANumber }`, a `Float` that resolves to `"NaN"` | field error | crate: `null` without an error |
 | 3.5.3 | `{ objectAsString }`, a `String` that resolves to an object | field error | the object |
 | 3.9 | `{ args(color: "RED") }` | request error | accepted |
-| 3.10 | `{ args(point: {x: 1}) }` where `y` defaults to 5, also as a variable | `y` is 5 | `y` is absent |
 | 3.10 | `{ args(point: 1) }` | request error | the resolver receives `1` |
-| 5.8.5 | `query($v: Int) { required(n: $v) one }` with `{"v": 1}` | request error | accepted |
-| 6.1.2 | `query($v: Int!) { required(n: $v) one }` without `v` | request error | `one` runs, `required` is left out of `data` |
-| 6.1.2 | `query($v: Int!, $s: Boolean!) { one required(n: $v) @skip(if: $s) }` with `{"s": true}` | request error | no error |
-| 6.3.1 | `mutation { touch { a } save touch { slow } }` | `slow` runs before `save` | `slow` runs after `save` |
-| 6.3.2 | `{ pet { ... on Pet { ... on Cat { lives } } } }` | `lives` is 9 | `pet` is null |
-| 6.3.2 | `{ animal { ... on Pet { ... on Dog { barks } } } }` | `barks` is true | `animal` is null |
 | 6.4.1 | `query($v: Int = 3) { required(n: $v) one }` with `{"v": null}` | field error on `required` | the request is rejected |
-| 6.4.3 | `{ boxGrid { a } boxGrid { b } }`, a list of lists | items have `a` and `b` | items have `a` |
-| 6.4.3 | `{ boxesWithNull { a } }`, a `[Box]` with a null item | the item is null | the item is `{"a": null}` |
-| 6.4.3 | `{ petsWithNull { __typename } }`, a `[Pet]` with a null item | the item is null | null with an error |
-| 6.4.3 | `{ matrixWithNull }`, a `[[Int]]` with a null item | the item is null | null with an error |
-| 6.4.3 | `{ intsOfStrict }`, an `[Int!]` that resolves to `[1, null, 3]` | null and a field error | `[1, null, 3]` |
-| 6.4.3 | `{ matrixOfStrict }`, an `[[Int!]]` with a null in the last list | the last list is null, with a field error | the null stays in the list |
-| 6.4.3 | `{ listAsLeaf }`, an `Int` that resolves to `[1]` | field error | `[1]` |
 | 6.4.4 | `{ colors }`, a `[Color]` with one unknown value | that item is null | crate: the whole list is null |
 | 7.1 | `{ unknown }` | no `data` entry | crate: `data` is null |
 | 7.2.2 | `{ slow one }` where `slow` finishes last | `slow` comes first | `one` comes first |

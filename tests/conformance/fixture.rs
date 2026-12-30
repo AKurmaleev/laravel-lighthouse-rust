@@ -37,6 +37,9 @@ type Query {
         strictInts: [Int!]
         matrix: [[Int]]
         point: Point
+        line: Line
+        node: Node
+        points: [Point]
     ): JSON @field(resolver: "Args")
     echoId(id: ID): ID @field(resolver: "EchoId")
     required(n: Int!): JSON @field(resolver: "Args")
@@ -76,8 +79,29 @@ type Query {
     wholeNumber: Int @field(resolver: "Fixed")
     fraction: Int @field(resolver: "Fixed")
     word: Int @field(resolver: "Fixed")
+    numericText: Int @field(resolver: "Fixed")
+    numericTextTooLarge: Int @field(resolver: "Fixed")
+    decimalText: Int @field(resolver: "Fixed")
+    negativeDecimalText: Int @field(resolver: "Fixed")
+    largestDecimalText: Int @field(resolver: "Fixed")
+    decimalTexts: [Int!] @field(resolver: "Fixed")
+    fractionText: Int @field(resolver: "Fixed")
+    decimalTextTooLarge: Int @field(resolver: "Fixed")
+    decimalTextTooSmall: Int @field(resolver: "Fixed")
+    infiniteText: Int @field(resolver: "Fixed")
+    emptyText: Int @field(resolver: "Fixed")
+    boolTrueAsInt: Int @field(resolver: "Fixed")
+    boolFalseAsInt: Int @field(resolver: "Fixed")
     largest: Int @field(resolver: "Fixed")
+    smallest: Int @field(resolver: "Fixed")
     tooLarge: Int @field(resolver: "Fixed")
+    unsignedTooLarge: Int @field(resolver: "Fixed")
+    tooSmall: Int @field(resolver: "Fixed")
+    requiredFraction: Int! @field(resolver: "Fixed")
+    badInts: [Int] @field(resolver: "Fixed")
+    badStrictInts: [Int!] @field(resolver: "Fixed")
+    badIntRows: [[Int!]] @field(resolver: "Fixed")
+    badRequiredIntRows: [[Int!]!] @field(resolver: "Fixed")
     intAsFloat: Float @field(resolver: "Fixed")
     notANumber: Float @field(resolver: "Fixed")
     objectAsString: String @field(resolver: "Fixed")
@@ -87,6 +111,7 @@ type Query {
     unknownColor: Color @field(resolver: "Fixed")
     colors: [Color] @field(resolver: "Fixed")
     shout: Shout @field(resolver: "Fixed")
+    strictShouts: [Shout!] @field(resolver: "Fixed")
     brokenShout: Shout @field(resolver: "Fixed")
     leafAsList: [Int] @field(resolver: "Fixed")
     listAsLeaf: Int @field(resolver: "Fixed")
@@ -98,6 +123,7 @@ type Query {
 type Mutation {
     save(x: Int): Int @field(resolver: "Count")
     slowSave: Int @field(resolver: "SlowCount")
+    strictIntsWithNull: [Int!]! @field(resolver: "Fixed")
     touch: Box @field(resolver: "Fixed")
     fail: Int @field(resolver: "Fail")
     failStrict: Int! @field(resolver: "Fail")
@@ -127,6 +153,8 @@ union Pet = Dog | Cat
 enum Color { RED GREEN BLUE @deprecated(reason: "Out of paint.") }
 
 input Point { x: Int! y: Int = 5 color: Color tags: [String!] inner: Point }
+input Line { start: Point = {x: 1, y: 7, inner: {x: 2}} }
+input Node { x: Int = 1 next: Node = null }
 
 "Any JSON value."
 scalar JSON
@@ -145,7 +173,8 @@ fn fixed(info: &ResolveInfo) -> Value {
         "box" | "strictBox" | "touch" => json!({ "id": 1, "a": 1, "b": 2 }),
         "boxesWithNull" => json!([{ "id": 1, "a": 1, "b": 2 }, null]),
         "boxGrid" => json!([[{ "id": 1, "a": 1, "b": 2 }], [], [{ "id": 3, "a": 3, "b": 4 }]]),
-        "ints" | "intsOfStrict" => json!([1, null, 3]),
+        "ints" => json!(["1", null, 3]),
+        "intsOfStrict" | "strictIntsWithNull" => json!([1, null, 3]),
         "matrix" | "matrixOfStrict" => json!([[1, 2], [], [3, null]]),
         "matrixWithNull" => json!([[1], null]),
         "empty" => json!([]),
@@ -161,8 +190,29 @@ fn fixed(info: &ResolveInfo) -> Value {
         "wholeNumber" => json!(2.0),
         "fraction" => json!(1.5),
         "word" => json!("one"),
+        "numericText" => json!(" 42 "),
+        "numericTextTooLarge" => json!("2147483648"),
+        "decimalText" => json!("12.00"),
+        "negativeDecimalText" => json!("-3.0"),
+        "largestDecimalText" => json!("2147483647.00"),
+        "decimalTexts" => json!(["12.00", "4.0"]),
+        "fractionText" => json!("12.50"),
+        "decimalTextTooLarge" => json!("2147483648.00"),
+        "decimalTextTooSmall" => json!("-2147483649.00"),
+        "infiniteText" => json!("inf"),
+        "emptyText" => json!(""),
+        "boolTrueAsInt" => json!(true),
+        "boolFalseAsInt" => json!(false),
         "largest" => json!(i32::MAX),
+        "smallest" => json!(i32::MIN),
         "tooLarge" => json!(i64::from(i32::MAX) + 1),
+        "unsignedTooLarge" => json!(u64::MAX),
+        "tooSmall" => json!(i64::from(i32::MIN) - 1),
+        "requiredFraction" => json!(1.5),
+        "badInts" | "badStrictInts" => json!([1, 1.5, 2.5, 4]),
+        "badIntRows" | "badRequiredIntRows" => {
+            json!([[1, 1.5, 2.5, 4], [5, 6, 7.5], [9, 10]])
+        }
         "intAsFloat" => json!(3),
         // JSON has no literal for it, so a resolver can only hand it over as text.
         "notANumber" => json!("NaN"),
@@ -173,6 +223,7 @@ fn fixed(info: &ResolveInfo) -> Value {
         "unknownColor" => json!("PINK"),
         "colors" => json!(["RED", "PINK", "BLUE"]),
         "shout" => json!("hi"),
+        "strictShouts" => json!(["ok", 5, null]),
         "brokenShout" | "leafAsList" | "leafAsObject" => json!(5),
         "listAsLeaf" => json!([1]),
         other => panic!("no fixed result for {}.{other}", info.parent_type()),
