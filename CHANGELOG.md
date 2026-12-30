@@ -13,6 +13,8 @@ All notable changes to this project are documented here. The format follows
 - `Context::with_resolver_paths` lets resolvers and field middleware read aliases and zero-based list
   indices through `ResolveInfo::path`. Path capture is off by default.
 - `GraphQL::validate_request` reports request errors without running resolvers or hooks.
+- Custom Laravel routes can use `LighthouseServer::parse_request` for GET, JSON, batches and multipart uploads.
+  `LighthouseServer::cache_control` and `respond` build the same JSON responses and cache headers as the endpoint.
 
 ### Changed
 

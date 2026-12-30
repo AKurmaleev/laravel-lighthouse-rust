@@ -6,12 +6,14 @@
 mod command;
 mod config;
 mod enhancement;
+mod http;
 mod provider;
 mod server;
 mod source;
 mod testing;
 
 pub use config::LighthouseConfig;
+pub use http::{HttpBatch, HttpOperation, HttpOperations, ParsedHttpRequest};
 pub use provider::LighthouseServiceProvider;
 pub use server::{LighthouseServer, graphql};
 pub use testing::{AssertsGraphQL, MakesGraphQLRequests};
