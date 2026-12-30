@@ -39,6 +39,8 @@ These follow the GraphQL specification and PHP Lighthouse and can change what an
 
 ### Fixed
 
+- An empty `operationName` no longer turns the `Cache-Control` header of a single-operation request into
+  `no-cache, public`. The header now follows the operation that runs, so a private field stays `private`.
 - Repeated fields complete their combined selections once per object. This preserves mutation order, merges
   fields in nested lists and applies union and interface fragments to the matching objects.
 - Field conflicts and incompatible variable declarations in any operation now reject the whole request

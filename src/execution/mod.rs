@@ -784,6 +784,8 @@ impl GraphQL {
     pub fn cache_control(&self, query: &str, operation_name: Option<&str>) -> Option<String> {
         let document = crate::engine::parser::parse_query(query).ok()?;
         expansion::check(&document).ok()?;
+        // An empty name selects the only operation, as it does when the request runs.
+        let operation_name = operation_name.filter(|name| !name.is_empty());
         Some(analysis::cache_control(&self.shared, &document, operation_name))
     }
 
