@@ -1,4 +1,4 @@
-//! Bound fragment expansion before validation, complexity analysis and cache header calculation.
+//! Bound recursion and fragment expansion before validation, complexity analysis and cache header calculation.
 
 use std::collections::HashMap;
 
@@ -16,10 +16,6 @@ pub(super) fn check(document: &ExecutableDocument) -> Checked<()> {
 }
 
 fn remaining_budget(document: &ExecutableDocument, remaining: usize) -> Checked<usize> {
-    if document.fragments.is_empty() {
-        return Ok(remaining);
-    }
-
     let mut budget = Budget {
         fragments: &document.fragments,
         costs: HashMap::new(),
@@ -74,9 +70,12 @@ impl<'a> Budget<'a> {
         }
 
         let before = self.remaining;
+        // Without named fragments there is no expansion, but fields and inline fragments still nest.
+        if !self.fragments.is_empty() {
+            self.spend(set.node.items.len())?;
+        }
         let mut height = 0;
         for item in &set.node.items {
-            self.spend(1)?;
             let (child, name) = match &item.node {
                 Selection::Field(field) => (&field.node.selection_set, None),
                 Selection::InlineFragment(inline) => (&inline.node.selection_set, None),
@@ -167,8 +166,19 @@ mod tests {
     }
 
     #[test]
-    fn documents_without_named_fragments_skip_the_limit() {
+    fn documents_without_named_fragments_skip_only_the_selection_budget() {
         let document = parse_query("{ a ... on Query { b } }").unwrap();
         assert_eq!(remaining_budget(&document, 0).unwrap(), 0);
+
+        let query = format!(
+            "query A {{ ping }} query B {{ {}ping{} }}",
+            "node { ".repeat(33),
+            " }".repeat(33)
+        );
+        let error = remaining_budget(&parse_query(&query).unwrap(), 0).unwrap_err();
+        assert_eq!(
+            error.message,
+            "The recursion depth of the query cannot be greater than `32`"
+        );
     }
 }

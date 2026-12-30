@@ -779,7 +779,7 @@ impl GraphQL {
 
     /// The `Cache-Control` header value for a request, from the `@cacheControl` directives of the fields it selects:
     /// `max-age=N, public` or `no-cache, private` and so on, as Lighthouse sends it.
-    /// Returns `None` if parsing fails or fragment expansion exceeds the selection or depth limit.
+    /// Returns `None` if parsing fails or the document exceeds the recursion or fragment expansion limit.
     #[must_use]
     pub fn cache_control(&self, query: &str, operation_name: Option<&str>) -> Option<String> {
         let document = crate::engine::parser::parse_query(query).ok()?;
