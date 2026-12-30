@@ -3,10 +3,13 @@
 
 mod common;
 
+use laravel::container::Inject;
 use laravel::http::client::Attachment;
+use laravel::http::{Method, Request, Response, StatusCode, UploadedFile};
 use laravel::storage;
 use laravel::testing::prelude::*;
-use laravel_lighthouse::MakesGraphQLRequests;
+use laravel_lighthouse::{HttpOperations, LighthouseServer, MakesGraphQLRequests};
+use serde_json::json;
 
 #[laravel::test]
 async fn cache_control_preserves_an_empty_operation_name() {
@@ -88,9 +91,112 @@ async fn multipart_file_maps_to_second_batch_operation() {
         .to_owned();
     assert!(path.starts_with("avatars/"), "{path}");
     app.scope(async || {
-        disk.assert_exists(&path).await;
+        disk.assert_contents(&path, b"second avatar").await;
         Ok::<_, laravel::Error>(())
     })
     .await
     .unwrap();
+}
+
+// A route with its own single-operation policy, error status and response headers.
+async fn custom_graphql(server: Inject<LighthouseServer>, mut request: Request) -> laravel::Result<Response> {
+    let parsed = server.parse_request(&mut request).await?;
+    let context = server.context(&mut request).await?;
+    let (context, operations) = parsed.into_parts(context);
+    let operation = match operations {
+        HttpOperations::Single(Ok(operation)) => operation,
+        HttpOperations::Single(Err(error)) => {
+            return Ok(server.respond(error, None).with_status(StatusCode::BAD_REQUEST));
+        }
+        HttpOperations::Batch(_) => return Ok(Response::new("One operation only").with_status(StatusCode::BAD_REQUEST)),
+    };
+
+    let size = context
+        .upload(0)
+        .and_then(|file| file.downcast_ref::<UploadedFile>())
+        .map(UploadedFile::size);
+    let query = operation.query.clone();
+    let name = operation.operation_name.clone();
+    let mut body = server.execute(operation, context).await;
+    if let Some(size) = size {
+        body["extensions"] = json!({"uploadedBytes": size});
+    }
+
+    Ok(server
+        .respond(body, Some((&query, name.as_deref())))
+        .with_header("x-custom-route", "handled"))
+}
+
+async fn custom_app() -> laravel::Application {
+    common::app_from(common::configure().with_routing(|routing, _| {
+        routing.routes(|route| {
+            route.on(&[Method::GET, Method::POST], "/custom", custom_graphql);
+        });
+    }))
+    .await
+}
+
+#[laravel::test]
+async fn custom_route_keeps_the_selected_operation_and_its_cache_policy() {
+    let app = custom_app().await;
+    let params = serde_urlencoded::to_string([
+        (
+            "query",
+            "query Private { privateMe { id } } query Posts { publicPosts { id } }",
+        ),
+        ("operationName", "Posts"),
+    ])
+    .unwrap();
+
+    let default = app.get(format!("/graphql?{params}")).await;
+    let custom = app.get(format!("/custom?{params}")).await;
+
+    custom.assert_ok();
+    assert_eq!(custom.json(), default.json());
+    assert!(custom.json()["data"]["publicPosts"].is_array());
+    assert_eq!(custom.header("cache-control"), Some("max-age=60, public"));
+    assert_eq!(custom.header("cache-control"), default.header("cache-control"));
+    assert_eq!(custom.header("x-custom-route"), Some("handled"));
+}
+
+#[laravel::test]
+async fn custom_route_controls_its_error_status_and_batch_policy() {
+    let app = custom_app().await;
+    let invalid = json!({"query": 42});
+    let default = app.post("/graphql").json(invalid.clone()).await;
+    let custom = app.post("/custom").json(invalid).await;
+
+    default.assert_ok();
+    custom.assert_status(StatusCode::BAD_REQUEST);
+    assert_eq!(custom.json(), default.json());
+    assert_eq!(custom.header("cache-control"), None);
+    app.post("/custom")
+        .json(json!([{"query": "{ __typename }"}]))
+        .await
+        .assert_status(StatusCode::BAD_REQUEST);
+}
+
+#[laravel::test]
+async fn custom_route_can_inspect_uploads_before_execution_and_edit_the_result() {
+    let app = custom_app().await;
+    let _disk = app.scope(async || storage::fake("local")).await.unwrap();
+    let response = app
+        .post("/custom")
+        .attach("1", Attachment::from_data(b"image".to_vec(), "avatar.txt"))
+        .form([
+            (
+                "operations",
+                r#"{"query":"mutation ($file: Upload!) { uploadAvatar(file: $file) }","variables":{"file":null}}"#,
+            ),
+            ("map", r#"{"1":["variables.file"]}"#),
+        ])
+        .await;
+
+    response.assert_ok().assert_json_path("extensions.uploadedBytes", 5);
+    assert!(
+        response.json()["data"]["uploadAvatar"]
+            .as_str()
+            .unwrap()
+            .starts_with("avatars/")
+    );
 }

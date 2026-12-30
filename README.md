@@ -48,6 +48,25 @@ The provider registers the `lighthouse` config section, the `LighthouseServer` s
 `lighthouse:print-schema` and `lighthouse:validate-schema`. Then write `graphql/schema.graphql`; the crate ships
 Lighthouse's default schema in [`graphql/schema.graphql`](graphql/schema.graphql) as a starting point.
 
+## Custom HTTP routes
+
+A route that needs its own context or response handling can reuse the default endpoint's parser.
+Run any checks that should precede reading an upload before calling `parse_request`.
+
+```rust
+let context = server.context(&mut request).await?;
+let parsed = server.parse_request(&mut request).await?;
+let (context, operations) = parsed.into_parts(context);
+```
+
+`into_parts` attaches multipart files before you wrap the context's data source. Match `HttpOperations::Single`
+or `HttpOperations::Batch` and pass each valid operation to `server.execute`. An invalid entry already contains
+its error body. The default route runs a batch in order and keeps each error in its original position.
+
+Use `server.respond(body, Some((&query, name.as_deref())))` with the original query and operation name for
+single-operation cache headers. Pass `None` for batches and request errors. See the [custom route in the HTTP
+tests](tests/http.rs) for a handler that inspects uploads, chooses its own status codes and adds a header.
+
 ## Schema and operation lifecycle hooks
 
 `Lighthouse::before_transform` receives the merged `schema::Document` after parsing and before directive
