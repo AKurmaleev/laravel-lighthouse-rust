@@ -575,7 +575,9 @@ original document. Pass a string or a `Request` with an operation name and varia
 
 `validate_request`, `prepare` and `execute` check field conflicts and variable types in every operation,
 including skipped selections. Only the selected operation needs values for its required variables.
-For example, passing `1` for `$id: Int` cannot satisfy an `Int!` argument unless the variable has a
+If the document is valid, Lighthouse reports up to 100 missing or `null` required variables in declaration order.
+
+Passing `1` for `$id: Int` cannot satisfy an `Int!` argument unless the variable has a
 non-null default or the argument has a default.
 
 With the [example schema](#writing-a-schema), an empty string is a valid GraphQL `String!`.

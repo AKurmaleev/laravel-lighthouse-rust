@@ -17,6 +17,8 @@ use crate::schema::{Directive, HasDirectives, Kind};
 
 pub(super) type Fragments = HashMap<Name, Positioned<FragmentDefinition>>;
 
+const MAX_REQUIRED_VARIABLE_ERRORS: usize = 100;
+
 /// The operation a request runs.
 pub(super) fn operation<'a>(document: &'a ExecutableDocument, name: Option<&str>) -> Option<&'a OperationDefinition> {
     match (&document.operations, name) {
@@ -41,6 +43,10 @@ pub(super) fn prepare_variables(
     let mut errors = Vec::new();
     let mut missing = track_missing.then(HashSet::new);
     for def in &operation.variable_definitions {
+        if errors.len() == MAX_REQUIRED_VARIABLE_ERRORS {
+            return Err(errors);
+        }
+
         let name = &def.node.name.node;
         let ty = &def.node.var_type.node;
         let value = variables.get(name);
