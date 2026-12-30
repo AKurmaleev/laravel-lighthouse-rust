@@ -31,6 +31,9 @@ These follow the GraphQL specification and PHP Lighthouse and can change what an
   default. `@update`, `@upsert`, their `Many` forms and nested writes still leave the field absent.
 - A document that needs more than 1,000,000 field visits to check for conflicts is rejected, counting every
   operation in it. At most 100 variable position errors are reported.
+- Lighthouse checks the engine's recursion limit of 32 before validation and cache analysis. Documents with
+  named fragments also have a limit of 1,000,000 expanded selections across all operations and fragment
+  definitions, including unused ones. `GraphQL::cache_control` returns `None` when either limit is exceeded.
 
 ### Fixed
 
