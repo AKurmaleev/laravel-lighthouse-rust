@@ -13,7 +13,7 @@ mod source;
 mod testing;
 
 pub use config::LighthouseConfig;
-pub use http::{HttpOperation, HttpOperations, ParsedHttpRequest};
+pub use http::{HttpBatch, HttpOperation, HttpOperations, ParsedHttpRequest};
 pub use provider::LighthouseServiceProvider;
 pub use server::{LighthouseServer, graphql};
 pub use testing::{AssertsGraphQL, MakesGraphQLRequests};

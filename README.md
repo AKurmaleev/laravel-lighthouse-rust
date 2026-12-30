@@ -61,8 +61,9 @@ let cache_control = server.cache_control(&operations);
 ```
 
 `into_parts` attaches multipart files before you wrap the context's data source. Match `HttpOperations::Single`
-or `HttpOperations::Batch` and pass each valid operation to `server.execute`. An invalid entry already contains
-its error body. The default route runs a batch in order and keeps each error in its original position.
+or `HttpOperations::Batch` and pass each valid operation to `server.execute`. A batch decodes each member
+as you iterate, so a route can check its length first. The default route runs a batch in order and keeps
+each error body in its original position.
 
 Call `cache_control` after any edits to the operation and before execution consumes it. Only the header
 needs to be kept for `server.respond(body, cache_control)`. Batches and request errors get no cache header.

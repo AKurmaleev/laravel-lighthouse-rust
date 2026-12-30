@@ -47,21 +47,34 @@ pub enum HttpOperations {
     /// A single operation or a failure to decode the request.
     Single(Result<HttpOperation, Value>),
     /// Batch members in client order, including any malformed entries.
-    Batch(Vec<Result<HttpOperation, Value>>),
+    Batch(HttpBatch),
 }
+
+/// Decode operations from their JSON values in client order as the batch is iterated.
+/// The remaining length includes malformed entries.
+#[derive(Debug)]
+pub struct HttpBatch(std::vec::IntoIter<Value>);
+
+impl Iterator for HttpBatch {
+    type Item = Result<HttpOperation, Value>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0.next().map(|item| {
+            serde_json::from_value(item).map_err(|_| error_body("The batched operation is not a GraphQL operation."))
+        })
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.0.size_hint()
+    }
+}
+
+impl ExactSizeIterator for HttpBatch {}
 
 impl HttpOperations {
     fn from_payload(payload: Value) -> Self {
         match payload {
-            Value::Array(items) => Self::Batch(
-                items
-                    .into_iter()
-                    .map(|item| {
-                        serde_json::from_value(item)
-                            .map_err(|_| error_body("The batched operation is not a GraphQL operation."))
-                    })
-                    .collect(),
-            ),
+            Value::Array(items) => Self::Batch(HttpBatch(items.into_iter())),
             item => Self::Single(serde_json::from_value(item).map_err(|_| error_body(INVALID_BODY))),
         }
     }
@@ -245,5 +258,31 @@ impl LighthouseServer {
             Ok(multipart) => multipart.parse(),
             Err(_) => ParsedHttpRequest::single(Err(error_body("The multipart request could not be read."))),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::HttpOperations;
+    use serde_json::json;
+
+    #[test]
+    fn batch_length_counts_the_remaining_entries_including_errors() {
+        let payload = json!([{"query": "{ first }"}, "invalid", {"query": "{ last }"}]);
+        let HttpOperations::Batch(mut batch) = HttpOperations::from_payload(payload) else {
+            panic!("expected a batch");
+        };
+
+        assert_eq!(batch.len(), 3);
+        assert_eq!(batch.next().unwrap().unwrap().query, "{ first }");
+        assert_eq!(batch.len(), 2);
+        assert_eq!(
+            batch.next().unwrap().unwrap_err()["errors"][0]["extensions"]["category"],
+            "request"
+        );
+        assert_eq!(batch.len(), 1);
+        assert_eq!(batch.next().unwrap().unwrap().query, "{ last }");
+        assert_eq!(batch.len(), 0);
+        assert!(batch.next().is_none());
     }
 }
