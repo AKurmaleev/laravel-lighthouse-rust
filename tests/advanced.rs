@@ -1253,6 +1253,43 @@ async fn cache_control_headers() {
 }
 
 #[laravel::test]
+async fn cache_control_respects_the_recursion_limit() {
+    use laravel_lighthouse::{Lighthouse, LighthouseServiceProvider};
+
+    let schema = Lighthouse::new()
+        .schema_sdl(
+            r#"type Query {
+                ping: Int @field(resolver: "Ping") @cacheControl(maxAge: 60)
+                node: Query @field(resolver: "Node") @cacheControl(maxAge: 60)
+            }"#,
+        )
+        .resolver("Ping", |_| async { Ok(json!(1)) })
+        .resolver("Node", |_| async { Ok(json!(null)) });
+    let app = common::configure_with(LighthouseServiceProvider::new(schema)).create();
+    let named = |spreads: usize| {
+        let mut document = "{ ...F0 }".to_owned();
+        for level in 0..spreads - 1 {
+            document += &format!(" fragment F{level} on Query {{ ...F{} }}", level + 1);
+        }
+        document + &format!(" fragment F{} on Query {{ ping }}", spreads - 1)
+    };
+    let nested = |item: &str, depth| format!("{{ {}ping{} }}", item.repeat(depth), " }".repeat(depth));
+    for (valid, too_deep) in [
+        (named(32), named(33)),
+        (nested("node { ", 32), nested("node { ", 33)),
+        (nested("... on Query { ", 32), nested("... on Query { ", 33)),
+    ] {
+        let response = app.graphql(&valid).await;
+        response.assert_ok().assert_graphql_ok();
+        assert_eq!(response.header("cache-control"), Some("max-age=60, public"));
+
+        let response = app.graphql(&too_deep).await;
+        response.assert_graphql_error_message("The recursion depth of the query cannot be greater than `32`");
+        assert_eq!(response.header("cache-control"), None, "{too_deep}");
+    }
+}
+
+#[laravel::test]
 async fn uploads_through_multipart_requests() {
     let app = common::app().await;
     let disk = app

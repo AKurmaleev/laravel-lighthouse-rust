@@ -326,8 +326,15 @@ fn valid_input(schema: &Registry, ty: &str, value: &QueryValue, values: Option<&
         Some(MetaType::Scalar {
             is_valid: Some(check), ..
         }) => {
-            // A scalar can accept a whole list or object. As in PHP's valueFromASTUntyped,
-            // variables inside that literal have no value outside their own operation.
+            // A custom scalar can only check a complete object. In an unselected operation,
+            // validate constant objects but leave variables unresolved until that operation runs.
+            if values.is_none()
+                && matches!(value, QueryValue::Object(_))
+                && !crate::schema::document::BUILTIN_SCALARS.contains(&name)
+            {
+                return value.clone().into_const().is_none_or(|value| check(&value));
+            }
+
             value
                 .clone()
                 .into_const_with(|key| Ok::<_, ()>(values.and_then(|vars| vars.get(&key)).cloned().unwrap_or_default()))
