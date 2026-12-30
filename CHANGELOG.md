@@ -12,15 +12,15 @@ All notable changes to this project are documented here. The format follows
   the response key, source locations and active child fields through `ResolveInfo::selection`.
 - `Context::with_resolver_paths` lets resolvers and field middleware read aliases and zero-based list
   indices through `ResolveInfo::path`. Path capture is off by default.
-- `GraphQL::validate_request` checks a request and returns every error without running resolvers or hooks.
+- `GraphQL::validate_request` reports request errors without running resolvers or hooks.
 
 ### Changed
 
 These follow the GraphQL specification and PHP Lighthouse and can change what an existing request returns or writes.
 
-- A required variable that is missing or `null` rejects the whole request before a resolver runs, with one error
-  per variable. Earlier fields of a mutation no longer write first. Errors in the document itself are still
-  reported first.
+- A required variable that is missing or `null` rejects the whole request before a resolver runs. Earlier fields
+  of a mutation no longer write first. Errors in the document itself take precedence. For a valid document,
+  Lighthouse reports the first 100 missing or `null` required variables in declaration order.
 - An `Int` field whose value is not a whole number between -2147483648 and 2147483647 is a field error, and
   the field is `null`. This includes a 64-bit id typed `Int`; type such a column `ID`. Whole decimal text such as
   `"12.00"` is returned as `12`.
