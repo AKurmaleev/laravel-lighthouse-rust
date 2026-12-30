@@ -12,7 +12,7 @@ use laravel_lighthouse::{HttpOperations, LighthouseServer};
 use serde_json::json;
 
 #[laravel::test]
-async fn cache_control_preserves_an_empty_operation_name() {
+async fn cache_control_treats_an_empty_operation_name_as_absent() {
     let app = custom_app().await;
     let query = "{ publicPosts { id title } }";
 
@@ -23,7 +23,7 @@ async fn cache_control_preserves_an_empty_operation_name() {
         assert!(unnamed.json()["data"]["publicPosts"].is_array());
         assert_eq!(empty.json(), unnamed.json());
         assert_eq!(unnamed.header("cache-control"), Some("max-age=60, public"));
-        assert_eq!(empty.header("cache-control"), Some("no-cache, public"));
+        assert_eq!(empty.header("cache-control"), unnamed.header("cache-control"));
     }
 }
 
