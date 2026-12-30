@@ -127,13 +127,46 @@ async fn custom_graphql(server: Inject<LighthouseServer>, mut request: Request) 
         .with_header("x-custom-route", "handled"))
 }
 
+// Rewriting a query must compute its cache policy from the executable request.
+async fn rewritten_graphql(server: Inject<LighthouseServer>, mut request: Request) -> laravel::Result<Response> {
+    let context = server.context(&mut request).await?;
+    let parsed = server.parse_request(&mut request).await?;
+    let (context, operations) = parsed.into_parts(context);
+    let HttpOperations::Single(Ok(operation)) = operations else {
+        return Ok(Response::new("One valid operation only").with_status(StatusCode::BAD_REQUEST));
+    };
+
+    let mut executable: laravel_lighthouse::Request = operation.into();
+    executable.query = "{ privateMe { id } }".to_owned();
+    let cache_control = server.cache_control_for_request(&executable);
+    let body = server.execute(executable, context).await;
+
+    Ok(server.respond(body, cache_control))
+}
+
 async fn custom_app() -> laravel::Application {
     common::app_from(common::configure().with_routing(|routing, _| {
         routing.routes(|route| {
             route.on(&[Method::GET, Method::POST], "/custom", custom_graphql);
+            route.on(&[Method::POST], "/rewritten", rewritten_graphql);
         });
     }))
     .await
+}
+
+#[laravel::test]
+async fn rewritten_query_uses_the_executable_requests_private_cache_policy() {
+    let app = custom_app().await;
+    let user = common::user(&app, 1).await;
+    let response = app
+        .post("/rewritten")
+        .json(json!({"query": "{ publicPosts { id } }"}))
+        .acting_as(&user)
+        .await;
+
+    response.assert_ok();
+    assert!(response.json()["data"]["privateMe"]["id"].is_string());
+    assert_eq!(response.header("cache-control"), Some("max-age=30, private"));
 }
 
 #[laravel::test]

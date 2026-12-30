@@ -57,7 +57,6 @@ Run any checks that should precede reading an upload before calling `parse_reque
 let context = server.context(&mut request).await?;
 let parsed = server.parse_request(&mut request).await?;
 let (context, operations) = parsed.into_parts(context);
-let cache_control = server.cache_control(&operations);
 ```
 
 `into_parts` attaches multipart files before you wrap the context's data source. Match `HttpOperations::Single`
@@ -65,8 +64,11 @@ or `HttpOperations::Batch` and pass each valid operation to `server.execute`. A 
 as you iterate, so a route can check its length first. The default route runs a batch in order and keeps
 each error body in its original position.
 
-Call `cache_control` after any edits to the operation and before execution consumes it. Only the header
-needs to be kept for `server.respond(body, cache_control)`. Batches and request errors get no cache header.
+For an unchanged single operation, call `server.cache_control(&operations)` before execution consumes it.
+If you convert the operation to `laravel_lighthouse::Request` and change its query or operation name, call
+`server.cache_control_for_request(&executable)` after those changes. Pass the resulting header to
+`server.respond(body, cache_control)`. Batches and request errors get no cache header. Pass `None`
+when your response changes add personalized data that the executable query's cache policy does not cover.
 See the [custom route in the HTTP tests](tests/http.rs) for a handler that inspects uploads, chooses its own
 status codes and adds a header.
 

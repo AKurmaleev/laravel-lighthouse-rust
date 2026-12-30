@@ -90,25 +90,39 @@ impl LighthouseServer {
     /// Resolve the endpoint's `Cache-Control` header before [`Self::execute`] takes the operation.
     ///
     /// This uses the original operation name, including an empty name. Batches and request
-    /// errors have no cache header. Call this after any edits to the query or operation name.
+    /// errors have no cache header. Call this after editing an [`HttpOperation`](super::http::HttpOperation).
+    /// For an edited executable request, use [`Self::cache_control_for_request`].
     #[must_use]
     pub fn cache_control(&self, operations: &HttpOperations) -> Option<HeaderValue> {
         let HttpOperations::Single(Ok(operation)) = operations else {
             return None;
         };
 
+        self.cache_control_for_query(&operation.query, operation.operation_name.as_deref())
+    }
+
+    /// Resolve `Cache-Control` from the request that will actually be executed.
+    /// Call this after changing its query or operation name and before passing it to [`Self::execute`].
+    /// Converting [`HttpOperation`](super::http::HttpOperation) to [`crate::Request`] normalizes an
+    /// explicitly empty operation name to `None`. To preserve the original HTTP cache policy for
+    /// an unchanged operation, use [`Self::cache_control`] before converting it.
+    #[must_use]
+    pub fn cache_control_for_request(&self, request: &crate::Request) -> Option<HeaderValue> {
+        self.cache_control_for_query(&request.query, request.operation_name.as_deref())
+    }
+
+    fn cache_control_for_query(&self, query: &str, operation_name: Option<&str>) -> Option<HeaderValue> {
         if !self.graphql.uses_cache_control() {
             return None;
         }
 
-        let value = self
-            .graphql
-            .cache_control(&operation.query, operation.operation_name.as_deref())?;
+        let value = self.graphql.cache_control(query, operation_name)?;
 
         HeaderValue::try_from(value).ok()
     }
 
-    /// Build a JSON response using the header from [`Self::cache_control`] or `None` to omit it.
+    /// Build a JSON response using a computed cache header or `None` to omit it.
+    /// Omit the header when response changes add personalized data not covered by the query's policy.
     pub fn respond(&self, body: Value, cache_control: Option<HeaderValue>) -> Response {
         let mut response = Response::new(Json(body));
 
