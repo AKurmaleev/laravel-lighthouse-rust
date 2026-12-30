@@ -10,6 +10,7 @@ final class MutationCases
      *     ids: list<string>,
      *     deleted: list<int>,
      *     rustDeleted?: list<int>,
+     *     rustIds?: list<string>,
      *     rustError?: string
      * }>
      */
@@ -73,6 +74,15 @@ final class MutationCases
                 'ids' => ['55'],
                 'deleted' => [66],
                 'rustDeleted' => [33, 66],
+            ],
+            'Restore an active and a soft-deleted note (PHP returns both, Rust returns the soft-deleted one)' => [
+                'request' => [
+                    'query' => $restoreNotes,
+                    'variables' => ['ids' => ['22', '33']],
+                ],
+                'ids' => ['33', '22'],
+                'deleted' => [55, 66],
+                'rustIds' => ['33'],
             ],
             'Delete nothing for an empty list of keys' => [
                 'request' => [

@@ -209,6 +209,8 @@ Other results:
 - A mutation or query whose only field is skipped returns `data` as `[]` in PHP
   and `{}` in Rust, which is what the GraphQL specification asks for.
 - `@canResolved` rejects a result that does not exist in PHP. Rust returns `null`.
+- `@restore` with the ID of an active row also returns that row in PHP. Rust
+  returns only the rows it restores.
 - Error messages differ for a missing required input field, an unknown update
   ID, a nested connect to a missing row and a missing `@canFind` model.
 
