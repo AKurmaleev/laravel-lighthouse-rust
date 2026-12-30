@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 
 use indexmap::IndexMap;
 
-use super::analysis::{Selected, fields, operation, root_type};
+use super::analysis::{Selected, operation, root_type, try_fields};
 use crate::engine::parser::types::ExecutableDocument;
 use crate::engine::{Pos, ServerError, Variables};
 use crate::schema::{Document, Kind, Ty};
@@ -127,14 +127,8 @@ pub(super) fn check<'a>(
             Some(Kind::Interface { .. } | Kind::Union { .. })
         );
         let mut grouped = Grouped::default();
-        let mut within = Ok(());
-        fields(&set.node, parent, &document.fragments, variables, |item, conditions| {
-            if within.is_ok() {
-                within = budget.spend(1);
-            }
-            if within.is_err() {
-                return;
-            }
+        try_fields(&set.node, parent, &document.fragments, variables, |item, conditions| {
+            budget.spend(1)?;
             let field = &item.field.node;
             grouped
                 .groups
@@ -151,8 +145,8 @@ pub(super) fn check<'a>(
                     .map_or("", |field| field.ty.base());
                 pending.push((&field.selection_set, ty));
             }
-        });
-        within?;
+            Checked::Ok(())
+        })?;
         checked.sets.insert(set.pos, grouped);
     }
     let rule = Rule {
@@ -308,4 +302,28 @@ fn conflict(left: &Selected<'_>, right: &Selected<'_>, reason: &str) -> Box<Serv
     );
     error.locations = vec![left.field.pos, right.field.pos];
     Box::new(error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exhausting_the_budget_inside_a_fragment_stops_the_whole_walk() {
+        let document = crate::engine::parser::parse_query(
+            "{ ...F after } fragment F on Query { first ... { second third } fourth }",
+        )
+        .unwrap();
+        let root = &operation(&document, None).unwrap().selection_set.node;
+        let budget = Budget::new(1);
+        let mut visited = Vec::new();
+        let error = try_fields(root, "Query", &document.fragments, None, |item, _| {
+            visited.push(item.field.node.name.node.as_str());
+            budget.spend(1)
+        })
+        .unwrap_err();
+
+        assert_eq!(error.message, "Field merging validation limit exceeded.");
+        assert_eq!(visited, ["first", "second"]);
+    }
 }
