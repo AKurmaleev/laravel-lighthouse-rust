@@ -9,6 +9,7 @@ mod eager;
 mod empty;
 #[cfg(feature = "laravel")]
 pub(crate) mod enhancement;
+mod expansion;
 mod input;
 mod loader;
 mod merging;
@@ -704,6 +705,12 @@ impl GraphQL {
         let name = request.operation_name.clone();
         let mut variables = std::mem::take(&mut request.variables);
         let document = request.parsed_query().map_err(|error| vec![error])?;
+        if !expansion::within_limit(document) {
+            return Err(vec![crate::engine::ServerError::new(
+                "Fragment expansion limit exceeded.",
+                None,
+            )]);
+        }
         let Some(operation) = analysis::operation(document, name.as_deref()) else {
             // Let the engine report unknown or ambiguous operation names.
             request.variables = variables;
@@ -776,9 +783,13 @@ impl GraphQL {
 
     /// The `Cache-Control` header value for a request, from the `@cacheControl` directives of the fields it selects:
     /// `max-age=N, public` or `no-cache, private` and so on, as Lighthouse sends it.
+    /// Returns `None` if parsing fails or the document exceeds the fragment expansion limit.
     #[must_use]
     pub fn cache_control(&self, query: &str, operation_name: Option<&str>) -> Option<String> {
         let document = crate::engine::parser::parse_query(query).ok()?;
+        if !expansion::within_limit(&document) {
+            return None;
+        }
         Some(analysis::cache_control(&self.shared, &document, operation_name))
     }
 

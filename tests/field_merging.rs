@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use futures_util::future::BoxFuture;
 use laravel_lighthouse::query::{Aggregate, QuerySpec};
 use laravel_lighthouse::{
-    Context, DataSource, GraphQL, Lighthouse, Mutation, MutationOutput, Request, Result, Row, Variables,
+    Context, DataSource, GraphQL, Lighthouse, Mutation, MutationOutput, Request, ResponseError, Result, Row, Variables,
 };
 use serde_json::{Value, json};
 
@@ -410,18 +410,42 @@ async fn nested_overlaps_do_not_multiply() {
     assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
 }
 
-async fn assert_over_limit(request: Request) {
-    let (response, fields) = execute(request).await;
-    assert!(fields.is_empty(), "{fields:?}");
-    assert_eq!(
-        response["errors"],
-        json!([{ "message": "Field merging validation limit exceeded." }])
-    );
-}
-
 /// Every level selects the next one four times, so ten short fragments need more than a million visits.
 #[tokio::test]
-async fn fragments_that_expand_exponentially_exceed_the_merging_limit() {
+async fn fragment_expansion_is_bounded_before_engine_validation() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let validations = Arc::new(AtomicUsize::new(0));
+    let resolvers = Arc::new(AtomicUsize::new(0));
+    let validation_count = Arc::clone(&validations);
+    let resolver_count = Arc::clone(&resolvers);
+    let graphql = GraphQL::build(
+        Lighthouse::new()
+            .schema_sdl(
+                r#"
+                scalar Counted @scalar(class: "Counted")
+                type Query {
+                    ping(value: Counted): Int @field(resolver: "Ping")
+                    obj: Obj @field(resolver: "Obj")
+                }
+                type Obj { a: Int child: Obj }
+                "#,
+            )
+            .scalar("Counted", move |value| {
+                validation_count.fetch_add(1, Ordering::SeqCst);
+                value.as_str().is_some()
+            })
+            .resolver("Ping", move |_| {
+                resolver_count.fetch_add(1, Ordering::SeqCst);
+                async { Ok(json!(42)) }
+            })
+            .resolver("Obj", |_| async {
+                panic!("oversized documents must not run resolvers")
+            }),
+    )
+    .unwrap();
+    let context = Context::new(Arc::new(NoData));
+
     let mut fragments = "fragment F9 on Obj { a }".to_owned();
     for level in 0..9 {
         let next = level + 1;
@@ -430,12 +454,36 @@ async fn fragments_that_expand_exponentially_exceed_the_merging_limit() {
             .join(" ");
         fragments += &format!(" fragment F{level} on Obj {{ {fields} }}");
     }
-    let operation = |name: &str| format!("query {name} {{ obj {{ ...F0 ...F0 }} }}");
-    let unselected = format!("query A {{ ping }} {} {fragments}", operation("B"));
-    let selected = format!("{} {fragments}", operation("A"));
-    for query in [unselected, selected] {
-        assert_over_limit(Request::new(query).operation_name("A")).await;
+    let selected = format!(r#"query B {{ ping(value: "ok") obj {{ ...F0 ...F0 }} }} {fragments}"#);
+    let unselected = format!("query A {{ ping }} {selected}");
+    let expected = vec![ResponseError::new("Fragment expansion limit exceeded.")];
+
+    for (query, name) in [(&selected, "B"), (&unselected, "A")] {
+        let request = Request::new(query).operation_name(name);
+        let errors = graphql.validate_request(request.clone()).await.unwrap_err();
+        assert_eq!(validations.load(Ordering::SeqCst), 0);
+        assert_eq!(errors, expected);
+        assert_eq!(
+            graphql.prepare(request.clone(), context.clone()).await.err().unwrap(),
+            expected
+        );
+        assert_eq!(graphql.execute(request, context.clone()).await.errors, expected);
+        assert!(graphql.cache_control(query, Some(name)).is_none());
     }
+    for request in [
+        Request::new(&unselected),
+        Request::new(&unselected).operation_name("missing"),
+    ] {
+        assert_eq!(graphql.validate_request(request).await.unwrap_err(), expected);
+    }
+    assert_eq!(validations.load(Ordering::SeqCst), 0);
+    assert_eq!(resolvers.load(Ordering::SeqCst), 0);
+
+    let control = r#"{ ...Ping } fragment Ping on Query { ping(value: "ok") }"#;
+    assert!(graphql.cache_control(control, None).is_some());
+    assert_eq!(graphql.execute(control, context).await.data, json!({ "ping": 42 }));
+    assert_eq!(validations.load(Ordering::SeqCst), 1);
+    assert_eq!(resolvers.load(Ordering::SeqCst), 1);
 }
 
 /// No single operation is too large here, only all of them together.
@@ -450,7 +498,12 @@ async fn all_operations_share_one_merging_limit() {
     };
     let (response, _) = execute(Request::new(document(10)).operation_name("A")).await;
     assert_eq!(response, json!({ "data": { "ping": 1 } }));
-    assert_over_limit(Request::new(document(200)).operation_name("A")).await;
+    let (response, fields) = execute(Request::new(document(200)).operation_name("A")).await;
+    assert!(fields.is_empty(), "{fields:?}");
+    assert_eq!(
+        response["errors"],
+        json!([{ "message": "Field merging validation limit exceeded." }])
+    );
 }
 
 #[cfg(all(feature = "laravel", feature = "search"))]
