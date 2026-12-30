@@ -291,7 +291,13 @@ mod http {
                 "max-age=60, public",
                 "publicValue",
             ),
-            ("query Q { publicValue }", Some(""), "no-cache, public", "publicValue"),
+            ("query Q { publicValue }", Some(""), "max-age=60, public", "publicValue"),
+            (
+                "query Q { privateValue }",
+                Some(""),
+                "max-age=30, private",
+                "privateValue",
+            ),
             ("{ privateValue }", None, "max-age=30, private", "privateValue"),
             ("{ plain }", None, "no-cache, private", "plain"),
             (
@@ -399,7 +405,7 @@ mod http {
             (
                 "/graphql?query=query+Q+%7B+publicValue+%7D&operationName=",
                 json!({"publicValue":7}),
-                "no-cache, public",
+                "max-age=60, public",
             ),
             (
                 "/graphql?query=%7B+publicValue+%7D&variables=%5B1%5D",
