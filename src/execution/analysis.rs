@@ -17,6 +17,8 @@ use crate::schema::{Directive, HasDirectives, Kind};
 
 pub(super) type Fragments = HashMap<Name, Positioned<FragmentDefinition>>;
 
+const MAX_REQUIRED_VARIABLE_ERRORS: usize = 100;
+
 /// The operation a request runs.
 pub(super) fn operation<'a>(document: &'a ExecutableDocument, name: Option<&str>) -> Option<&'a OperationDefinition> {
     match (&document.operations, name) {
@@ -41,6 +43,10 @@ pub(super) fn prepare_variables(
     let mut errors = Vec::new();
     let mut missing = track_missing.then(HashSet::new);
     for def in &operation.variable_definitions {
+        if errors.len() == MAX_REQUIRED_VARIABLE_ERRORS {
+            return Err(errors);
+        }
+
         let name = &def.node.name.node;
         let ty = &def.node.var_type.node;
         let value = variables.get(name);
@@ -96,7 +102,6 @@ pub(super) struct Selected<'a> {
 }
 
 /// Visit each occurrence in source order. Complexity and cache policy use every occurrence.
-/// Field merging also keeps the conditions of each occurrence for execution.
 pub(super) fn fields<'a>(
     set: &'a SelectionSet,
     parent: &'a str,
@@ -104,6 +109,20 @@ pub(super) fn fields<'a>(
     variables: Option<&Variables>,
     mut visit: impl FnMut(Selected<'a>, Option<&[&'a str]>),
 ) {
+    let Ok(()) = try_fields(set, parent, fragments, variables, |field, conditions| {
+        visit(field, conditions);
+        Ok::<_, std::convert::Infallible>(())
+    });
+}
+
+/// Field merging needs each occurrence's conditions and can stop the whole walk on a budget error.
+pub(super) fn try_fields<'a, E>(
+    set: &'a SelectionSet,
+    parent: &'a str,
+    fragments: &'a Fragments,
+    variables: Option<&Variables>,
+    visit: impl FnMut(Selected<'a>, Option<&[&'a str]>) -> Result<(), E>,
+) -> Result<(), E> {
     struct Walk<'a, 'v, F> {
         fragments: &'a Fragments,
         variables: Option<&'v Variables>,
@@ -113,8 +132,8 @@ pub(super) fn fields<'a>(
         order: usize,
     }
 
-    impl<'a, F: FnMut(Selected<'a>, Option<&[&'a str]>)> Walk<'a, '_, F> {
-        fn walk(&mut self, set: &'a SelectionSet, parent: &'a str, active: bool) {
+    impl<'a, E, F: FnMut(Selected<'a>, Option<&[&'a str]>) -> Result<(), E>> Walk<'a, '_, F> {
+        fn walk(&mut self, set: &'a SelectionSet, parent: &'a str, active: bool) -> Result<(), E> {
             for item in &set.items {
                 let active = active && self.variables.is_none_or(|variables| included(&item.node, variables));
                 let (nested, condition, name) = match &item.node {
@@ -124,7 +143,7 @@ pub(super) fn fields<'a>(
                             field,
                             order: self.order,
                         };
-                        (self.visit)(selected, active.then_some(&self.conditions));
+                        (self.visit)(selected, active.then_some(&self.conditions))?;
                         self.order += 1;
                         continue;
                     }
@@ -151,27 +170,28 @@ pub(super) fn fields<'a>(
                 if let Some(condition) = condition {
                     let on = condition.node.on.node.as_str();
                     self.conditions.push(on);
-                    self.walk(nested, on, active);
+                    self.walk(nested, on, active)?;
                     self.conditions.pop();
                 } else {
-                    self.walk(nested, parent, active);
+                    self.walk(nested, parent, active)?;
                 }
                 if let Some(name) = name {
                     self.stack.remove(name);
                 }
             }
+            Ok(())
         }
     }
 
     Walk {
         fragments,
         variables,
-        visit: &mut visit,
+        visit,
         stack: HashSet::new(),
         conditions: Vec::new(),
         order: 0,
     }
-    .walk(set, parent, true);
+    .walk(set, parent, true)
 }
 
 fn included(selection: &Selection, variables: &Variables) -> bool {

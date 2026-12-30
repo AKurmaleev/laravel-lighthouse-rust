@@ -17,3 +17,10 @@ pub use http::{HttpBatch, HttpOperation, HttpOperations, ParsedHttpRequest};
 pub use provider::LighthouseServiceProvider;
 pub use server::{LighthouseServer, graphql};
 pub use testing::{AssertsGraphQL, MakesGraphQLRequests};
+
+/// Resolvers can use `?` to propagate Laravel errors as [internal errors](crate::Error::internal).
+impl From<::laravel::Error> for crate::Error {
+    fn from(error: ::laravel::Error) -> Self {
+        Self::internal(error)
+    }
+}

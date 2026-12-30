@@ -127,7 +127,9 @@ async fn internal_errors_are_hidden_unless_debug_is_on() {
     let provider = || {
         common::provider().configure(|lighthouse| {
             lighthouse.resolver("Ping", |_| async {
-                Err(laravel_lighthouse::Error::internal("database exploded"))
+                Ok(laravel::db::default_connection()?
+                    .transaction(async |_| Err(laravel::Error::msg("database exploded")))
+                    .await?)
             })
         })
     };

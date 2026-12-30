@@ -266,6 +266,31 @@ async fn variable_position_errors_stop_at_a_fixed_number() {
 }
 
 #[tokio::test]
+async fn missing_and_null_required_variables_share_one_error_limit() {
+    let graphql = GraphQL::build(Lighthouse::new().schema_sdl("type Query { run(values: [Int!]): Int }")).unwrap();
+    let names = (0..102).map(|i| format!("$v{i}")).collect::<Vec<_>>();
+    let declarations = names.iter().map(|name| format!("{name}: Int!")).collect::<Vec<_>>();
+    let query = format!(
+        "query({}) {{ run(values: [{}]) }}",
+        declarations.join(", "),
+        names.join(", ")
+    );
+
+    // The supplied value does not count. The hundredth error is an explicit null.
+    let request = Request::new(query).variables(Variables::from_json(json!({ "v0": 1, "v100": null })));
+    let errors = graphql.validate_request(request).await.unwrap_err();
+    assert_eq!(errors.len(), 100);
+    assert_eq!(
+        errors[0].message,
+        r#"Variable "$v1" of required type "Int!" was not provided."#
+    );
+    assert_eq!(
+        errors[99].message,
+        r#"Variable "$v100" of non-null type "Int!" must not be null."#
+    );
+}
+
+#[tokio::test]
 async fn nested_variable_errors_point_at_each_invalid_use_in_the_original_query() {
     let graphql = GraphQL::build(Lighthouse::new().schema_sdl(
         "scalar JSON

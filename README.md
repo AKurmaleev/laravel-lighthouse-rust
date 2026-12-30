@@ -599,8 +599,19 @@ original document. Pass a string or a `Request` with an operation name and varia
 
 `validate_request`, `prepare` and `execute` check field conflicts and variable types in every operation,
 including skipped selections. Only the selected operation needs values for its required variables.
-For example, passing `1` for `$id: Int` cannot satisfy an `Int!` argument unless the variable has a
+If the document is valid, Lighthouse reports up to 100 missing or `null` required variables in declaration order.
+
+Passing `1` for `$id: Int` cannot satisfy an `Int!` argument unless the variable has a
 non-null default or the argument has a default.
+
+Before validation and cache analysis, Lighthouse checks the engine's recursion limit of 32 for every document.
+Each operation and fragment definition starts at depth 0. Entering a nested field selection set, an inline
+fragment or a named fragment adds one level.
+
+For documents with named fragments, all operations and fragment definitions share a limit of 1,000,000 expanded
+selections, including unused definitions. Each field, inline fragment and spread counts once per occurrence.
+Fragment contents count at every spread, even for selections skipped by `@skip` or `@include`. Exceeding either
+limit returns a request error identifying the limit. `GraphQL::cache_control` returns `None` in both cases.
 
 With the [example schema](#writing-a-schema), an empty string is a valid GraphQL `String!`.
 
