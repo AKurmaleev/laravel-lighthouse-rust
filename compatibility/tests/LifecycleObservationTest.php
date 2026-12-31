@@ -5,17 +5,17 @@ namespace Compatibility;
 use PHPUnit\Framework\TestCase;
 
 /** Checks the JSON capture and comparison helpers. */
-final class E3ObservationTest extends TestCase
+final class LifecycleObservationTest extends TestCase
 {
     public function test_json_comparison_preserves_types_presence_and_order(): void
     {
         $value = static fn (string $json): mixed => json_decode($json, flags: JSON_THROW_ON_ERROR);
         foreach ([['{}', '[]'], ['{"0":"x"}', '["x"]'], ['[1,2]', '[2,1]'], ['null', '{}'], ['{"x":null}', '{}'], ['1', '1.0'], ['1', '"1"']] as [$a, $b]) {
-            self::assertNotSame(E3Observation::canonical($value($a)), E3Observation::canonical($value($b)), "$a versus $b");
+            self::assertNotSame(LifecycleObservation::canonical($value($a)), LifecycleObservation::canonical($value($b)), "$a versus $b");
         }
         self::assertSame(
-            E3Observation::canonical($value('{"b":[],"a":{"x":null}}')),
-            E3Observation::canonical($value('{"a":{"x":null},"b":[]}')),
+            LifecycleObservation::canonical($value('{"b":[],"a":{"x":null}}')),
+            LifecycleObservation::canonical($value('{"a":{"x":null},"b":[]}')),
         );
         self::assertSame('{}', json_encode($value('{}'), JSON_THROW_ON_ERROR));
         self::assertSame('[]', json_encode($value('[]'), JSON_THROW_ON_ERROR));
@@ -24,7 +24,7 @@ final class E3ObservationTest extends TestCase
 
     public function test_raw_capture_and_error_evidence_do_not_imply_rollback(): void
     {
-        $invalid = E3Observation::capture(500, [255], [], []);
+        $invalid = LifecycleObservation::capture(500, [255], [], []);
         self::assertSame([255], $invalid->body_bytes);
         self::assertNotNull($invalid->decode_error);
     }

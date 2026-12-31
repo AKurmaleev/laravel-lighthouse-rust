@@ -10,13 +10,13 @@ Install the prerequisites listed in [README.md](README.md). From `compatibility/
 
 ```sh
 composer install
-cargo test --locked --example coverage_e3_lifecycle -- --test-threads=1
-cargo build --locked --example coverage_e3_lifecycle
-COVERAGE_E3_LIFECYCLE_NATIVE="$PWD/target/debug/examples/coverage_e3_lifecycle" composer test:lifecycle
+cargo test --locked --example lifecycle -- --test-threads=1
+cargo build --locked --example lifecycle
+LIFECYCLE_NATIVE="$PWD/target/debug/examples/lifecycle" composer test:lifecycle
 ```
 
 The first `cargo` command runs the nine Rust tests. The second builds the executable that PHPUnit reads
-results from. `COVERAGE_E3_LIFECYCLE_NATIVE` must point to that executable; adjust the path if you set
+results from. `LIFECYCLE_NATIVE` must point to that executable; adjust the path if you set
 `CARGO_TARGET_DIR`.
 
 PHPUnit runs the executable once, with a 240 second timeout, and never builds it. The suite fails if the
@@ -28,9 +28,9 @@ CI does not run it.
 ## What it covers
 
 Both sides use a private in-memory SQLite database and do not load environment files. Each scenario starts
-from the [seed](e3-defaults/seed.sql), where IDs 11 and 22 are active and ID 33 is soft-deleted. Its steps
-share one application and database. The [PHP cases](tests/CoverageE3LifecycleCases.php) and the
-[Rust example](examples/coverage_e3_lifecycle.rs) each declare the schema and requests. PHP checks that
+from the [seed](lifecycle.sql), where IDs 11 and 22 are active and ID 33 is soft-deleted. Its steps
+share one application and database. The [PHP cases](tests/LifecycleCases.php) and the
+[Rust example](examples/lifecycle.rs) each declare the schema and requests. PHP checks that
 both list the same scenarios, step fixtures and request strings. Nothing compares the two schema copies,
 so change them together. PHP also registers `GlobalIdServiceProvider`, which its delete, restore and
 purge directives depend on, although no request uses global IDs.

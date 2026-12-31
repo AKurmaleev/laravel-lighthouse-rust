@@ -1,4 +1,4 @@
-//! E3 lifecycle observations and native contracts; reuses the frozen default_notes seed.
+//! Soft-delete, restore and force-delete observations and native contracts over the `default_notes` table.
 //! The executable emits nine scenarios for the separately selected PHP comparison.
 use std::io;
 
@@ -193,7 +193,7 @@ async fn observe(id: &'static str) -> laravel::Result<Scenario> {
     let app = application();
     app.scope(async || {
         db::default_connection()?
-            .query(include_str!("../e3-defaults/seed.sql"))
+            .query(include_str!("../lifecycle.sql"))
             .unprepared()
             .await
     })

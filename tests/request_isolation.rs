@@ -1,5 +1,4 @@
-//! Public HTTP/authentication/shared-cache composition for 0.18.1 (8777a70).
-//! Rebound from the frozen characterization; current execution is required.
+//! Overlapping guarded HTTP requests keep their injected values apart in the shared field cache.
 #![cfg(all(feature = "laravel", feature = "search"))]
 
 mod common;
@@ -259,7 +258,7 @@ async fn assert_pair(app: &laravel::Application, ingresses: [TrustedIngress; 2])
             }
         })
         .await
-        .expect("aborted HTTP tasks must terminate before relinquishing test custody");
+        .expect("aborted HTTP tasks must terminate before the test ends");
     }
     assert!(tasks.is_empty(), "no task may be detached");
     assert!(

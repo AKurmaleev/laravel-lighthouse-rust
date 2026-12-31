@@ -171,6 +171,7 @@ final class NoteCompatibilityTest extends TestCase
         array $deleted,
         ?array $rustDeleted = null,
         ?string $rustError = null,
+        ?array $rustIds = null,
     ): void {
         if ($rustDeleted !== null && $rustError !== null) {
             throw new LogicException('A mutation case cannot expect both Rust deleted IDs and a Rust error.');
@@ -186,7 +187,7 @@ final class NoteCompatibilityTest extends TestCase
             return;
         }
 
-        NoteAssertions::assertMutation('Rust', $rust, $ids, $rustDeleted ?? $deleted);
+        NoteAssertions::assertMutation('Rust', $rust, $rustIds ?? $ids, $rustDeleted ?? $deleted);
     }
 
     #[DataProviderExternal(MutationCases::class, 'forceDeletes')]

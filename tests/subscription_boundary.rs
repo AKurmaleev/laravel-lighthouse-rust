@@ -1,8 +1,6 @@
-//! Additional native execution characterizations on v0.18.1, not subscription support.
-//!
-//! PR99 already covers schema admission. These tests extend its inert-declaration
-//! controls through public GraphQL execution; none registers, stores, expires,
-//! revokes, queues or delivers a subscription. No PHP test is copied or ported.
+//! What stays inert without subscription support: a declared `@broadcast` dispatches nothing during
+//! ordinary execution. Nothing here registers, stores, expires, revokes, queues or delivers a
+//! subscription. Schema admission is covered by `subscriptions.rs`.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};

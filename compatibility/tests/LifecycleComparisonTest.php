@@ -18,7 +18,7 @@ use stdClass;
 use Symfony\Component\Process\Process;
 
 #[Group('lifecycle')]
-final class CoverageE3LifecycleComparisonTest extends TestCase
+final class LifecycleComparisonTest extends TestCase
 {
     use MakesGraphQLRequests;
     use UsesTestSchema;
@@ -30,11 +30,11 @@ final class CoverageE3LifecycleComparisonTest extends TestCase
     public static function setUpBeforeClass(): void
     {
         parent::setUpBeforeClass();
-        // Execution owner supplies a prebuilt, qualified binary. Never build from PHPUnit.
-        $configured = getenv('COVERAGE_E3_LIFECYCLE_NATIVE');
+        // The binary is built beforehand. Never build from PHPUnit.
+        $configured = getenv('LIFECYCLE_NATIVE');
         $binary = is_string($configured) && $configured !== '' ? realpath($configured) : false;
         if ($binary === false || ! is_file($binary)) {
-            throw new RuntimeException('COVERAGE_E3_LIFECYCLE_NATIVE must name the qualified lifecycle executable.');
+            throw new RuntimeException('LIFECYCLE_NATIVE must name the prebuilt lifecycle executable.');
         }
         $process = new Process([$binary], dirname(__DIR__));
         $process->setTimeout(240);
@@ -44,7 +44,7 @@ final class CoverageE3LifecycleComparisonTest extends TestCase
         if (! is_array($results) || ! array_is_list($results)) {
             throw new RuntimeException('Native lifecycle observations must be a list.');
         }
-        $cases = CoverageE3LifecycleCases::all();
+        $cases = LifecycleCases::all();
         self::$native = [];
         foreach ($results as $result) {
             if (! ($result instanceof stdClass) || ! isset($result->id) || ! is_string($result->id)
@@ -57,7 +57,7 @@ final class CoverageE3LifecycleComparisonTest extends TestCase
                 'field' => $step['field'], 'ids' => $step['ids'], 'label' => $step['label'],
                 'returned' => $step['native_ids'], 'deleted' => $step['deleted'], 'removed' => $step['removed'],
             ], $cases[$result->id]);
-            if (! isset($result->fixture) || E3Observation::canonical($result->fixture) !== E3Observation::canonical($expectedFixture)) {
+            if (! isset($result->fixture) || LifecycleObservation::canonical($result->fixture) !== LifecycleObservation::canonical($expectedFixture)) {
                 throw new RuntimeException('Native/PHP authored fixture specifications diverged.');
             }
             self::$native[$result->id] = $result->steps;
@@ -88,13 +88,13 @@ final class CoverageE3LifecycleComparisonTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        $this->schema = CoverageE3LifecycleCases::SCHEMA;
+        $this->schema = LifecycleCases::SCHEMA;
         $this->setUpTestSchema();
     }
 
     public static function scenarios(): iterable
     {
-        foreach (CoverageE3LifecycleCases::all() as $name => $steps) {
+        foreach (LifecycleCases::all() as $name => $steps) {
             yield $name => [$steps];
         }
     }
@@ -102,8 +102,8 @@ final class CoverageE3LifecycleComparisonTest extends TestCase
     #[DataProvider('scenarios')]
     public function test_lifecycle_rows_and_returned_selection(array $steps): void
     {
-        $sql = file_get_contents(__DIR__.'/../e3-defaults/seed.sql');
-        if ($sql === false) { throw new RuntimeException('Cannot read frozen lifecycle seed.'); }
+        $sql = file_get_contents(__DIR__.'/../lifecycle.sql');
+        if ($sql === false) { throw new RuntimeException('Cannot read the lifecycle seed.'); }
         DB::unprepared($sql);
         $policy = [
             'force_fill' => $this->app['config']->get('lighthouse.force_fill'),
@@ -113,16 +113,16 @@ final class CoverageE3LifecycleComparisonTest extends TestCase
         $failures = [];
         $previous = [];
         foreach ($steps as $index => $step) {
-            $query = CoverageE3LifecycleCases::query($step);
+            $query = LifecycleCases::query($step);
             $before = self::snapshot();
             $response = $this->postGraphQL(['query' => $query, 'variables' => (object) []]);
-            $php = E3Observation::capture($response->getStatusCode(), array_values(unpack('C*', $response->getContent())), $before, self::snapshot());
+            $php = LifecycleObservation::capture($response->getStatusCode(), array_values(unpack('C*', $response->getContent())), $before, self::snapshot());
             $raw = self::$native[$this->dataName()][$index];
             if (! ($raw instanceof stdClass) || ! isset($raw->query, $raw->status, $raw->body_bytes, $raw->before, $raw->after)
                 || ! is_int($raw->status) || ! is_array($raw->body_bytes) || ! is_array($raw->before) || ! is_array($raw->after)) {
                 throw new RuntimeException('Malformed native lifecycle step.');
             }
-            $native = E3Observation::capture($raw->status, $raw->body_bytes, $raw->before, $raw->after);
+            $native = LifecycleObservation::capture($raw->status, $raw->body_bytes, $raw->before, $raw->after);
             self::record('PAIR', [
                 'id' => $this->dataName(), 'step' => $index, 'query' => $query, 'native_query' => $raw->query,
                 'policy' => $policy, 'expected' => $step,
@@ -136,7 +136,7 @@ final class CoverageE3LifecycleComparisonTest extends TestCase
                         self::assertRows($observation->before, [33], []);
                         self::assertSame("2025-03-01 09:00:00", $observation->before[2]->deleted_at);
                     }
-                    else { self::assertSame(E3Observation::canonical($previous[$side]), E3Observation::canonical($observation->before), 'Scenario reset between steps'); }
+                    else { self::assertSame(LifecycleObservation::canonical($previous[$side]), LifecycleObservation::canonical($observation->before), 'Scenario reset between steps'); }
                     self::assertObservation($side, $step, $observation);
                 } catch (AssertionFailedError $error) {
                     $failures[] = $side.' step '.$index.': '.$error->getMessage();
@@ -160,7 +160,7 @@ final class CoverageE3LifecycleComparisonTest extends TestCase
         foreach ($observation->before as $before) {
             $after = array_values(array_filter($observation->after, static fn (stdClass $row): bool => $row->id === $before->id));
             if ($after !== [] && ($before->deleted_at === null) === ($after[0]->deleted_at === null)) {
-                self::assertSame(E3Observation::canonical($before), E3Observation::canonical($after[0]), 'Unchanged lifecycle state must retain all bytes');
+                self::assertSame(LifecycleObservation::canonical($before), LifecycleObservation::canonical($after[0]), 'Unchanged lifecycle state must retain all bytes');
             }
         }
         self::assertInstanceOf(stdClass::class, $observation->body->data);
@@ -221,13 +221,13 @@ final class CoverageE3LifecycleComparisonTest extends TestCase
         return [
             'removed' => array_keys(array_diff_key($before, $after)),
             'added' => array_keys(array_diff_key($after, $before)),
-            'changed' => array_values(array_filter(array_keys(array_intersect_key($before, $after)), static fn (int $id): bool => E3Observation::canonical($before[$id]) !== E3Observation::canonical($after[$id]))),
+            'changed' => array_values(array_filter(array_keys(array_intersect_key($before, $after)), static fn (int $id): bool => LifecycleObservation::canonical($before[$id]) !== LifecycleObservation::canonical($after[$id]))),
         ];
     }
 
     private static function record(string $kind, array $record): void
     {
-        $line = "\nCOVERAGE_E3_LIFECYCLE_".$kind.' '.json_encode($record, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES)."\n";
+        $line = "\nLIFECYCLE_".$kind.' '.json_encode($record, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES)."\n";
         if (fwrite(STDOUT, $line) !== strlen($line)) { throw new RuntimeException('Incomplete lifecycle evidence output.'); }
     }
 }
