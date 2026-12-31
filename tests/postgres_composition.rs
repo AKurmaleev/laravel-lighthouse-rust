@@ -2,11 +2,13 @@
 //! `enhance_builder`. The driver check belongs to these tests, not to the crate.
 #![cfg(feature = "laravel")]
 
-use std::panic::AssertUnwindSafe;
+#[path = "postgres_composition/cleanup.rs"]
+mod cleanup;
+
+use cleanup::run_with_cleanup;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use futures_util::FutureExt;
 use laravel::config::database::ConnectionConfig;
 use laravel::db;
 use laravel::model::model;
@@ -179,7 +181,7 @@ async fn attempted_sql(app: &Application) -> Arc<Mutex<Vec<SqlAttempt>>> {
 async fn assert_unsupported_driver(url: &str) {
     let calls = Arc::new(AtomicUsize::new(0));
     let app = app(ConnectionConfig::new(url), Arc::clone(&calls));
-    let outcome = AssertUnwindSafe(async {
+    run_with_cleanup(async {
         let statements = attempted_sql(&app).await;
         app.graphql("{ __typename }").await.assert_graphql_ok();
         assert_eq!(calls.load(Ordering::SeqCst), 0);
@@ -211,11 +213,7 @@ async fn assert_unsupported_driver(url: &str) {
                 "leaf rejection must precede SQL; {blocked_discovery_count} blocked warm-up attempts excluded; unexpected SQL/binding counts: {:?}",
                 statements.iter().map(|attempt| (&attempt.sql, attempt.binding_count)).collect::<Vec<_>>());
         }
-    }).catch_unwind().await;
-    close(&app).await;
-    if let Err(panic) = outcome {
-        std::panic::resume_unwind(panic);
-    }
+    }, close(&app)).await;
 }
 
 #[laravel::test]
@@ -279,7 +277,7 @@ fn postgres_config() -> ConnectionConfig {
 async fn postgres_registered_keys_preserve_nulls_tenant_rows_count_and_page() {
     let calls = Arc::new(AtomicUsize::new(0));
     let app = app(postgres_config(), Arc::clone(&calls));
-    let outcome = AssertUnwindSafe(async {
+    run_with_cleanup(async {
         app.scope(async || {
             let connection = db::default_connection()?;
             assert_eq!(connection.driver(), db::Driver::Postgres);
@@ -445,11 +443,5 @@ async fn postgres_registered_keys_preserve_nulls_tenant_rows_count_and_page() {
             .await;
         missing.assert_graphql_error_message("PG_EQ needs a value, including explicit null.");
         assert!(statements.lock().unwrap().is_empty());
-    })
-    .catch_unwind()
-    .await;
-    close(&app).await;
-    if let Err(panic) = outcome {
-        std::panic::resume_unwind(panic);
-    }
+    }, close(&app)).await;
 }
