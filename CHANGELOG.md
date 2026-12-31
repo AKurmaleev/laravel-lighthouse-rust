@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-31
+
 ### Added
 
 - `GraphQL::prepare` validates a request for a single later execution. Resolvers and field middleware can inspect
@@ -15,6 +17,8 @@ All notable changes to this project are documented here. The format follows
 - `GraphQL::validate_request` reports request errors without running resolvers or hooks.
 - Custom Laravel routes can use `LighthouseServer::parse_request` for GET, JSON, batches and multipart uploads.
   `LighthouseServer::cache_control` and `respond` build the same JSON responses and cache headers as the endpoint.
+- With the `laravel` feature, a resolver that returns `laravel_lighthouse::Result` can propagate a Laravel error
+  with `?`. It becomes an internal error, so clients still see `Internal server error`.
 
 ### Changed
 
