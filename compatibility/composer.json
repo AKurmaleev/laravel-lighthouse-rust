@@ -22,7 +22,7 @@
     },
     "scripts": {
         "test": "@php vendor/bin/phpunit --bootstrap vendor/autoload.php --testdox --fail-on-empty-test-suite --fail-on-skipped --exclude-group lifecycle tests",
-        "test:lifecycle": "@php vendor/bin/phpunit --no-configuration --bootstrap vendor/autoload.php --do-not-cache-result --testdox --fail-on-empty-test-suite --fail-on-skipped --fail-on-risky --fail-on-warning --fail-on-incomplete tests/CoverageE3LifecycleComparisonTest.php"
+        "test:lifecycle": "@php vendor/bin/phpunit --no-configuration --bootstrap vendor/autoload.php --do-not-cache-result --testdox --fail-on-empty-test-suite --fail-on-skipped --fail-on-risky --fail-on-warning --fail-on-incomplete tests/LifecycleComparisonTest.php"
     },
     "config": {
         "platform": {

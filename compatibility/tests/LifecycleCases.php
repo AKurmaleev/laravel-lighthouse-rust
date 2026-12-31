@@ -3,7 +3,7 @@
 namespace Compatibility;
 
 /** Independent PHP expectations; no default-fill or lifecycle policy override. */
-final class CoverageE3LifecycleCases
+final class LifecycleCases
 {
     public const SCHEMA = <<<'GRAPHQL'
         type Query { defaultNotes: [DefaultNote!]! @all }

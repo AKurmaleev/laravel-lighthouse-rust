@@ -1,4 +1,5 @@
-//! Residual native outcomes beyond carrier recording and response-only eager-load coverage.
+//! Rows returned through directives: JSON where operators, eager loads with counts, SQL NULL behind
+//! `@rename` and registered JSON key operators.
 #![cfg(all(feature = "laravel", feature = "sqlite", feature = "search"))]
 
 mod common;
@@ -132,7 +133,7 @@ async fn same_parent_eager_rows_and_count_have_independent_sql_predicates() {
                     id: ID!
                     posts: [Post!]! @hasMany
                     summary: Summary! @with(relation: "posts", scopes: ["publishedOnly"])
-                        @withCount(relation: "posts") @method(name: "residualSummary")
+                        @withCount(relation: "posts") @method(name: "postSummary")
                 }
                 type Summary { ids: [ID!]! total: Int! }
                 type Post { id: ID! }"#,
@@ -144,7 +145,7 @@ async fn same_parent_eager_rows_and_count_have_independent_sql_predicates() {
                 query.where_eq("published", true);
                 query.order_by("id", false);
             })
-            .method("User", "residualSummary", |row, _| {
+            .method("User", "postSummary", |row, _| {
                 let ids: Vec<_> = row["posts"]
                     .as_array()
                     .expect("eager rows precede the method")
@@ -327,13 +328,13 @@ async fn registered_json_key_and_negation_keep_scoped_page_totals() {
             }
             type Post { id: ID! }"#,
         )
-        .where_operator("COV_KEY", |column, value| {
+        .where_operator("FLAG_KEY", |column, value| {
             if column != "tags->flag" {
-                return Err(laravel_lighthouse::Error::client("COV_KEY requires tags->flag."));
+                return Err(laravel_lighthouse::Error::client("FLAG_KEY requires tags->flag."));
             }
             let negate = value
                 .and_then(Value::as_bool)
-                .ok_or_else(|| laravel_lighthouse::Error::client("COV_KEY requires a Boolean value."))?;
+                .ok_or_else(|| laravel_lighthouse::Error::client("FLAG_KEY requires a Boolean value."))?;
             let condition = Condition::JsonHasKey { column: column.into() };
             Ok(if negate {
                 Condition::Not(Box::new(condition))
@@ -392,11 +393,11 @@ async fn registered_json_key_and_negation_keep_scoped_page_totals() {
                                 data { id } paginatorInfo { total count currentPage }
                             }
                         }"#,
-                        json!({"where":{"column":"tags->flag","operator":"COV_KEY","value":negate},"page":page}),
+                        json!({"where":{"column":"tags->flag","operator":"FLAG_KEY","value":negate},"page":page}),
                     )
                     .await
                 } else {
-                    let filter = format!("{{column: \"tags->flag\", operator: COV_KEY, value: {negate}}}");
+                    let filter = format!("{{column: \"tags->flag\", operator: FLAG_KEY, value: {negate}}}");
                     app.graphql(&format!(
                         "{{ rows(where: {filter}) {{ id }} total(where: {filter}) \
                          posts(where: {filter}, first: 1, page: {page}) \

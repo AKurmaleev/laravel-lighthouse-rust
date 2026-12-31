@@ -1,4 +1,4 @@
-//! Owned public-API controls bound to 0.18.1 (8777a70), not a parsed-AST or performance probe.
+//! Request handling through the public API and over HTTP: variables, headers, batches and multipart.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -17,7 +17,7 @@ struct NoData;
 
 impl DataSource for NoData {
     fn select(&self, _: QuerySpec) -> BoxFuture<'_, Result<Vec<Row>>> {
-        panic!("owned request controls must not select database rows")
+        panic!("these requests must not select database rows")
     }
 
     fn aggregate(
@@ -27,11 +27,11 @@ impl DataSource for NoData {
         _: String,
         _: Option<String>,
     ) -> BoxFuture<'_, Result<Vec<(Value, Value)>>> {
-        panic!("owned request controls must not aggregate database rows")
+        panic!("these requests must not aggregate database rows")
     }
 
     fn mutate(&self, _: Vec<Mutation>) -> BoxFuture<'_, Result<Vec<MutationOutput>>> {
-        panic!("owned request controls must not mutate database rows")
+        panic!("these requests must not mutate database rows")
     }
 }
 
@@ -40,7 +40,7 @@ fn context() -> Context {
 }
 
 #[tokio::test]
-async fn owned_requests_keep_selected_defaults_nulls_and_complexity_fences() {
+async fn requests_keep_selected_defaults_nulls_and_complexity_fences() {
     let calls = Arc::new(AtomicUsize::new(0));
     let entered = Arc::clone(&calls);
     let analysis = Arc::new(Mutex::new(Vec::<Row>::new()));
@@ -135,7 +135,7 @@ async fn owned_requests_keep_selected_defaults_nulls_and_complexity_fences() {
 }
 
 #[tokio::test]
-async fn owned_query_text_parse_and_validation_errors_leave_reuse_clean() {
+async fn query_text_parse_and_validation_errors_leave_reuse_clean() {
     let calls = Arc::new(AtomicUsize::new(0));
     let entered = Arc::clone(&calls);
     let graphql = GraphQL::build(
@@ -487,7 +487,7 @@ mod http {
         assert_eq!(response.header("cache-control"), None);
     }
 
-    const BOUNDARY: &str = "coverage-current-wire-20261228";
+    const BOUNDARY: &str = "http-wire-test-boundary";
 
     fn multipart(parts: &[(&str, &str)], ignored_file: bool) -> Vec<u8> {
         let mut body = String::new();

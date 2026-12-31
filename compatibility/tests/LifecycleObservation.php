@@ -7,7 +7,7 @@ use JsonException;
 use stdClass;
 
 /** Keeps JSON types and raw response bytes for the lifecycle comparison. */
-final class E3Observation
+final class LifecycleObservation
 {
     public static function capture(int $status, array $bytes, array $before, array $after): stdClass
     {

@@ -1,5 +1,5 @@
-//! Test-local PostgreSQL admission plus existing public registration/native/helper composition.
-//! No add-on API or production driver-denial policy is introduced.
+//! Registered `@whereConditions` operators that only accept PostgreSQL, used by root fields and by
+//! `enhance_builder`. The driver check belongs to these tests, not to the crate.
 #![cfg(feature = "laravel")]
 
 use std::panic::AssertUnwindSafe;
@@ -16,8 +16,8 @@ use laravel_lighthouse::{AssertsGraphQL, Error, Lighthouse, LighthouseServicePro
 use serde_json::{Value, json};
 
 #[cfg(feature = "postgres")]
-const DATABASE: &str = "coverage_pg_20261228";
-const DENIED: &str = "The coverage probe requires PostgreSQL.";
+const DATABASE: &str = "lighthouse_test";
+const DENIED: &str = "This operator requires PostgreSQL.";
 #[cfg(feature = "postgres")]
 const NEEDLE: &str = "O'Reilly\\docs";
 
@@ -132,8 +132,8 @@ fn app(config: ConnectionConfig, calls: Arc<AtomicUsize>) -> Application {
             providers.add(provider);
         })
         .with_config(move |settings, _| {
-            settings.database.default = "coverage_pg".into();
-            settings.database.add_connection("coverage_pg", config.clone());
+            settings.database.default = "composition".into();
+            settings.database.add_connection("composition", config.clone());
         })
         .with_env("LIGHTHOUSE_DEBUG", "false")
         .create()
@@ -145,7 +145,7 @@ async fn close(app: &Application) {
         Ok::<_, laravel::Error>(())
     })
     .await
-    .expect("close the task-owned database session");
+    .expect("close the test database session");
 }
 
 #[derive(Debug)]
@@ -165,10 +165,7 @@ async fn attempted_sql(app: &Application) -> Arc<Mutex<Vec<SqlAttempt>>> {
                 binding_count: info.bindings.len(),
             });
             if info.driver != db::Driver::Postgres {
-                return Err(laravel::abort_with(
-                    403,
-                    "unexpected SQL on an unsupported probe driver",
-                ));
+                return Err(laravel::abort_with(403, "unexpected SQL on an unsupported driver"));
             }
             Ok(())
         });
@@ -222,23 +219,24 @@ async fn assert_unsupported_driver(url: &str) {
 }
 
 #[laravel::test]
-async fn coverage_pg_sqlite_rejects_registered_leaf_before_rows_count_or_page_sql() {
+async fn sqlite_rejects_registered_leaf_before_rows_count_or_page_sql() {
     assert_unsupported_driver("sqlite::memory:").await;
 }
 
 #[cfg(feature = "mysql")]
 #[laravel::test]
-async fn coverage_pg_mysql_rejects_registered_leaf_without_connecting() {
-    assert_unsupported_driver("mysql://compiler.invalid/coverage_pg_never_connect").await;
+async fn mysql_rejects_registered_leaf_without_connecting() {
+    assert_unsupported_driver("mysql://compiler.invalid/never_connect").await;
 }
 
 #[cfg(feature = "postgres")]
 fn postgres_config() -> ConnectionConfig {
     assert_eq!(
-        std::env::var("COVERAGE_PG_ALLOW_TEMP_FIXTURES").as_deref(),
+        std::env::var("LIGHTHOUSE_POSTGRES_ALLOW_TEMP_FIXTURES").as_deref(),
         Ok(DATABASE)
     );
-    let url = std::env::var("COVERAGE_PG_TEST_URL").expect("execution owner supplies COVERAGE_PG_TEST_URL privately");
+    let url = std::env::var("LIGHTHOUSE_POSTGRES_TEST_URL")
+        .expect("set LIGHTHOUSE_POSTGRES_TEST_URL to a disposable database URL");
     assert!(url.starts_with("postgres://") || url.starts_with("postgresql://"));
     assert!(!url.contains('#'), "URL fragments are not admitted");
     assert!(
@@ -277,8 +275,8 @@ fn postgres_config() -> ConnectionConfig {
 
 #[cfg(feature = "postgres")]
 #[laravel::test]
-#[ignore = "execution owner must admit an isolated real PostgreSQL database"]
-async fn coverage_pg_live_registered_keys_preserve_nulls_tenant_rows_count_and_page() {
+#[ignore = "needs a disposable local PostgreSQL database"]
+async fn postgres_registered_keys_preserve_nulls_tenant_rows_count_and_page() {
     let calls = Arc::new(AtomicUsize::new(0));
     let app = app(postgres_config(), Arc::clone(&calls));
     let outcome = AssertUnwindSafe(async {
